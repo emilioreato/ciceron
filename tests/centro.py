@@ -655,6 +655,146 @@ with TemporaryDirectory() as temporary:
         dock.panel.close()
     dock.cancel_pending_panel()
     dock.reset_to_handle()
+
+    # A factory can synchronously request a newer destination. The outer,
+    # now-obsolete factory must not replace that destination when it returns.
+    dock.motion_enabled = False
+    dock.progress = 1.0
+    stale_content, current_content = module.QWidget(), module.QWidget()
+    def open_current():
+        return current_content
+    def open_stale():
+        dock.toggle_panel('reentrant-current', open_current)
+        return stale_content
+    dock.toggle_panel('reentrant-stale', open_stale)
+    app.processEvents()
+    assert dock.panel is not None and dock.panel.key == 'reentrant-current'
+    assert dock.panel.content is current_content
+
+    modal_content, modal_stale = module.QWidget(), module.QWidget()
+    def open_during_modal():
+        modal = module.QDialog()
+        module.QTimer.singleShot(
+            0, lambda: dock.toggle_panel('modal-current', lambda: modal_content))
+        module.QTimer.singleShot(0, modal.accept)
+        modal.exec()
+        return modal_stale
+    dock.toggle_panel('modal-stale', open_during_modal)
+    app.processEvents()
+    assert dock.panel is not None and dock.panel.key == 'modal-current'
+    assert dock.panel.content is modal_content
+
+    # A queued completion from retired content must not close a newer session
+    # after the reusable panel shell has been loaded again.
+    retired_dialog = module.QDialog()
+    dock.toggle_panel('retired-dialog', lambda: retired_dialog)
+    panel = dock.panel
+    retired_finished = panel.content_finished_callback
+    panel.close()
+    replacement_content = module.QWidget()
+    dock.toggle_panel('replacement-content', lambda: replacement_content)
+    retired_finished()
+    assert dock.panel is panel and dock.panel.key == 'replacement-content'
+    assert dock.panel.content is replacement_content
+
+    destroyed_content = module.QWidget()
+    dock.toggle_panel('destroyed-content', lambda: destroyed_content)
+    destroyed_content.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    assert dock.panel is None and panel.content is None
+    subpanel_host = module.QWidget()
+    dock.toggle_panel('subpanel-host', lambda: subpanel_host)
+    panel = dock.panel
+
+    # Stale completion from an older subpanel may dispose itself, but must not
+    # clear the reference or active widget belonging to its successor.
+    panel = dock.panel
+    old_subpanel, new_subpanel = module.QDialog(), module.QDialog()
+    panel.open_subpanel(old_subpanel)
+    panel.open_subpanel(new_subpanel)
+    old_subpanel.finished.emit(0)
+    assert panel.subpanel is new_subpanel
+    assert panel.stack.currentWidget() is new_subpanel
+    new_subpanel.reject()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+    # A finished callback emitted while the container is closing must be
+    # serialized until its old content has been detached from the reusable shell.
+    panel = dock.panel
+    close_subpanel = module.QDialog()
+    close_content = module.QWidget()
+    panel.open_subpanel(close_subpanel)
+    close_subpanel.finished.connect(
+        lambda *_: dock.toggle_panel('from-close-callback', lambda: close_content))
+    panel.close()
+    app.processEvents()
+    assert dock.panel is not None and dock.panel.key == 'from-close-callback'
+    assert dock.panel.content is close_content
+
+    # A showEvent can also trigger navigation. The visible stale panel must be
+    # closed before the queued destination mounts into the shared shell.
+    shown_content, show_destination = module.QWidget(), module.QWidget()
+    class NavigateOnShow(module.QWidget):
+        def showEvent(self, event):
+            super().showEvent(event)
+            if not getattr(self, 'navigated', False):
+                self.navigated = True
+                dock.toggle_panel('from-show-event', lambda: show_destination)
+    dock.toggle_panel('show-event-source', NavigateOnShow)
+    app.processEvents()
+    assert dock.panel is not None and dock.panel.key == 'from-show-event'
+    assert dock.panel.content is show_destination
+
+    closing_subpanel = module.QDialog()
+    panel.open_subpanel(closing_subpanel)
+    panel.close()
+    assert dock.panel is None and panel.content is None and panel.subpanel is None
+    assert not panel.subpanel_callbacks
+
+    dock.motion_enabled = False
+    dock.progress = 1.0
+    for _ in range(1):
+        same_content = module.QWidget()
+        dock.toggle_panel('same-destination', lambda content=same_content: content)
+        assert dock.panel is not None and dock.panel.content is same_content
+        dock.toggle_panel('same-destination', module.QWidget)
+        assert dock.panel is None
+
+    # Last intent wins before reveal, and clicking the same pending icon again
+    # keeps the existing toggle-to-cancel behavior.
+    dock.motion_enabled = True
+    dock.progress = 0.0
+    factories = {key: Mock(side_effect=module.QWidget) for key in ('a', 'b', 'c')}
+    with patch.object(dock, 'reveal'):
+        for key in ('a', 'b', 'c'):
+            dock.toggle_panel(key, factories[key])
+        assert dock.pending_panel[0] == 'c'
+        assert all(not factory.called for factory in factories.values())
+        dock.toggle_panel('c', factories['c'])
+        assert dock.pending_panel is None
+        for factory in factories.values():
+            factory.reset_mock()
+        dock.toggle_panel('a', factories['a'])
+        dock.toggle_panel('b', factories['b'])
+        dock.toggle_panel('c', factories['c'])
+        dock.progress = 1.0
+        dock.open_pending_panel()
+    assert dock.pending_panel is None and dock.panel.key == 'c'
+    factories['a'].assert_not_called()
+    factories['b'].assert_not_called()
+    factories['c'].assert_called_once_with()
+
+    dock.motion_enabled = False
+    for index in range(240):
+        dock.toggle_panel(f'cycle-{index}', module.QWidget)
+        assert dock.panel is not None and dock.panel.key == f'cycle-{index}'
+        dock.panel.close()
+        assert dock.panel is None
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+
     dock.set_glass(True)
     from birthday_host import agenda_module
     birthday_ui = agenda_module()
@@ -729,6 +869,33 @@ with TemporaryDirectory() as temporary:
     dock.panel.close()
     assert content.parentWidget() is None
     dock.reset_to_handle()
+
+    # Multiple UI-version changes in one event turn schedule one rebuild and
+    # preserve the current page. A newer app-navigation intent wins over it.
+    center.open_page('settings')
+    for _ in range(35):
+        if center.dock.panel is not None and center.dock.panel.key == 'settings':
+            break
+        QTest.qWait(30)
+    assert center.dock.panel is not None and center.dock.panel.key == 'settings'
+    chooser = next(widget for widget in center.window.findChildren(module.QComboBox)
+                   if widget.accessibleName() == 'Versión de la interfaz')
+    with patch.object(center, 'apply_appearance', wraps=center.apply_appearance) as apply_appearance:
+        center.change_preference('ui_version', 'v3', chooser)
+        center.change_preference('ui_version', 'v4', chooser)
+        app.processEvents()
+        assert apply_appearance.call_count == 1
+    assert center.cfg['ui_version'] == 'v4'
+    assert center.dock.panel.key == 'settings'
+    assert center.pages.currentIndex() == center.page_ids['settings']
+    center.change_preference('ui_version', 'v3', chooser)
+    center.open_tool('clock')
+    app.processEvents()
+    assert center.cfg['ui_version'] == 'v3'
+    assert center.dock.panel is not None and center.dock.panel.key == 'clock'
+    center.dock.panel.close()
+    center.dock.reset_to_handle()
+
     center.update_tray_actions()
     assert center.dock_visibility_action.text() == 'Ocultar barra lateral'
     center.dock.close()

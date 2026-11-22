@@ -410,6 +410,10 @@ class App:
         QApplication.instance().installNativeEventFilter(self.wheel_filter)
         self.library_snapshot = None
         self.build_window()
+        self.ui_switch_timer = QTimer(self.window)
+        self.ui_switch_timer.setSingleShot(True)
+        self.ui_switch_timer.timeout.connect(self.switch_ui)
+        self.ui_switch_navigation_generation = None
         self.apply_appearance()
         QApplication.styleHints().colorSchemeChanged.connect(self.apply_appearance)
         self.count=CountdownButton(); self.count.setWindowTitle('Timer')
@@ -869,21 +873,33 @@ class App:
         if key == 'ui_version' and value != previous:
             # Let the activated control finish handling the click before its
             # window is detached from the dock or hidden.
-            QTimer.singleShot(0, self.window, self.switch_ui)
+            self.ui_switch_navigation_generation = (
+                self.dock.navigation_generation if self.dock is not None else None)
+            self.ui_switch_timer.start(0)
             return
         self.apply_appearance()
 
     def switch_ui(self):
         dock = self.dock
-        reopen_settings = (dock is not None and dock.panel is not None and
+        generation = self.ui_switch_navigation_generation
+        self.ui_switch_navigation_generation = None
+        reopen_settings = (dock is not None and generation is not None and
+                           dock.navigation_is_current(generation) and dock.panel is not None and
                            dock.panel.key == 'settings' and dock.panel.content is self.window)
-        if reopen_settings:
-            dock.panel.close()
-            self.window.hide()
-        self.apply_appearance()
-        self.show_edge_dock()
-        if reopen_settings:
-            dock.toggle_panel('settings', lambda: self.window, persistent=True)
+        owns_transition = bool(reopen_settings and
+                               dock.begin_navigation_transition('settings'))
+        try:
+            if owns_transition:
+                dock.panel.close()
+                self.window.hide()
+            self.apply_appearance()
+            self.show_edge_dock()
+            if (owns_transition and self.dock is dock and
+                    dock.navigation_is_current(generation)):
+                dock._mount_panel_request('settings', lambda: self.window, True, generation)
+        finally:
+            if owns_transition:
+                dock.finish_navigation_transition()
 
     def select_page(self, key):
         index = self.page_ids[key]

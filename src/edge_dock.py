@@ -330,6 +330,12 @@ class AttachedPanel(QWidget):
         self.dock = dock
         self.content = None
         self.closing = False
+        self.content_generation = 0
+        self.subpanel_generation = 0
+        self.subpanel_callbacks = {}
+        self.content_finished_callback = None
+        self.preferred_size_callback = None
+        self.content_destroyed_callback = None
         self.using_glass = False
         self.seeded_light = None
         self.capture_enabled = False
@@ -367,6 +373,9 @@ class AttachedPanel(QWidget):
         self.open_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
     def load_content(self, key, content, persistent):
+        if self.content is not None or self.subpanel is not None:
+            return False
+        self.content_generation += 1
         self.key, self.content, self.persistent = key, content, persistent
         self.closing = False
         preferred = content.size()
@@ -378,10 +387,36 @@ class AttachedPanel(QWidget):
         margin = 2 * self.CONTENT_MARGIN
         self.preferred_width = preferred.width() + margin
         self.resize(self.preferred_width, preferred.height() + margin)
+        generation = self.content_generation
         if isinstance(content, QDialog):
-            content.finished.connect(self.dialog_finished)
+            def content_finished(*_):
+                if (self.content is content and self.content_generation == generation and
+                        not self.closing):
+                    self.close()
+
+            self.content_finished_callback = content_finished
+            content.finished.connect(self.content_finished_callback)
         if hasattr(content, 'preferred_size_changed'):
-            content.preferred_size_changed.connect(self.fit_content)
+            def preferred_size_changed(*_):
+                if (self.content is content and self.content_generation == generation and
+                        not self.closing):
+                    self.fit_content()
+
+            self.preferred_size_callback = preferred_size_changed
+            content.preferred_size_changed.connect(self.preferred_size_callback)
+
+        def content_destroyed(*_):
+            if self.content is content and self.content_generation == generation:
+                self.content = None
+                self.content_generation += 1
+                self.content_finished_callback = None
+                self.preferred_size_callback = None
+                self.content_destroyed_callback = None
+                self.close()
+
+        self.content_destroyed_callback = content_destroyed
+        content.destroyed.connect(self.content_destroyed_callback)
+        return True
 
     def show_panel(self):
         start = .20 if self.dock.motion_enabled else 1.0
@@ -561,10 +596,6 @@ class AttachedPanel(QWidget):
         self.apply_glass_tone(self.seeded_light)
         return self.seeded_light is not None
 
-    def dialog_finished(self):
-        if not self.closing:
-            self.close()
-
     def embed(self, widget):
         widget.setParent(self.stack, Qt.WindowType.Widget)
         widget.setObjectName('dockContent')
@@ -573,24 +604,57 @@ class AttachedPanel(QWidget):
         self.stack.addWidget(widget)
 
     def open_subpanel(self, dialog):
-        if self.subpanel is not None:
-            self.subpanel.reject()
+        if self.closing or self.content is None:
+            dialog.deleteLater()
+            return
+        previous = self.subpanel
+        self.subpanel_generation += 1
+        generation = self.subpanel_generation
         self.subpanel = dialog
         self.embed(dialog)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.stack.setCurrentWidget(dialog)
-        dialog.show()
 
-        def restore():
-            self.subpanel = None
-            if not self.closing:
-                self.stack.setCurrentWidget(self.content)
-                if self.persistent:
-                    self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.stack.removeWidget(dialog)
-            dialog.deleteLater()
+        def restore(*_):
+            if self.subpanel is dialog and self.subpanel_generation == generation:
+                self.subpanel = None
+                if (not self.closing and self.content is not None and
+                        self.stack.indexOf(self.content) >= 0):
+                    self.stack.setCurrentWidget(self.content)
+                    if self.persistent:
+                        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.retire_subpanel(dialog)
 
+        def destroyed(*_):
+            self.subpanel_callbacks.pop(id(dialog), None)
+            if self.subpanel is dialog and self.subpanel_generation == generation:
+                self.subpanel = None
+                if (not self.closing and self.content is not None and
+                        self.stack.indexOf(self.content) >= 0):
+                    self.stack.setCurrentWidget(self.content)
+                    if self.persistent:
+                        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self.subpanel_callbacks[id(dialog)] = (dialog, restore, destroyed)
         dialog.finished.connect(restore)
+        dialog.destroyed.connect(destroyed)
+        dialog.show()
+        if previous is not None:
+            previous.reject()
+            self.retire_subpanel(previous)
+
+    def retire_subpanel(self, dialog):
+        callbacks = self.subpanel_callbacks.pop(id(dialog), None)
+        if callbacks is not None and callbacks[0] is dialog:
+            dialog.finished.disconnect(callbacks[1])
+            dialog.destroyed.disconnect(callbacks[2])
+        elif self.stack.indexOf(dialog) < 0 and dialog.parentWidget() is None:
+            return
+        if self.stack.indexOf(dialog) >= 0:
+            self.stack.removeWidget(dialog)
+        dialog.hide()
+        dialog.setParent(None)
+        dialog.deleteLater()
 
     def paintEvent(self, event):
         if not self.using_glass:
@@ -633,41 +697,64 @@ class AttachedPanel(QWidget):
 
     def closeEvent(self, event):
         if self.closing:
+            event.accept()
+            super().closeEvent(event)
             return
         self.closing = True
-        self.open_animation.stop()
-        self.resize_animation.stop()
-        self.resize_wait_timer.stop()
-        if self.subpanel is not None:
-            self.subpanel.reject()
-        content, self.content = self.content, None
-        if content is not None:
-            if isinstance(content, QDialog):
-                content.finished.disconnect(self.dialog_finished)
-            if hasattr(content, 'preferred_size_changed'):
-                content.preferred_size_changed.disconnect(self.fit_content)
-            if self.persistent:
-                parent, flags, name, size = self.original
-                content.hide()
-                self.stack.removeWidget(content)
-                content.setParent(parent, flags)
-                content.setObjectName(name)
-                content.setProperty('dockEmbedded', False)
-                content.resize(size)
-            else:
-                if isinstance(content, QDialog) and content.isVisible():
-                    content.reject()
-                content.hide()
-                self.stack.removeWidget(content)
-                content.deleteLater()
-        apply_capture_affinity(self, live=False)
-        self.capture_enabled = self.using_glass = False
-        self.capture_tile = self.pending_geometry = None
-        self.seeded_light = None
-        self.layer.frame = None
-        self.layer.light = None
-        self.dock.panel_closed(self)
-        super().closeEvent(event)
+        owns_transition = self.dock.begin_panel_close()
+        try:
+            self.content_generation += 1
+            self.subpanel_generation += 1
+            self.open_animation.stop()
+            self.resize_animation.stop()
+            self.resize_wait_timer.stop()
+            subpanel, self.subpanel = self.subpanel, None
+            if subpanel is not None:
+                subpanel.reject()
+                self.retire_subpanel(subpanel)
+            content, self.content = self.content, None
+            if content is not None:
+                finished_callback, self.content_finished_callback = self.content_finished_callback, None
+                preferred_callback, self.preferred_size_callback = self.preferred_size_callback, None
+                destroyed_callback, self.content_destroyed_callback = self.content_destroyed_callback, None
+                if isinstance(content, QDialog) and finished_callback is not None:
+                    content.finished.disconnect(finished_callback)
+                if hasattr(content, 'preferred_size_changed') and preferred_callback is not None:
+                    content.preferred_size_changed.disconnect(preferred_callback)
+                if destroyed_callback is not None:
+                    content.destroyed.disconnect(destroyed_callback)
+                if self.persistent:
+                    parent, flags, name, size = self.original
+                    content.hide()
+                    self.stack.removeWidget(content)
+                    content.setParent(parent, flags)
+                    content.setObjectName(name)
+                    content.setProperty('dockEmbedded', False)
+                    content.resize(size)
+                else:
+                    if isinstance(content, QDialog) and content.isVisible():
+                        content.reject()
+                    content.hide()
+                    self.stack.removeWidget(content)
+                    content.deleteLater()
+            self.content_finished_callback = None
+            self.preferred_size_callback = None
+            self.content_destroyed_callback = None
+            self.subpanel_callbacks.clear()
+            self.persistent = False
+            self.key = None
+            apply_capture_affinity(self, live=False)
+            self.capture_enabled = self.using_glass = False
+            self.capture_tile = self.pending_geometry = None
+            self.seeded_light = None
+            self.layer.frame = None
+            self.layer.light = None
+        finally:
+            self.dock.panel_closed(self)
+            event.accept()
+            super().closeEvent(event)
+            if owns_transition:
+                self.dock.finish_navigation_transition()
 
 
 class AppWheelFilter(QAbstractNativeEventFilter):
@@ -745,6 +832,11 @@ class EdgeDock(QWidget):
         self.panel_session = 0
         self.tray_geometry = tray_geometry
         self.pending_panel = None
+        self.pending_panel_generation = None
+        self.navigation_generation = 0
+        self.navigation_busy = False
+        self.navigation_key = None
+        self._shutting_down = False
         self.pending_open_timer = QTimer(self)
         self.pending_open_timer.setSingleShot(True)
         self.pending_open_timer.timeout.connect(self.open_pending_panel)
@@ -988,6 +1080,10 @@ class EdgeDock(QWidget):
         self.update()
 
     def shutdown(self):
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self.navigation_generation += 1
         capture = self.backdrop
         self.close()
         for timer in (self.animation, self.hover_timer, self.hover_probe, self.pending_open_timer,
@@ -996,7 +1092,7 @@ class EdgeDock(QWidget):
         if self.panel is not None:
             self.panel.close()
         self.panel_mouse_press.stop()
-        self.cancel_pending_panel()
+        self.cancel_pending_panel(invalidate=False)
         self.stop_capture()
         self.layer.hide()
         if capture is not None:
@@ -1128,16 +1224,76 @@ class EdgeDock(QWidget):
             self.pending_open_timer.start(0)
 
     def open_pending_panel(self):
+        if self.navigation_busy:
+            return
+        request = self.pending_panel
+        generation = self.pending_panel_generation
+        if request is None:
+            return
+        if (generation is None or not self.navigation_is_current(generation) or
+                not self.isVisible()):
+            self.clear_pending_panel()
+            return
         if self.motion_enabled and self.progress < 1.0:
             return
-        request, self.pending_panel = self.pending_panel, None
-        if request is None or not self.isVisible() or self.panel is not None:
+        if self.panel is not None and self.panel.key == request[0]:
+            self.clear_pending_panel()
             return
-        self.toggle_panel(*request)
+        if not self.begin_navigation_transition(request[0]):
+            return
+        try:
+            if self.panel is not None:
+                previous = self.panel
+                previous.close()
+                if not self.navigation_is_current(generation) or self.panel is previous:
+                    return
+            if (self.pending_panel is not request or
+                    self.pending_panel_generation != generation or
+                    not self.navigation_is_current(generation)):
+                return
+            self.clear_pending_panel()
+            self._mount_panel_request(*request, generation)
+        finally:
+            self.finish_navigation_transition()
 
-    def cancel_pending_panel(self):
+    def navigation_is_current(self, generation):
+        return not self._shutting_down and generation == self.navigation_generation
+
+    def begin_navigation_transition(self, key):
+        if self._shutting_down or self.navigation_busy:
+            return False
+        self.navigation_busy = True
+        self.navigation_key = key
+        return True
+
+    def begin_panel_close(self):
+        if self.navigation_busy or self._shutting_down:
+            return False
+        # Closing an open panel is itself a navigation intent. It invalidates
+        # deferred work such as a pending UI rebuild that might reopen it.
+        self.navigation_generation += 1
+        self.clear_pending_panel()
+        return self.begin_navigation_transition(None)
+
+    def finish_navigation_transition(self):
+        self.navigation_busy = False
+        self.navigation_key = None
+        if self._shutting_down or self.pending_panel is None:
+            return
+        if self.motion_enabled and self.progress < 1.0:
+            self.reveal()
+        elif not self.pending_open_timer.isActive():
+            self.pending_open_timer.start(0)
+
+    def clear_pending_panel(self):
         self.pending_open_timer.stop()
         self.pending_panel = None
+        self.pending_panel_generation = None
+
+    def cancel_pending_panel(self, *, invalidate=True):
+        if invalidate:
+            self.navigation_generation += 1
+        self.clear_pending_panel()
 
     def set_capture_folded(self, folded):
         if self._capture_folded != folded:
@@ -1345,46 +1501,129 @@ class EdgeDock(QWidget):
             super().keyPressEvent(event)
 
     def toggle_panel(self, key, factory, persistent=False):
+        if self._shutting_down:
+            return
+        self.navigation_generation += 1
+        generation = self.navigation_generation
         if self.pending_panel is not None:
             if self.pending_panel[0] == key:
-                self.cancel_pending_panel()
+                self.clear_pending_panel()
                 return
             self.pending_panel = (key, factory, persistent)
+            self.pending_panel_generation = generation
             self.reveal()
             return
-        previous = self.panel
-        if previous is not None:
-            previous.close()
-            if previous.key == key:
+        if self.navigation_busy:
+            if key == self.navigation_key:
                 return
-        if self.motion_enabled and self.progress < 1.0:
             self.pending_panel = (key, factory, persistent)
+            self.pending_panel_generation = generation
             self.reveal()
+            return
+        if not self.begin_navigation_transition(key):
+            return
+        try:
+            previous = self.panel
+            if previous is not None:
+                previous_key = previous.key
+                previous.close()
+                if not self.navigation_is_current(generation) or self.panel is previous:
+                    return
+                if previous_key == key:
+                    return
+            if self.motion_enabled and self.progress < 1.0:
+                self.pending_panel = (key, factory, persistent)
+                self.pending_panel_generation = generation
+                self.reveal()
+                return
+            self._mount_panel_request(key, factory, persistent, generation)
+        finally:
+            self.finish_navigation_transition()
+
+    def _open_panel_request(self, key, factory, persistent, generation):
+        if not self.navigation_is_current(generation):
+            return
+        if self.navigation_busy:
+            if key != self.navigation_key:
+                self.pending_panel = (key, factory, persistent)
+                self.pending_panel_generation = generation
+                self.reveal()
+            return
+        if not self.begin_navigation_transition(key):
+            return
+        try:
+            self._mount_panel_request(key, factory, persistent, generation)
+        finally:
+            self.finish_navigation_transition()
+
+    def _mount_panel_request(self, key, factory, persistent, generation):
+        if not self.navigation_is_current(generation):
             return
         content = factory()
         if content is None:
             return
+        if not self.navigation_is_current(generation):
+            self.discard_stale_content(content, persistent)
+            return
         content.hide()
-        self.panel = self.panel_shell()
-        self.panel.load_content(key, content, persistent)
+        panel = self.panel_shell()
+        if not panel.load_content(key, content, persistent):
+            self.discard_stale_content(content, persistent)
+            return
+        self.panel = panel
+        if not self.navigation_is_current(generation):
+            if self.panel is panel and panel.content is content:
+                panel.close()
+            else:
+                self.discard_stale_content(content, persistent)
+            return
         self.progress = 1.0
         self.layout_icons()
-        self.position_panel(self.panel)
-        self.panel.content.show()
+        self.position_panel(panel)
+        if not self.navigation_is_current(generation) or self.panel is not panel:
+            if self.panel is panel:
+                panel.close()
+            return
+        panel.content.show()
+        if not self.navigation_is_current(generation) or self.panel is not panel:
+            if self.panel is panel:
+                panel.close()
+            return
         live = self.capture_timer.isActive()
         if not persistent:
-            self.panel.fit_content()
-        self.panel.prime_glass_tone()
-        self.panel.layer.setVisible(live)
-        self.panel.layer.lower()
-        self.panel.show_panel()
-        self.panel.capture_enabled = self.panel.prepare_layer(live)
+            panel.fit_content()
+        if not self.navigation_is_current(generation) or self.panel is not panel:
+            if self.panel is panel:
+                panel.close()
+            return
+        panel.prime_glass_tone()
+        panel.layer.setVisible(live)
+        panel.layer.lower()
+        panel.show_panel()
+        if not self.navigation_is_current(generation) or self.panel is not panel:
+            if self.panel is panel:
+                panel.close()
+            return
+        panel.capture_enabled = panel.prepare_layer(live)
+        if not self.navigation_is_current(generation) or self.panel is not panel:
+            if self.panel is panel:
+                panel.close()
+            return
         self.panel_session += 1
         if QApplication.platformName() == 'windows':
             self.panel_mouse_press.start(int(self.winId()), self.panel_session)
         if live:
             self.capture()
         self.reveal()
+
+    def discard_stale_content(self, content, persistent):
+        if persistent:
+            return
+        panel = self.panel
+        if panel is not None and (panel.content is content or panel.subpanel is content):
+            return
+        content.hide()
+        content.deleteLater()
 
     def position_panel(self, panel):
         target = panel.resize_target()
@@ -1414,5 +1653,6 @@ class EdgeDock(QWidget):
     def panel_closed(self, panel):
         if self.panel is panel:
             self.panel = None
+            self.panel_session += 1
             self.panel_mouse_press.stop()
             self.leave_at = time.monotonic() + self.HIDE_DELAY
