@@ -1,0 +1,971 @@
+# MISIÓN: Reparación integral de UI/UX y errores funcionales de Cicerón
+
+## 0. Instrucción principal
+
+Vas a trabajar sobre el repositorio `emilioreato/ciceron`.
+
+Tu tarea es **IMPLEMENTAR CORRECCIONES REALES EN EL CÓDIGO**, no realizar otra auditoría, redactar recomendaciones ni hacer una propuesta.
+
+Ya se ha analizado el repositorio y se han identificado las causas probables y los puntos de intervención. Debes seguir las instrucciones técnicas de este documento en el orden indicado.
+
+**Objetivo:** corregir definitivamente los defectos de centrado, espaciado, hitboxes, contraste, controles y consistencia visual de Cicerón, especialmente en V3 y V4, conservando su diseño actual.
+
+También debes corregir un error funcional detectado en el Timer y verificar que las transiciones rápidas entre interfaces no produzcan regresiones.
+
+### Restricciones absolutamente obligatorias
+
+- NO rediseñes Cicerón.
+- NO cambies la estética actual de Liquid Glass.
+- NO modifiques los shaders, efectos ópticos ni la refracción.
+- NO reemplaces el efecto Gaussian blur de V4.
+- NO cambies los fondos para disimular problemas de contraste.
+- NO modifiques los datos personales ni la configuración guardada, salvo las migraciones compatibles expresamente necesarias.
+- NO modifiques el sistema de instalación.
+- NO compiles ejecutables.
+- NO instales ni reemplaces la copia diaria.
+- NO subas cambios a GitHub ni hagas commits.
+- NO descartes cambios de otros agentes.
+- NO borres backups.
+- NO introduzcas dependencias nuevas innecesarias.
+- NO hagas refactorizaciones globales ajenas a estos problemas.
+
+Trabaja sobre el código Python actual, conservando todos los comportamientos existentes.
+
+**Prioridad absoluta: corregir el origen de cada error, no esconder sus síntomas mediante márgenes arbitrarios o reglas CSS improvisadas.**
+
+## 1. Preparación
+
+Repositorio auditado previamente:
+
+`emilioreato/ciceron`
+
+Commit de referencia:
+
+`280290d8250a8ed392374fe2b1eb6cd40e51f6f5`
+
+Archivos principales:
+
+- `src/ciceron.pyw`
+- `src/center_ui.py`
+- `src/edge_dock.py`
+- `src/browser_ui.py`
+- `src/package_ui.py`
+- `src/data_ui.py`
+- `src/data_transfer.py`
+- `tests/centro.py`
+- `tests/inicio_cuenta.py`
+- `tests/contraste_vidrio.py`
+
+Antes de modificar:
+
+1. Lee `AGENTS.md`.
+2. Ejecuta `git status --short --branch`.
+3. Revisa `git diff`.
+4. Inspecciona únicamente las funciones señaladas aquí.
+5. Si el código cambió desde el commit de referencia, adapta los cambios a la versión presente, sin sobrescribir trabajo nuevo.
+
+No vuelvas a analizar todo el proyecto desde cero. Este documento ya señala dónde están los problemas y cómo deben resolverse.
+
+---
+
+# FASE A — CORREGIR DEFINITIVAMENTE LOS CHECKBOXES DESCENTRADOS
+
+## Problema observado
+
+Los checkboxes:
+
+- «Avisos de distracción»
+- «Elegir una hora»
+
+están visualmente descentrados dentro de la ventana Timer.
+
+Se ha intentado corregirlos anteriormente sin conseguir un resultado satisfactorio.
+
+No quiero otro parche basado en aumentar o disminuir unos píxeles aleatoriamente.
+
+## Causa localizada
+
+Archivo:
+
+`src/ciceron.pyw`
+
+Clase:
+
+`ClearCheckBox(QCheckBox)`
+
+Método:
+
+`paintEvent()`
+
+Aproximadamente líneas 252–300 del commit auditado.
+
+Actualmente se obtiene la geometría del indicador mediante:
+
+```python
+style.subElementRect(
+    QStyle.SubElement.SE_CheckBoxIndicator,
+    option,
+    self
+)
+```
+
+Y la del texto mediante:
+
+```python
+style.subElementRect(
+    QStyle.SubElement.SE_CheckBoxContents,
+    option,
+    self
+)
+```
+
+Después se dibujan manualmente.
+
+El problema estructural es que se están utilizando geometrías calculadas independientemente por Qt y se está superponiendo una implementación manual.
+
+No existe una única referencia geométrica explícita que garantice que el cuadrado y el texto estén centrados visualmente respecto a la misma línea horizontal.
+
+Además, el indicador tiene colores fijos y el texto se dibuja mediante la paleta, aunque los estilos de V3/V4 pueden aplicar otra tinta.
+
+## Solución que debes implementar
+
+Conserva `ClearCheckBox` como subclase de `QCheckBox`.
+
+Reestructura su sistema de dibujo para que utilice una única geometría coherente.
+
+### A.1. Geometría
+
+Calcula los rectángulos del indicador y del texto a partir de:
+
+```python
+self.contentsRect()
+```
+
+Establece una medida coherente del indicador, preferentemente alrededor de 16–18 píxeles lógicos.
+
+Establece una separación de aproximadamente 8 píxeles lógicos entre el indicador y el texto.
+
+Ambos deben compartir el mismo centro vertical:
+
+```python
+center_y = contents_rect.center().y()
+```
+
+El centro vertical del indicador debe coincidir con ese centro.
+
+El texto debe dibujarse utilizando:
+
+```python
+Qt.AlignmentFlag.AlignVCenter
+```
+
+No utilices desplazamientos arbitrarios que solamente funcionen con una fuente o resolución.
+
+Para checkboxes sin texto, centra el indicador horizontal y verticalmente.
+
+Esto es obligatorio porque existen controles de 22×22 píxeles en Ajustes.
+
+Respeta también `Qt.RightToLeft` cuando corresponda.
+
+### A.2. Tamaños y áreas clicables
+
+Comprueba que:
+
+- `sizeHint()` reserva el espacio necesario para el indicador y el texto.
+- El texto no se corta.
+- El indicador permanece dentro de `contentsRect()`.
+- Se puede pulsar sobre el indicador.
+- Se puede pulsar sobre el texto.
+- Cada pulsación cambia el estado una sola vez.
+- La tecla Espacio sigue funcionando.
+- El foco sigue siendo visible.
+- No se pierde la accesibilidad de Qt.
+
+No sobrescribas `hitButton()` a menos que la geometría efectiva de Qt sea incorrecta.
+
+### A.3. Colores
+
+El texto y el indicador deben respetar el estado visual actual:
+
+- Fondo claro.
+- Fondo oscuro.
+- V1.
+- V2.
+- V3.
+- V4.
+- Habilitado.
+- Deshabilitado.
+- Marcado.
+- Desmarcado.
+
+No utilices el mismo color oscuro fijo en cualquier circunstancia.
+
+Obtén el color efectivo de texto desde el estado de estilo de Qt, comprobando que coincida con el color realmente utilizado por la hoja de estilos.
+
+Si necesitas adaptar el indicador al tema, hazlo desde un mecanismo centralizado.
+
+No añadas un stylesheet individual distinto en cada instancia.
+
+### A.4. Dónde comprobar
+
+En `src/ciceron.pyw`, método `goal_dialog()`:
+
+```python
+guard = ClearCheckBox('Avisos de distracción')
+```
+
+Y:
+
+```python
+use_time = ClearCheckBox('Elegir una hora')
+```
+
+La corrección debe funcionar en ambos controles sin modificar sus márgenes individualmente.
+
+También deben funcionar correctamente los checkboxes sin texto utilizados en `build_settings()`.
+
+### A.5. Pruebas
+
+En `tests/inicio_cuenta.py` añade comprobaciones que garanticen:
+
+- Indicador verticalmente centrado.
+- Texto verticalmente centrado.
+- Diferencia entre centros de aproximadamente 1–2 píxeles como máximo, teniendo en cuenta DPI y antialiasing.
+- Clic correcto sobre el cuadro.
+- Clic correcto sobre la etiqueta.
+- Activación mediante Espacio.
+- Estado habilitado y deshabilitado.
+- Checkbox sin texto centrado en 22×22.
+
+**Resultado esperado:** ambos checkboxes visualmente centrados y coherentes en las cuatro versiones de interfaz.
+
+---
+
+# FASE B — CORREGIR EL CONTRASTE DEL BANNER EN V3 CLARO
+
+## Problema observado
+
+En V3 claro hay problemas con:
+
+- «Mis aplicaciones».
+- «Importar aplicaciones».
+- Algunos textos y controles del banner de aplicaciones.
+
+Su contraste puede resultar incorrecto cuando se utilizan fondos claros detrás de Liquid Glass.
+
+## Causa localizada
+
+Archivo:
+
+`src/center_ui.py`
+
+Función:
+
+`clear_styles()`
+
+Y clase:
+
+`LibraryBanner`
+
+Archivo:
+
+`src/edge_dock.py`
+
+Método:
+
+`AttachedPanel.apply_glass_tone()`
+
+El banner de aplicaciones se pinta con un degradado azul oscuro en V2/V3/V4, independientemente del fondo del escritorio.
+
+Sin embargo, `clear_styles()` adapta los colores del texto al tono claro u oscuro del material circundante.
+
+Cuando el material detecta un escritorio claro, puede aplicar tinta oscura incluso dentro del banner, cuyo fondo sigue siendo oscuro.
+
+Esto produce una contradicción de contraste.
+
+## Solución exacta
+
+El banner debe tener su propio contexto de contraste.
+
+Su texto no debe depender del color del escritorio exterior.
+
+### B.1. Modificar `clear_styles()`
+
+En:
+
+`src/center_ui.py`
+
+Localiza el final de `clear_styles()`.
+
+Antes de:
+
+```python
+return '\n'.join(styles)
+```
+
+Añade las siguientes reglas contextualizadas:
+
+```python
+    # The library banner has an intrinsically dark background.
+    # Its foreground colors must not inherit the desktop tone.
+    styles += (
+        rule(
+            'QFrame#libraryBanner QLabel#heroTitle',
+            'color: #ffffff;'
+        ),
+        rule(
+            'QFrame#libraryBanner QLabel#heroDetail',
+            'color: #e3eaff;'
+        ),
+        rule(
+            'QFrame#libraryBanner QPushButton#heroAction, '
+            'QFrame#libraryBanner QPushButton#heroAction:hover, '
+            'QFrame#libraryBanner QPushButton#heroAction:focus, '
+            'QFrame#libraryBanner QPushButton#heroAction:checked',
+            'color: #ffffff;'
+        ),
+    )
+```
+
+La función `rule()` ya aplica el prefijo `scope`, por lo que estas reglas se utilizarán tanto en el estilo global como en el panel adjunto.
+
+Conserva exactamente los degradados actuales.
+
+No modifiques `LibraryBanner.paintEvent()` para cambiar su apariencia.
+
+### B.2. Icono de búsqueda
+
+Comprueba también el botón de búsqueda del banner.
+
+Su icono se obtiene mediante:
+
+```python
+tool_icon('search')
+```
+
+Asegúrate de que el icono sea claramente visible sobre el banner oscuro en V3/V4.
+
+No cambies todos los iconos de Cicerón para resolver este caso particular.
+
+### B.3. Pruebas
+
+Verifica:
+
+- V3 con escritorio claro.
+- V3 con escritorio oscuro.
+- V4 con escritorio claro.
+- V4 con escritorio oscuro.
+- V1 y V2 sin regresiones.
+
+Comprueba título, descripción, botones y búsqueda.
+
+Objetivo de contraste: al menos 4.5:1 para texto ordinario, medido sobre el fondo realmente renderizado.
+
+**Resultado esperado:** texto perfectamente legible sin alterar el Liquid Glass ni los fondos originales.
+
+---
+
+# FASE C — REPARAR ESPACIADOS Y ALINEACIONES EN GENERAL Y AJUSTES
+
+## Problema observado
+
+En la interfaz V4, especialmente en Ajustes, los espacios están mal distribuidos.
+
+Los títulos:
+
+- Apariencia.
+- Inicio.
+- Capturas.
+- Datos.
+
+están demasiado cerca del borde izquierdo respecto del resto de elementos.
+
+También hay inconsistencias entre márgenes de tarjetas, cabeceras, pestañas y superficies visuales.
+
+## Causa localizada
+
+Archivo:
+
+`src/center_ui.py`
+
+Función:
+
+`scrolled_page()`
+
+Actualmente:
+
+```python
+layout.setContentsMargins(0, 0, 7, 4)
+layout.setSpacing(8)
+```
+
+Archivo:
+
+`src/ciceron.pyw`
+
+Función:
+
+`build_settings()`
+
+Las cabeceras se insertan directamente en ese layout.
+
+Archivo:
+
+`src/ciceron.pyw`
+
+Función:
+
+`card()`
+
+Los títulos dentro de las tarjetas tienen un margen izquierdo de 11 píxeles.
+
+Por lo tanto, las cabeceras y las tarjetas no comparten una misma línea visual de alineación.
+
+## Solución
+
+### C.1. Cabeceras
+
+Crear un pequeño helper reutilizable:
+
+```python
+def add_section_heading(content, title):
+    heading = caption(title, 'heading')
+    heading.setContentsMargins(11, 5, 0, 1)
+    content.addWidget(heading)
+    return heading
+```
+
+Utilizarlo en `build_settings()` para:
+
+- Apariencia.
+- Inicio.
+- Capturas.
+- Datos.
+
+El valor de 11 píxeles corresponde al margen izquierdo ya empleado en las tarjetas existentes.
+
+No introduzcas márgenes diferentes para cada sección.
+
+Si la geometría final muestra alguna diferencia por el borde o padding del `QFrame`, ajusta el margen común a partir de una medición real.
+
+### C.2. Tarjetas
+
+En `App.card()` existen dos tratamientos diferentes:
+
+Tarjetas con varias acciones:
+
+```python
+outer.setContentsMargins(11, 7, 9, 7)
+```
+
+Tarjetas de una sola fila:
+
+```python
+box.setContentsMargins(11, 4, 9, 4)
+```
+
+Unifica la estructura.
+
+Utiliza un `QVBoxLayout(frame)` exterior con márgenes consistentes, por ejemplo:
+
+```python
+outer.setContentsMargins(11, 8, 9, 8)
+outer.setSpacing(6)
+```
+
+Crea el `QHBoxLayout` principal dentro de ese layout con márgenes cero y separación 12.
+
+Las tarjetas con múltiples acciones deben conservar su fila inferior.
+
+Mantén los mismos widgets, callbacks y comportamiento.
+
+**ADVERTENCIA IMPORTANTE:** algunas partes de `build_general()` y `render_library()` recuperan tarjetas mediante:
+
+```python
+detail.parentWidget().parentWidget()
+```
+
+No cambies la jerarquía de `AppCardIdentity` ni introduzcas widgets intermedios que rompan esta relación.
+
+Si necesitas modificarla, reemplaza esas dependencias por referencias explícitas y añade pruebas antes de continuar.
+
+### C.3. Pestañas General / Ajustes / Estado
+
+Actualmente existen reglas duplicadas entre:
+
+`center_ui.stylesheet()`
+
+y:
+
+`edge_dock.AttachedPanel.apply_glass_tone()`
+
+Para:
+
+```css
+QFrame#centerTabs QPushButton#nav
+```
+
+Centraliza los valores de padding.
+
+Como punto de partida:
+
+```css
+padding: 6px 12px;
+border-radius: 9px;
+```
+
+Mantén una altura clicable cómoda, alrededor de 32–36 píxeles como mínimo cuando el layout lo permita.
+
+Verifica que:
+
+- El texto quede centrado.
+- El fondo seleccionado tenga márgenes correctos.
+- Los extremos redondeados no se recorten.
+- La zona clicable abarque la superficie visible.
+- Hover, focus y checked sean correctos.
+- Las tres pestañas mantengan tamaños coherentes.
+
+No dupliques constantes en distintos archivos si puedes compartirlas sin introducir dependencias circulares.
+
+### C.4. Márgenes exteriores
+
+En `build_window()`:
+
+```python
+outer.setContentsMargins(11, 10, 6, 8)
+```
+
+Y:
+
+```python
+tab_header.setContentsMargins(0, 0, 12, 0)
+```
+
+No los cambies ciegamente.
+
+La página también reserva espacio para la barra de desplazamiento.
+
+Primero mide la geometría real de:
+
+- Extremo izquierdo del selector de pestañas.
+- Extremo izquierdo de las tarjetas.
+- Extremo derecho de las pestañas.
+- Extremo derecho del contenido.
+- Área reservada al scrollbar.
+
+Después ajusta el conjunto de forma coherente.
+
+El objetivo no es que todos los números sean iguales, sino que las superficies y el contenido queden visualmente alineados.
+
+### C.5. Hitboxes
+
+Para los elementos afectados, comprueba:
+
+```python
+widget.geometry()
+widget.rect()
+widget.contentsRect()
+widget.sizeHint()
+```
+
+Verifica con `mapToGlobal()` y coordenadas locales dónde empieza el texto y dónde está la superficie realmente pulsable.
+
+No uses márgenes negativos para disimular defectos.
+
+No introduzcas controles invisibles por encima de botones.
+
+### C.6. Pruebas
+
+Comprobar todas las secciones de Ajustes y General.
+
+Probar anchura mínima de 340 píxeles.
+
+Probar, cuando sea posible, DPI de 100%, 125%, 150% y 200%.
+
+No debe haber:
+
+- Texto recortado.
+- Scroll horizontal inesperado.
+- Controles superpuestos.
+- Bordes desiguales.
+- Padding incorrecto.
+- Zonas de clic demasiado pequeñas.
+- Diferencias de alineación entre V1, V2, V3 y V4.
+
+---
+
+# FASE D — ARREGLAR FLECHAS, SELECTORES Y CONTROLES
+
+## Problema localizado
+
+Archivo:
+
+`src/center_ui.py`
+
+Clase:
+
+`PreferenceBox(QComboBox)`
+
+Método:
+
+`paintEvent()`
+
+La flecha personalizada utiliza:
+
+```python
+self.palette().buttonText().color()
+```
+
+Pero el resto del control puede recibir sus colores desde hojas de estilos que cambian dinámicamente.
+
+Eso puede provocar una flecha con contraste diferente al del propio texto del selector.
+
+## Solución
+
+Haz que la flecha utilice el mismo color efectivo que el texto del `QComboBox`.
+
+Primero prueba la paleta efectiva del widget tras aplicar el QSS, mediante `QStyleOptionComboBox` e `initStyleOption()` si corresponde.
+
+Si ese mecanismo no refleja correctamente la tinta aplicada, utiliza una propiedad visual explícita alimentada por el sistema de estilos existente.
+
+No inventes un sistema paralelo de temas.
+
+Conserva:
+
+- Tamaño.
+- Posición.
+- Forma de la flecha.
+- Funcionamiento del desplegable.
+- Accesibilidad.
+- Estados enabled/disabled.
+
+Comprueba el contraste en V1–V4.
+
+---
+
+# FASE E — CORREGIR EL ERROR FUNCIONAL DE ELEGIR LAS 00:00
+
+## Problema
+
+Actualmente:
+
+```python
+use_time.setChecked(
+    bool(t and (t.hour, t.minute) != (0, 0))
+)
+```
+
+La aplicación interpreta que una hora `00:00` significa que el usuario no seleccionó una hora.
+
+Pero existen dos estados distintos:
+
+1. El usuario no quiere seleccionar una hora.
+2. El usuario seleccionó explícitamente las 00:00.
+
+Ambos terminan guardando una fecha con hora `00:00`.
+
+Al reabrir el Timer, se pierde la distinción.
+
+## Solución
+
+Persistir un booleano independiente:
+
+```python
+time_enabled
+```
+
+### E.1. Configuración
+
+En `DEFAULT`, añadir:
+
+```python
+time_enabled=False
+```
+
+Mantener compatibilidad con configuraciones existentes.
+
+Al cargar una configuración antigua sin ese campo, inferir el estado desde la hora histórica:
+
+- Hora diferente de 00:00: activado.
+- Hora igual a 00:00: desactivado, por compatibilidad.
+- Campo booleano existente: respetarlo.
+
+No modificar el valor del objetivo guardado.
+
+### E.2. Timer
+
+En `goal_dialog()`:
+
+Inicializar:
+
+```python
+use_time.setChecked(bool(self.cfg['time_enabled']))
+```
+
+Al guardar el objetivo, almacenar también:
+
+```python
+time_enabled=use_time.isChecked()
+```
+
+Conservar la lógica actual del `QTimeEdit` y del cálculo de vencimiento.
+
+### E.3. Importación/exportación
+
+Modificar:
+
+`src/data_transfer.py`
+
+Añadir `time_enabled` a las preferencias portables booleanas.
+
+En `restore_preferences()`, respetar el campo si existe y aplicar la inferencia histórica cuando no venga.
+
+Comprobar que archivos antiguos sigan importándose sin errores.
+
+No incrementar automáticamente versiones de datos si el cambio es compatible.
+
+### E.4. Pruebas
+
+- Seleccionar 00:00.
+- Guardar.
+- Cerrar Timer.
+- Volver a abrir.
+- La casilla debe seguir activada.
+- La hora debe seguir siendo 00:00.
+- Desactivar la casilla.
+- Guardar y reabrir.
+- Debe seguir desactivada.
+- Las configuraciones antiguas deben conservar su comportamiento.
+
+---
+
+# FASE F — EVITAR NUEVAS REGRESIONES DE ESTADO Y RENDIMIENTO
+
+Esta fase debe ser conservadora. No introduzcas una nueva arquitectura si los problemas no requieren cambios.
+
+## F.1. Cambios rápidos de interfaz
+
+Inspecciona específicamente:
+
+`src/ciceron.pyw`
+
+- `change_preference()`
+- `switch_ui()`
+- `select_page()`
+- `open_page()`
+- `open_tool()`
+
+Y en `src/edge_dock.py`:
+
+- `toggle_panel()`
+- `cancel_pending_panel()`
+- `open_subpanel()`
+- `AttachedPanel.load_content()`
+- `AttachedPanel.closeEvent()` y limpieza relacionada.
+- Animaciones y timers de apertura/cierre.
+
+Reproduce secuencias rápidas como:
+
+- Abrir Ajustes y cambiar inmediatamente a Timer.
+- Abrir Timer, cambiar a Navegador y volver.
+- Cambiar V3 → V4 → V2 → V3 rápidamente.
+- Abrir un panel mientras otro se está cerrando.
+- Cerrar un panel antes de finalizar su animación.
+- Abrir y cerrar un subpanel rápidamente.
+
+Si identificas una condición de carrera, corrígela localmente.
+
+Comprueba que las operaciones diferidas no restauren paneles que ya no son los actuales.
+
+Si necesitas invalidar operaciones pendientes, utiliza un identificador de generación o una técnica equivalente, sin reescribir el sistema completo.
+
+No elimines las animaciones para ocultar las condiciones de carrera.
+
+No declares resuelto este apartado sin pruebas que reproduzcan el problema.
+
+## F.2. Biblioteca de aplicaciones
+
+En `src/ciceron.pyw`, función `render_library()`, se destruyen y recrean tarjetas al actualizar la búsqueda.
+
+Esto puede provocar trabajo innecesario con muchas aplicaciones.
+
+No modifiques ese comportamiento salvo que puedas reproducir parpadeo, pérdida de foco o lentitud.
+
+Si se confirma, implementa actualización incremental preservando las referencias, callbacks, menús y estados.
+
+Esta optimización tiene menor prioridad que los errores visuales.
+
+---
+
+# FASE G — PRUEBAS DE REGRESIÓN OBLIGATORIAS
+
+Los tests actuales no cubren suficientemente todos los fallos visuales.
+
+Debes ampliarlos.
+
+## G.1. `tests/centro.py`
+
+Añade un recorrido que cambie:
+
+V1 → V2 → V3 → V4 → V3 → V1.
+
+Durante el recorrido verifica:
+
+- La ventana sigue abierta.
+- No aparecen excepciones.
+- Las páginas siguen existiendo.
+- La página seleccionada se conserva cuando corresponde.
+- Los controles siguen respondiendo.
+- El banner conserva su geometría.
+- Los estilos adecuados se aplican.
+- No aparecen widgets superpuestos.
+- Las pestañas mantienen su hitbox.
+- Los encabezados quedan alineados con las tarjetas.
+
+No elimines las pruebas ya existentes.
+
+## G.2. `tests/inicio_cuenta.py`
+
+Añade:
+
+- Centrados de los dos checkboxes.
+- Clics.
+- Espacio.
+- Estados disabled.
+- Persistencia de hora explícita 00:00.
+- Compatibilidad con configuraciones anteriores.
+
+## G.3. `tests/contraste_vidrio.py`
+
+Añade pruebas de:
+
+- Texto del banner sobre fondo oscuro.
+- Texto de inputs sobre controles V3/V4.
+- Contraste sobre material claro.
+- Contraste sobre material oscuro.
+- Flecha de selectores.
+- Checkboxes personalizados.
+
+No reemplaces las pruebas actuales del shader.
+
+## G.4. Ejecución
+
+Ejecuta:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Probar.ps1
+```
+
+En una sesión Windows con OpenGL, ejecuta también:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Probar.ps1 -Graficos
+```
+
+Si no tienes acceso a un escritorio Windows real, ejecuta las pruebas que sean compatibles con el entorno e indica exactamente cuáles quedan pendientes.
+
+No afirmes que el resultado visual está perfecto si no has podido comprobarlo gráficamente.
+
+---
+
+# ORDEN EXACTO DE EJECUCIÓN
+
+Trabaja en este orden, sin mezclar todos los cambios en un único parche:
+
+1. Corregir `ClearCheckBox`.
+2. Añadir las pruebas de checkboxes.
+3. Corregir el contraste contextual del banner.
+4. Añadir las pruebas del banner.
+5. Corregir las cabeceras de Ajustes.
+6. Unificar los márgenes de tarjetas.
+7. Corregir las hitboxes y el padding de las pestañas.
+8. Corregir la flecha de `PreferenceBox`.
+9. Corregir la persistencia de 00:00.
+10. Ampliar pruebas de V4 y cambios rápidos.
+11. Ejecutar las suites disponibles.
+12. Revisar el diff final.
+
+Tras cada fase, verifica que los cambios anteriores siguen funcionando.
+
+No soluciones un problema de contraste cambiando los fondos.
+
+No soluciones un problema de alineación mediante números mágicos repartidos en diferentes archivos.
+
+No soluciones un problema de estados desactivando animaciones o ignorando eventos.
+
+No reescribas clases enteras cuando una corrección local sea suficiente.
+
+---
+
+# CRITERIOS DE ACEPTACIÓN
+
+El trabajo solamente estará terminado cuando se cumplan estas condiciones:
+
+- [ ] «Avisos de distracción» está centrado.
+- [ ] «Elegir una hora» está centrado.
+- [ ] El indicador y el texto comparten centro vertical.
+- [ ] Los checkboxes sin texto también están centrados.
+- [ ] Los checkboxes funcionan con ratón y teclado.
+- [ ] El texto del banner es legible en V3 claro.
+- [ ] «Importar aplicaciones» es legible.
+- [ ] El icono de búsqueda tiene contraste suficiente.
+- [ ] V4 conserva sus efectos.
+- [ ] V3 conserva Liquid Glass.
+- [ ] Los títulos Apariencia, Inicio, Capturas y Datos están correctamente alineados.
+- [ ] Las tarjetas tienen márgenes consistentes.
+- [ ] General, Ajustes y Estado tienen hitboxes apropiadas.
+- [ ] Las pestañas no presentan recortes ni superposiciones.
+- [ ] Las flechas de los selectores son legibles.
+- [ ] Los inputs conservan contraste en V1–V4.
+- [ ] Las 00:00 explícitas se conservan correctamente.
+- [ ] No se rompen configuraciones antiguas.
+- [ ] No se rompen las tarjetas de aplicaciones.
+- [ ] No aparecen regresiones al cambiar rápidamente de interfaz.
+- [ ] Las pruebas disponibles se ejecutaron y documentaron.
+- [ ] `git diff --check` no muestra problemas.
+- [ ] No se compiló, instaló ni publicó nada.
+
+Si un criterio no puede comprobarse por limitaciones del entorno, debes identificarlo como pendiente. No lo marques como validado.
+
+---
+
+# INFORME FINAL OBLIGATORIO
+
+Al terminar, entrégame solamente un informe técnico breve con:
+
+**1. Correcciones realizadas**
+
+Archivo, función, problema y solución aplicada.
+
+**2. Pruebas**
+
+Qué pruebas ejecutaste, cuáles pasaron, cuáles fallaron y cuáles no pudieron ejecutarse.
+
+**3. Verificación visual**
+
+Qué verificaste realmente en Windows y qué queda pendiente.
+
+**4. Riesgos pendientes**
+
+Solo problemas concretos que no pudieron corregirse o verificarse.
+
+**5. Estado final del repositorio**
+
+Resultado de:
+
+```bash
+git status --short --branch
+git diff --check
+```
+
+No escribas un informe extenso antes de programar.
+
+No me pidas confirmación para comenzar.
+
+No hagas preguntas que puedas resolver leyendo los archivos mencionados.
+
+No simules cambios.
+
+No te limites a proponer soluciones.
+
+**IMPLEMENTA LAS CORRECCIONES DIRECTAMENTE, RESPETA EL TRABAJO EXISTENTE Y DEJA EL CÓDIGO VERIFICADO HASTA DONDE PERMITA EL ENTORNO.**
