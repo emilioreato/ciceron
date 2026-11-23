@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from annual import long_date
-from birthdays import fold, legacy_entries, merge_legacy, save, upcoming
+from birthdays import fold, merge_legacy, read_csv, save, upcoming, write_csv
 
 def days_label(days):
     if not days:
@@ -149,12 +149,12 @@ class CommonUI:
         return True
 
     def import_csv(self):
-        selected = filedialog.askopenfilename(parent=self.root, title="Elegí el data.csv de Happy Birthday",
+        selected = filedialog.askopenfilename(parent=self.root, title="Importar cumpleaños",
                                               filetypes=[("CSV de Happy Birthday", "*.csv"), ("Todos los archivos", "*")])
         if not selected:
             return
         try:
-            incoming = legacy_entries(Path(selected))
+            incoming = read_csv(Path(selected))
             merged, skipped = merge_legacy(self.state.entries, incoming)
         except (OSError, ValueError, csv.Error) as error:
             messagebox.showerror("No se pudo importar", str(error), parent=self.root)
@@ -165,8 +165,7 @@ class CommonUI:
             self.set_feedback("No hay cumpleaños nuevos" + detail + ".")
             return
         if not messagebox.askyesno("Importar cumpleaños",
-                                   f"{count} nuevos · {skipped} duplicados omitidos\n\n"
-                                   "Las fechas del CSV se traen sin año. Tus registros actuales no cambian.",
+                                   f"{count} nuevos · {skipped} duplicados omitidos.",
                                    parent=self.root):
             return
         if self.commit(self.state.with_entries(merged)):
@@ -174,6 +173,22 @@ class CommonUI:
             self.set_feedback(f"Importados {count} · {skipped} duplicados omitidos.")
             self.repaint()
             self.check_reminders()
+
+    def export_csv(self):
+        if not self.state.entries:
+            self.set_feedback("Todavía no hay cumpleaños para exportar.")
+            return
+        selected = filedialog.asksaveasfilename(parent=self.root, title="Exportar cumpleaños",
+                                                initialfile="cumpleanos.csv", defaultextension=".csv",
+                                                filetypes=[("CSV de Happy Birthday", "*.csv")])
+        if not selected:
+            return
+        try:
+            write_csv(Path(selected), self.state.entries)
+        except (OSError, ValueError, csv.Error) as error:
+            messagebox.showerror("No se pudo exportar", str(error), parent=self.root)
+            return
+        self.set_feedback(f"Exportados: {len(self.state.entries)}")
 
     def open_list(self, only_date=None, *, force_search=False):
         self.only_date = only_date

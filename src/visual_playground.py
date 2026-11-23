@@ -1,16 +1,16 @@
-"""Two switches for Cicerón's desktop effects."""
+"""Switches for Cicerón's desktop gadgets."""
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout
 
-from center_ui import GlassDialog
+from center_ui import GlassDialog, static_panel_title
 
 
 class VisualDialog(GlassDialog):
     def __init__(self, parent=None, attached=False, dock_provider=None):
         super().__init__(parent, attached=attached)
         self.dock_provider = dock_provider
-        self.setWindowTitle('Efectos de escritorio')
+        self.setWindowTitle('Gadgets')
         self.floating = self.glass and not attached
         if self.floating:
             self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint |
@@ -18,18 +18,17 @@ class VisualDialog(GlassDialog):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.set_live(False)
         box = QVBoxLayout(self)
-        box.setContentsMargins(14, 12, 14, 14)
-        box.setSpacing(8)
+        box.setContentsMargins(12, 10, 12, 12)
+        box.setSpacing(6)
         header = QHBoxLayout()
         header.setSpacing(12)
-        title = QLabel('Efectos de escritorio')
-        title.setObjectName('heading')
-        title.setMinimumHeight(30)
+        title = static_panel_title('Gadgets')
+        title.setMinimumHeight(32)
         header.addWidget(title, 1)
         if self.floating:
             dismiss = QPushButton('×')
             dismiss.setObjectName('quiet')
-            dismiss.setAccessibleName('Cerrar efectos de escritorio')
+            dismiss.setAccessibleName('Cerrar Gadgets')
             dismiss.setFixedSize(30, 30)
             dismiss.setStyleSheet('QPushButton { min-height: 0; padding: 0; font-size: 19px; }')
             dismiss.setAutoDefault(False)
@@ -38,12 +37,15 @@ class VisualDialog(GlassDialog):
         box.addLayout(header)
         self.bubble = EffectSwitch('Burbuja', self.toggle_bubble)
         self.particles = EffectSwitch('Partículas', self.toggle_particles)
+        self.ripples = EffectSwitch('Ondas', self.toggle_ripples)
         box.addWidget(self.bubble)
         box.addWidget(self.particles)
-        self.resize(280 if attached else 320, self.sizeHint().height())
+        box.addWidget(self.ripples)
+        self.resize(232 if attached else 248, self.sizeHint().height())
         if self.floating:
             self.setTabOrder(self.bubble, self.particles)
-            self.setTabOrder(self.particles, dismiss)
+            self.setTabOrder(self.particles, self.ripples)
+            self.setTabOrder(self.ripples, dismiss)
             self.bubble.setFocus()
         self.sync()
 
@@ -68,6 +70,7 @@ class VisualDialog(GlassDialog):
         bubble = getattr(app, '_ciceron_overlay', None)
         self.bubble.update_state(bubble is not None and bubble.isVisible())
         self.particles.update_state(bool(getattr(app, '_ciceron_particles', [])))
+        self.ripples.update_state(getattr(app, '_ciceron_ripples', None) is not None)
 
     def toggle_bubble(self, enabled):
         app = QApplication.instance()
@@ -100,12 +103,23 @@ class VisualDialog(GlassDialog):
             app._ciceron_particles = []
         self.sync()
 
+    def toggle_ripples(self, enabled):
+        from desktop_bubble import DesktopRipples
+        app = QApplication.instance()
+        if enabled:
+            app._ciceron_ripples = DesktopRipples()
+            app._ciceron_ripples.show()
+        elif getattr(app, '_ciceron_ripples', None) is not None:
+            app._ciceron_ripples.close()
+            app._ciceron_ripples = None
+        self.sync()
+
 
 class EffectSwitch(QPushButton):
     def __init__(self, text, command):
         super().__init__(text)
         self.setObjectName('effectSwitch')
-        self.setFixedHeight(38)
+        self.setFixedHeight(34)
         self.setCheckable(True)
         self.clicked.connect(command)
 
@@ -120,5 +134,9 @@ class EffectSwitch(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor('#2db47b' if self.isChecked() else '#e5656c'))
-        painter.drawEllipse(QRectF(self.width() - 20, self.height() / 2 - 4, 8, 8))
+        track = QRectF(self.width() - 43, (self.height() - 18) / 2, 30, 18)
+        painter.setBrush(QColor('#237b52' if self.isChecked() else '#727985'))
+        painter.drawRoundedRect(track, 9, 9)
+        painter.setBrush(QColor('#ffffff'))
+        knob_x = track.right() - 15 if self.isChecked() else track.x() + 3
+        painter.drawEllipse(QRectF(knob_x, track.y() + 3, 12, 12))

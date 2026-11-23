@@ -7,10 +7,10 @@ import sys
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
-    QListWidgetItem, QMessageBox, QInputDialog, QLineEdit, QCheckBox, QWidget)
+    QListWidgetItem, QMessageBox, QInputDialog, QLineEdit, QFrame, QWidget)
 from app_paths import application_root, development_mode
 import browser_bridge as bridge
-from center_ui import GlassDialog
+from center_ui import ClearCheckBox, ExpandableDialog, GlassDialog, InlineOptions, static_panel_title
 
 X_SIDEBAR='[data-testid=\"sidebarColumn\"]'
 PASSPHRASE_HASH='bab27650cfa2f94d325b54d7e5de24d475dfee9a1849e0df7ac8b8aa90b137c5'
@@ -50,10 +50,13 @@ class ConnectionIndicator(QWidget):
         painter.drawEllipse(self.rect())
 
 
-class BrowserDialog(GlassDialog):
+class BrowserDialog(ExpandableDialog):
     def __init__(self,parent=None,attached=False):
         super().__init__(parent, attached=attached)
         self.setWindowTitle('Bloqueo web · Cicerón')
+        self.setProperty('expandDown', True)
+        self.options = None
+        self.rules_editor = None
         self.broken = False
         self.next_enabled = True
         self.sync_retries = 0
@@ -61,39 +64,42 @@ class BrowserDialog(GlassDialog):
         self.sync_timer.setSingleShot(True)
         self.sync_timer.timeout.connect(self.refresh)
         self.finished.connect(self.sync_timer.stop)
-        box = QVBoxLayout(self)
-        box.setContentsMargins(14, 10, 14, 12)
-        box.setSpacing(10)
+        box = self.primary_layout(8)
         header = QHBoxLayout()
         header.setSpacing(14)
-        header.addWidget(label('Bloqueo web', 'title'), 1)
+        title = static_panel_title('Bloqueo web')
+        header.addWidget(title, 1)
         self.status_indicator = ConnectionIndicator()
         header.addWidget(self.status_indicator, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         box.addLayout(header)
 
-        row = QHBoxLayout()
-        details = QVBoxLayout()
+        status_card = QFrame()
+        status_card.setProperty('controlMaterial', True)
+        details = QVBoxLayout(status_card)
+        details.setContentsMargins(12, 8, 12, 8)
         details.setSpacing(2)
-        details.addWidget(label('Pausa Feed', 'heading'))
+        feed_title = label('Pausa Feed', 'heading')
+        feed_title.setProperty('materialPart', True)
+        details.addWidget(feed_title)
         self.status = label('', 'muted')
+        self.status.setProperty('materialPart', True)
         details.addWidget(self.status)
-        row.addLayout(details, 1)
+        box.addWidget(status_card)
         self.toggle = QPushButton()
         self.toggle.setObjectName('primary')
         self.toggle.clicked.connect(lambda: self.change_enabled(self.next_enabled))
-        row.addWidget(self.toggle)
-        box.addLayout(row)
-        box.addSpacing(6)
         footer = QHBoxLayout()
-        footer.addStretch()
+        footer.setSpacing(8)
         self.options_button = QPushButton('Opciones…')
-        self.options_button.setObjectName('quiet')
         self.options_button.clicked.connect(self.open_options)
-        footer.addWidget(self.options_button)
         if not attached:
             close = QPushButton('Cerrar')
             close.clicked.connect(self.accept)
-            footer.addWidget(close)
+            close.setFixedHeight(34)
+            footer.addWidget(close, 1)
+        for action in (self.options_button, self.toggle):
+            action.setFixedHeight(34)
+            footer.addWidget(action, 1)
         box.addLayout(footer)
         try:
             self.policy = bridge.load_policy()
@@ -106,13 +112,21 @@ class BrowserDialog(GlassDialog):
         self.resize(340 if attached else 430, self.sizeHint().height())
 
     def open_options(self):
-        dialog = GlassDialog(self)
-        dialog.setWindowTitle('Opciones de Bloqueo web')
-        box = QVBoxLayout(dialog)
-        box.setContentsMargins(16, 12, 16, 14)
-        box.setSpacing(10)
+        if self.options is None:
+            self.options = self.build_options()
+            self.layout().addWidget(self.options)
+            self.options.show()
+        else:
+            self.options.setVisible(self.options.isHidden())
+        expanded = not self.options.isHidden()
+        self.options_button.setText('Ocultar opciones' if expanded else 'Opciones…')
+        self.resize_to_contents(expanded=expanded)
+
+    def build_options(self):
+        section = InlineOptions(self, 'inlineOptions')
+        box = section.fields
         box.addWidget(label('Reglas de X', 'heading'))
-        sidebar = QCheckBox('Ocultar barra lateral de X')
+        sidebar = ClearCheckBox('Ocultar barra lateral de X')
         sidebar.setChecked(X_SIDEBAR in self.policy['x_selectors'])
         sidebar.setEnabled(not self.broken)
 
@@ -124,7 +138,7 @@ class BrowserDialog(GlassDialog):
         box.addWidget(sidebar)
         edit_rules = QPushButton('Editar reglas…')
         edit_rules.setEnabled(not self.broken)
-        edit_rules.clicked.connect(lambda: self.open_rules(dialog))
+        edit_rules.clicked.connect(self.open_rules)
         box.addWidget(edit_rules, alignment=Qt.AlignmentFlag.AlignRight)
 
         box.addSpacing(8)
@@ -134,28 +148,40 @@ class BrowserDialog(GlassDialog):
         folder = QPushButton('Abrir carpeta')
         folder.setObjectName('quiet')
         folder.setAccessibleName('Abrir carpeta de extensión')
-        folder.clicked.connect(lambda: self.open_folder(dialog))
+        folder.clicked.connect(lambda: self.open_folder(self))
         row.addWidget(folder)
         install = QPushButton('Preparar navegador')
         install.setEnabled(not development_mode())
-        install.clicked.connect(lambda: self.prepare_browser(dialog))
+        install.clicked.connect(lambda: self.prepare_browser(self))
         row.addWidget(install)
         box.addLayout(row)
-        box.addSpacing(4)
-        close = QPushButton('Cerrar')
-        close.clicked.connect(dialog.accept)
-        box.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
-        dialog.resize(400, dialog.sizeHint().height())
-        dialog.exec()
-        dialog.deleteLater()
+        return section
 
     def custom_selectors(self):
         return [value for value in self.policy['x_selectors'] if value != X_SIDEBAR]
 
-    def open_rules(self, parent):
-        editor = SelectorDialog(parent, self.custom_selectors(), self.save_selectors)
-        editor.exec()
-        editor.deleteLater()
+    def open_rules(self):
+        if self.rules_editor is not None:
+            self.rules_editor.entry.setFocus()
+            return
+        editor = SelectorDialog(self.options, self.custom_selectors(), self.save_selectors, attached=True)
+        self.rules_editor = editor
+        editor.setWindowFlags(Qt.WindowType.Widget)
+        editor.setObjectName('inlineRules')
+        box = self.options.fields
+        box.insertWidget(3, editor)
+
+        def close_editor():
+            self.rules_editor = None
+            box.removeWidget(editor)
+            editor.hide()
+            editor.deleteLater()
+            self.resize_to_contents()
+
+        editor.finished.connect(close_editor)
+        editor.show()
+        editor.entry.setFocus()
+        self.resize_to_contents()
 
     def refresh(self):
         connected = bridge.sessions()
@@ -242,8 +268,8 @@ class BrowserDialog(GlassDialog):
 
 
 class SelectorDialog(GlassDialog):
-    def __init__(self, parent, selectors, save):
-        super().__init__(parent)
+    def __init__(self, parent, selectors, save, *, attached=False):
+        super().__init__(parent, attached=attached)
         self.setWindowTitle('Reglas personalizadas de X')
         self.resize(460, 330)
         box = QVBoxLayout(self)
@@ -253,6 +279,8 @@ class SelectorDialog(GlassDialog):
         box.addWidget(label('Cada selector CSS oculta un elemento en X. Haz doble clic para editar una regla.', 'muted'))
         self.rules = QListWidget()
         self.rules.setAccessibleName('Selectores CSS guardados')
+        if attached:
+            self.rules.setFixedHeight(108)
         for selector in selectors:
             self.add_rule(selector)
         box.addWidget(self.rules, 1)

@@ -1,28 +1,46 @@
 """Host the project-owned Happy Birthday panel without importing installed packages."""
 from collections import defaultdict
-from _ctypes import COMError
+from functools import lru_cache
 import importlib
-from pathlib import Path
 import sys
 import types
 import winreg
 
-from app_identity import AppIdentity, BIRTHDAY_PACKAGE, WINDOWS_ICON_CACHE
+from app_identity import AppIdentity, BIRTHDAY_PACKAGE
+from app_packages import BUNDLED_PACKAGES, folder_manifest
 from calendar_data import CalendarEvent, read_events
-from start_menu import set_window_identity
 
 
 APP_ID = BIRTHDAY_PACKAGE
+FOLDER = BUNDLED_PACKAGES / 'happy-birthday'
+
+
+@lru_cache(maxsize=1)
+def integrated_manifest():
+    try:
+        return folder_manifest(FOLDER) if (FOLDER / 'qt_agenda.py').is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def supports_integrated_panel(spec):
+    bundled = integrated_manifest()
+    if bundled is None or spec['id'] != APP_ID or spec.get('data') != bundled.get('data'):
+        return False
+    # Installed 1.x releases with this contract can use the center's newer UI.
+    # A newer package may have behavior the bundled panel does not implement.
+    installed = tuple(map(int, spec['version'].split('.')))
+    current = tuple(map(int, bundled['version'].split('.')))
+    return installed[0] == current[0] and installed <= current
 
 
 def agenda_module():
-    folder = Path(__file__).resolve().parents[1] / 'paquetes' / 'happy-birthday'
-    if not (folder / 'qt_agenda.py').is_file():
+    if not (FOLDER / 'qt_agenda.py').is_file():
         return None
     name = '_ciceron_builtin_birthday'
     if name not in sys.modules:
         package = types.ModuleType(name)
-        package.__path__ = [str(folder)]
+        package.__path__ = [str(FOLDER)]
         sys.modules[name] = package
     return importlib.import_module(name + '.qt_agenda')
 
@@ -33,7 +51,6 @@ class BirthdayHost:
         self.item = item
         self.identity = AppIdentity.from_entry(item)
         self.agenda = None
-        self.notification_tray = None
 
     def update_entry(self, item):
         if item == self.item:
@@ -60,26 +77,9 @@ class BirthdayHost:
     def show(self, title, body, acknowledged):
         if self.agenda is None:
             return False
-        if self.notification_tray is None:
-            module = agenda_module()
-            cache = self.center.packages.data.parent / WINDOWS_ICON_CACHE
-            try:
-                icon = self.identity.windows_icon(cache)
-            except OSError:
-                icon = None
-            tray = module.Tray(self.agenda, self.agenda.path.parent, icon or module.HERE / 'icono.ico',
-                               self.open_panel, None, hidden=True)
-            try:
-                if not tray.available:
-                    tray.close()
-                    return False
-                set_window_identity(tray.hwnd, self.identity.windows_id)
-            except (OSError, COMError):
-                tray.close()
-                return False
-            self.notification_tray = tray
         heading, body = self.identity.notification_text(title, body)
-        return self.notification_tray.show(heading, body, acknowledged)
+        return self.center.show_app_notification(
+            heading, body, on_click=self.open_panel, on_shown=acknowledged)
 
     def open_panel(self):
         dock = self.center.dock
@@ -100,20 +100,14 @@ class BirthdayHost:
         return days
 
     def close_notification(self):
-        if self.notification_tray is not None:
-            tray = self.notification_tray
-            self.notification_tray = None
-            try:
-                set_window_identity(tray.hwnd, None)
-            except (OSError, COMError):
-                pass
-            finally:
-                tray.close()
+        self.center.clear_app_notification(self.open_panel)
 
     def close(self):
         self.close_notification()
         if self.agenda is not None:
             dock = self.center.dock
+            if dock is not None and dock.pending_panel is not None and dock.pending_panel[0] == APP_ID:
+                dock.cancel_pending_panel()
             if dock is not None and dock.panel is not None and dock.panel.content is self.agenda:
                 dock.panel.close()
             self.agenda.reminders.stop()

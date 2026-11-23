@@ -8,6 +8,11 @@
 - Si otro cambio toca el mismo archivo, léelo e intégralo de forma localizada. No sustituyas el archivo por una versión antigua ni descartes cambios sin autorización explícita.
 - Al terminar, vuelve a comprobar `git status --short --branch` y `git diff --check`. Resume qué quedó modificado y qué pruebas corriste. No afirmes que está libre de errores: describe la evidencia y sus límites.
 
+## Contexto de producto
+
+- Antes de cambiar un flujo o aspecto visible, lee [la visión de Cicerón](docs/proyecto/README.md). Consulta la sección de la bitácora que corresponda para recuperar el motivo de una decisión.
+- Las notas de [Ideas](docs/proyecto/ideas.md) sirven como contexto de exploración. El alcance de implementación viene del pedido vigente. Si la tarea incluye documentar una decisión confirmada, registra su motivo y enlaza la evidencia en la [bitácora](docs/proyecto/bitacora.md).
+
 ## Mapa del proyecto
 
 - `src/ciceron.pyw`: punto de entrada, ciclo de vida, instancia única y composición de la aplicación.
@@ -44,5 +49,6 @@
 - `scripts\Crear EXE.bat` genera el programa distribuible como carpeta (`internos\Ciceron\Ciceron.exe` más `internos\Ciceron\_internal`) y el puente auxiliar `internos\CiceronHost.exe`. El instalador usa ese paquete por directorio; no uses un `internos\Ciceron.exe` antiguo como fuente de instalación.
 - Antes de reemplazar el paquete, verifica que la compilación terminó correctamente y que no se está ejecutando el ejecutable que se va a sustituir. No elimines artefactos anteriores durante una compilación concurrente.
 - `Instalar.bat` usa por defecto la revisión Python y prepara un entorno local. Usa `-Empaquetado` para instalar el paquete autocontenido. Verifica que la revisión elegida coincide con `Aplicacion\_internal\src\` en modo Python. En modo empaquetado compara el SHA-256 del ejecutable instalado con el paquete y comprueba `Aplicacion\_internal\base_library.zip`.
+- Para instalar desde fuentes y desarrollo, prefiere el CPython estable de 64 bits más reciente disponible entre 3.12 y 3.14; mantén las dependencias compatibles con ese rango. Si no hay una instalación del sistema utilizable, prepara Python 3.14.10 en `.runtime\` dentro de la carpeta de la aplicación o del repositorio, verifica su huella oficial y no modifiques el `PATH`. Amplía el rango solo cuando todas las dependencias nativas publiquen ruedas y superen las pruebas en la nueva versión.
 - Instala o desinstala la copia diaria cuando el usuario lo pida. Verifica el inicio solicitado y respeta si pidió dejar la aplicación cerrada. Los pasos se describen en [INSTALL.md](INSTALL.md).
 - No publiques, subas cambios ni crees commits como parte de una simple corrección local, salvo que el usuario lo pida.

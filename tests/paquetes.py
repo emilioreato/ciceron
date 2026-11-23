@@ -1,4 +1,5 @@
 """Exercise the package lifecycle without touching the installed library."""
+from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from app_packages import PackageError, PackageStore, atomic_json, create_package, unpack_package
+from app_identity import AppIdentity
 
 
 with TemporaryDirectory() as temporary:
@@ -32,6 +34,18 @@ with TemporaryDirectory() as temporary:
     store = PackageStore(base / 'store', base / 'datos')
     assert store.install(first)[0] == 'instalada'
     assert store.install(first)[0] == 'sin cambios' and len(store.entries()) == 1
+    wrapped = base / 'prueba-carpeta.ZIP'
+    with ZipFile(first) as original, ZipFile(wrapped, 'w') as archive:
+        archive.mkdir('Prueba')
+        for name in original.namelist():
+            content = original.read(name)
+            if name == 'ciceron.json':
+                content = b'\xef\xbb\xbf' + content
+            archive.writestr('Prueba/' + name, content)
+    assert store.install(wrapped)[0] == 'sin cambios'
+    (payload / '__pycache__').mkdir()
+    (payload / '__pycache__' / 'old.pyc').write_bytes(b'interpreter cache')
+    assert store.install(payload)[0] == 'sin cambios'
     initial = store.entries()[0]
     assert Path(initial['icon']).is_file()
     installed_executable = Path(initial['path'])
@@ -43,6 +57,22 @@ with TemporaryDirectory() as temporary:
     notes = 'Varias líneas\n' * 100
     store.save_settings(spec, {'opcion': True, 'notas': notes})
     assert store.settings(spec)['notas'] == notes
+    exported = base / 'exportada.zip'
+    assert store.export_app(spec['id'], exported) == (spec, digest)
+    with ZipFile(exported) as archive:
+        assert set(archive.namelist()) == {'Prueba.exe', 'icono.png', 'ciceron.json'}
+    another_profile = PackageStore(base / 'another-store', base / 'another-data')
+    assert another_profile.install(exported)[0] == 'instalada'
+    assert another_profile.settings(spec)['opcion'] is False
+    saved_archive = exported.read_bytes()
+    installed_executable.write_bytes(b'damaged')
+    try:
+        store.export_app(spec['id'], exported)
+    except PackageError as error:
+        assert 'repararla' in str(error) and exported.read_bytes() == saved_archive
+    else:
+        raise AssertionError('Se exportó contenido dañado sobre un ZIP válido.')
+    assert store.install(first)[0] == 'reparada'
     with patch('app_packages.subprocess.Popen') as spawn:
         store.launch(initial)
         args = spawn.call_args
@@ -64,6 +94,11 @@ with TemporaryDirectory() as temporary:
         raise AssertionError('Se sobrescribió la misma versión con contenido distinto.')
 
     spec['version'] = '1.1.0'
+    spec['name'] = 'Prueba renovada'
+    spec['settings'][1] = {
+        'id': 'notas', 'label': 'Cantidad de notas', 'type': 'integer',
+        'min': 0, 'max': 20, 'default': 5,
+    }
     (payload / 'ciceron.json').write_text(json.dumps(spec), encoding='utf-8')
     updated = base / 'actualizada.ciceron'
     create_package(payload, updated)
@@ -81,7 +116,8 @@ with TemporaryDirectory() as temporary:
             raise AssertionError('Se activó una versión con un fallo de escritura.')
     assert store.install(updated)[0] == 'actualizada'
     assert store.entries()[0]['package']['version'] == '1.1.0'
-    assert store.settings(spec)['opcion']
+    assert store.entries()[0]['name'] == 'Prueba renovada'
+    assert store.settings(spec) == {'opcion': True, 'notas': 5}
     assert not Path(initial['path']).exists()
     assert store.remove(spec['id']) and store.remove(spec['id'])
     assert not store.entries()
@@ -142,5 +178,17 @@ with TemporaryDirectory() as temporary:
     cwd, argv, value = json.loads((long_store.data_folder(python_spec) / 'prueba.json').read_text())
     assert Path(cwd) == long_item['root'].resolve()
     assert argv == [str(Path(long_item['path']).resolve()), 'con espacios'] and value == 12
+
+    birthday = Path(__file__).resolve().parents[1] / 'paquetes' / 'happy-birthday'
+    assert store.install(birthday)[0] == 'instalada'
+    item = store.entries()[0]
+    assert item['name'] == 'Happy Birthday'
+    identity = AppIdentity.from_entry(item)
+    assert identity.windows_icon(base / 'iconos').is_file()
+    packaged_ico = item['root'] / 'icono.ico'
+    assert replace(identity, icon=packaged_ico).windows_icon(base / 'iconos') == packaged_ico
+    broken_icon = base / 'broken.ico'
+    broken_icon.write_bytes(b'bad ico')
+    assert replace(identity, icon=broken_icon).windows_icon(base / 'iconos') is None
 
 print('Paquetes: idempotencia, integridad, reparación, ejecución, ajustes, actualización y desinstalación verificados.')

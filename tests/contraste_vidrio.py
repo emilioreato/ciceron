@@ -1,19 +1,32 @@
 """Measure the OpenGL material over black and white desktop pixels."""
-from ctypes import POINTER, byref, wintypes
+from ctypes import POINTER, byref, sizeof, wintypes
+import importlib.machinery
+import importlib.util
 from pathlib import Path
 import sys
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QRegion
-from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QLabel, QPushButton, QWidget
+from PySide6.QtCore import QEasingCurve, QPoint, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QStyleOptionButton, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from window_glass import FRAGMENT, GlassBackdrop, glass_capture_interval, glass_text_rect
-from center_ui import AppCardIdentity, clear_styles
-from edge_dock import EdgeDock
+from animation_timing import DisplayAnimation
+from center_ui import (AppCardIdentity, clear_styles, LibraryBanner, PreferenceBox, static_panel_title, stylesheet)
+from edge_dock import EdgeDock, tool_icon
 from gpu_lens import backdrop_is_dark, backdrop_is_light
-from windows_glass import CapturePrivacy, bind, client_bounds, root_window, user, window_at
+from windows_glass import (CapturePrivacy, MonitorWorkArea, bind, client_bounds, get_monitor_info,
+                           monitor_from_window, user)
+
+checkbox_source = Path(__file__).resolve().parents[1] / 'src' / 'ciceron.pyw'
+checkbox_loader = importlib.machinery.SourceFileLoader('contrast_ciceron', str(checkbox_source))
+checkbox_spec = importlib.util.spec_from_loader(checkbox_loader.name, checkbox_loader)
+checkbox_module = importlib.util.module_from_spec(checkbox_spec)
+checkbox_loader.exec_module(checkbox_module)
+ClearCheckBox = checkbox_module.ClearCheckBox
 
 
 def luminance(color):
@@ -43,6 +56,24 @@ assert 'uniform float elapsed;' not in FRAGMENT and 'near_pointer' not in FRAGME
 
 app = QApplication([])
 window = QWidget()
+samples = []
+monitor_rate = 144
+animation = DisplayAnimation(window, samples.append, 40, QEasingCurve.Type.Linear)
+with patch.object(window, 'screen', side_effect=lambda: SimpleNamespace(refreshRate=lambda: monitor_rate)), \
+        patch('animation_timing.time.perf_counter', return_value=1.0) as clock:
+    animation.start(0.0, 1.0)
+    assert animation.timer.interval() == 7
+    clock.return_value += 1 / 144
+    animation.advance()
+    assert 0 < samples[-1] < .25
+    monitor_rate = 240
+    clock.return_value += 1 / 144
+    animation.advance()
+    assert animation.timer.interval() == 4
+    clock.return_value += .1
+    animation.advance()
+    assert samples[-1] == 1.0 and not animation.running and not animation.timer.isActive()
+
 window.resize(360, 250)
 layer = GlassBackdrop(window, lambda _: None)
 assert layer.timer.timerType() == Qt.TimerType.PreciseTimer
@@ -59,6 +90,9 @@ layer.show()
 layer.lower()
 app.processEvents()
 assert layer.isValid() and not layer.error, layer.error
+window.resize(362, 252)
+assert layer.geometry() == window.rect() and not layer.timer.isActive()
+window.resize(360, 250)
 
 source = QImage(360, 250, QImage.Format.Format_RGBA8888)
 source.fill(QColor('#000000'))
@@ -103,7 +137,7 @@ for top in (0, card.y()):
         readings.append(sample(60, top + 2).green())
     assert abs(readings[1] - readings[0]) < 5, (top, readings)
     assert readings[0] - readings[2] > 60, (top, readings)
-# Cambio 77: V4 keeps the Gaussian background; V3 reserves that frost for controls.
+# V4 uses a translucent Gaussian background with stronger frost on controls.
 layer.pure = True
 for x in range(source.width()):
     shade = QColor('white' if x % 16 < 8 else 'black')
@@ -117,7 +151,8 @@ def variation(y):
     values = [sample(x, y).green() for x in range(130, 155)]
     return max(values) - min(values)
 v4_background_variation = variation(45)
-assert v4_background_variation < 160, 'El fondo V4 debe conservar Gaussian blur.'
+assert 190 <= sample(140, 45).alpha() <= 220, 'La superficie V4 debe dejar ver parte del fondo.'
+assert variation(127) < v4_background_variation * .65, 'El Gaussian blur más fuerte debe estar en el control V4.'
 
 app.setProperty('ciceronUIVersion', 'v3')
 layer.texture_dirty = True
@@ -158,7 +193,7 @@ surface = glass_text_rect(label)
 assert surface == text_rect.adjusted(-12, -8, 12, 8)
 position = label.mapTo(window, surface.center())
 result = layer.grabFramebuffer()
-assert contrast(QColor('#f0f2f6'), sample(position.x(), position.y())) >= 4.5
+assert contrast(QColor('white'), sample(position.x(), position.y())) >= 4.5
 assert sample(position.x(), label.y() + surface.top() + 4).lightness() < 220
 assert sample(position.x(), 22).lightness() > 220
 painter = QPainter(source)
@@ -171,6 +206,54 @@ result = layer.grabFramebuffer()
 assert variation(position.y()) < variation(22) * .65, 'Falta el desenfoque tras el texto.'
 label.hide()
 checkbox.hide()
+title = static_panel_title('Bloqueo web')
+title.setParent(window)
+title.setGeometry(80, 210, 190, 45)
+original_tone = layer.light
+for version in ('v3', 'v4'):
+    app.setProperty('ciceronUIVersion', version)
+    for tone in ('black', 'white'):
+        source.fill(QColor(tone))
+        layer.set_frame(source.copy())
+        title.hide()
+        result = layer.grabFramebuffer()
+        title_center = title.geometry().center()
+        bare = sample(title_center.x(), title_center.y())
+        title.show()
+        result = layer.grabFramebuffer()
+        assert sample(title_center.x(), title_center.y()) == bare
+        label.show()
+        result = layer.grabFramebuffer()
+        frosted = sample(position.x(), position.y())
+        ink = QColor('#252a32' if layer.light else '#f0f2f6')
+        assert contrast(ink, frosted) >= 4.5
+        label.hide()
+title.hide()
+app.setProperty('ciceronUIVersion', 'v3')
+layer.set_frame(source)
+layer.light = original_tone
+for version in ('v3', 'v4'):
+    app.setProperty('ciceronUIVersion', version)
+    colored = source.copy()
+    colored.fill(QColor('#e8e8e8'))
+    painter = QPainter(colored)
+    painter.fillRect(124, 0, 12, colored.height(), QColor('#6698cb'))
+    painter.end()
+    layer.set_frame(colored)
+    result = layer.grabFramebuffer()
+    y = 45 if version == 'v4' else 128
+    tint = sample(130, y)
+    softened = sample(138, y)
+    assert tint.blue() - tint.red() > 12, (version, tint.name())
+    assert 0 < softened.blue() - softened.red() < tint.blue() - tint.red(), (version, softened.name())
+    if version == 'v4':
+        edge_pixels = [result.pixelColor(round(220 * result.width() / 360), y)
+                       for y in range(round(5 * result.height() / 250))]
+        assert any(pixel.alpha() >= 64 and pixel.lightness() < sample(220, 18).lightness() - 12
+                   for pixel in edge_pixels), 'Falta el contorno V4 con captura activa.'
+app.setProperty('ciceronUIVersion', 'v3')
+layer.set_frame(source)
+layer.light = original_tone
 icon = QPixmap(30, 30)
 icon.fill(QColor('#6754a5'))
 identity = AppCardIdentity(QIcon(icon), QLabel('Happy Birthday'), QLabel('Agenda de cumpleaños'))
@@ -183,7 +266,7 @@ layer.texture_dirty = True
 result = layer.grabFramebuffer()
 for widget in identity.findChildren(QLabel):
     point = widget.mapTo(window, widget.rect().center())
-    assert contrast(QColor('#f0f2f6'), sample(point.x(), point.y())) >= 4.5
+    assert contrast(QColor('white'), sample(point.x(), point.y())) >= 4.5
 assert sample(180, 25).lightness() > 220, 'Liquid Glass V3 debe reflejar correctamente el fondo claro.'
 
 # Frosted controls must take their ink from the detected desktop tone.
@@ -192,11 +275,254 @@ light_frost_style = clear_styles(light=True, frost_controls=True, live_controls=
 assert 'color: #ffffff; placeholder-text-color: #dadada;' in dark_frost_style
 assert 'color: #202731; placeholder-text-color: #4a5564;' in light_frost_style
 assert 'color: #f0f2f6;' in dark_frost_style and 'color: #252a32;' in light_frost_style
+
+
+def verify_banner(version, dark, light):
+    root = QWidget()
+    root.setObjectName('liveWindow')
+    root.resize(360, 116)
+    banner = LibraryBanner(root)
+    banner.setGeometry(root.rect())
+    banner.glass = version != 'v1'
+    layout = QVBoxLayout(banner)
+    layout.setContentsMargins(14, 9, 14, 10)
+    layout.setSpacing(2)
+    title = QLabel('Mis aplicaciones')
+    title.setObjectName('heroTitle')
+    detail = QLabel('Importar aplicaciones')
+    detail.setObjectName('heroDetail')
+    layout.addWidget(title)
+    layout.addWidget(detail)
+    layout.addStretch()
+    actions = QHBoxLayout()
+    import_button = QPushButton('Importar aplicaciones')
+    import_button.setObjectName('heroAction')
+    actions.addWidget(import_button)
+    actions.addStretch()
+    search_button = QPushButton()
+    search_button.setObjectName('heroAction')
+    search_button.setAccessibleName('Buscar aplicaciones')
+    search_button.setIcon(tool_icon('search', light_background=True))
+    actions.addWidget(search_button)
+    layout.addLayout(actions)
+
+    monochrome = version == 'v1'
+    glass = not monochrome
+    appearance = stylesheet(dark, glass, monochrome)
+    if version in ('v3', 'v4'):
+        appearance += clear_styles('QWidget#liveWindow', light=light, live_controls=True)
+    root.setStyleSheet(appearance)
+    root.show()
+    app.processEvents()
+
+    if version in ('v3', 'v4'):
+        assert title.palette().color(QPalette.ColorRole.WindowText).name() == '#ffffff'
+        assert detail.palette().color(QPalette.ColorRole.WindowText).name() == '#e3eaff'
+        assert import_button.palette().color(QPalette.ColorRole.ButtonText).name() == '#ffffff'
+
+    children = (title, detail, import_button, search_button)
+    geometries = [widget.geometry() for widget in children]
+    for widget in children:
+        widget.hide()
+    app.processEvents()
+    background = banner.grab().toImage()
+    for widget, geometry in zip(children, geometries):
+        widget.setGeometry(geometry)
+        widget.show()
+    app.processEvents()
+    rendered = banner.grab().toImage()
+    scale = background.devicePixelRatio()
+
+    # Compare ink against the rendered banner pixels beneath the actual glyphs.
+    for label, minimum in ((title, 3.0), (detail, 4.5)):
+        rect = label.geometry()
+        x1, x2 = round(rect.left() * scale), round(rect.right() * scale)
+        y1, y2 = round(rect.top() * scale), round(rect.bottom() * scale)
+        ink = label.palette().color(QPalette.ColorRole.WindowText)
+        ratios = []
+        for y in range(max(0, y1), min(background.height(), y2 + 1)):
+            for x in range(max(0, x1), min(background.width(), x2 + 1)):
+                under = background.pixelColor(x, y)
+                over = rendered.pixelColor(x, y)
+                delta = sum(abs(a - b) for a, b in zip(
+                    (under.red(), under.green(), under.blue()),
+                    (over.red(), over.green(), over.blue())))
+                if delta > 18:
+                    ratios.append(contrast(ink, under))
+        assert ratios, (version, dark, light, label.text())
+        ratios.sort()
+        assert ratios[len(ratios) // 20] >= minimum, (
+            version, dark, light, label.text(), ratios[len(ratios) // 20])
+
+    # The search glyph is the sole dark icon in the bright, right-side banner
+    # highlight. Measure its foreground against the unoccluded painted banner.
+    icon = search_button.icon().pixmap(search_button.iconSize()).toImage()
+    center = search_button.mapTo(banner, QPoint(search_button.width() // 2,
+                                                search_button.height() // 2))
+    ratios = []
+    icon_scale = icon.devicePixelRatio()
+    logical_width, logical_height = icon.width() / icon_scale, icon.height() / icon_scale
+    for y in range(icon.height()):
+        for x in range(icon.width()):
+            ink = icon.pixelColor(x, y)
+            if ink.alpha() <= 128:
+                continue
+            bx = round((center.x() - logical_width / 2 + x / icon_scale) * scale)
+            by = round((center.y() - logical_height / 2 + y / icon_scale) * scale)
+            ratios.append(contrast(ink, background.pixelColor(bx, by)))
+    assert ratios and min(ratios) >= 4.5, (version, dark, light, min(ratios))
+    root.close()
+
+
+for ui_version in ('v1', 'v2', 'v3', 'v4'):
+    for dark in (False, True):
+        for light in (False, True):
+            verify_banner(ui_version, dark, light)
+
+
+def verify_checkbox(version, dark, light):
+    root = QWidget()
+    root.setObjectName('liveWindow')
+    root.resize(280, 56)
+    checkbox = ClearCheckBox('Elegir una hora', root)
+    checkbox.setGeometry(12, 12, 256, 32)
+    monochrome = version == 'v1'
+    appearance = stylesheet(dark, not monochrome, monochrome)
+    if version in ('v3', 'v4'):
+        appearance += clear_styles('QWidget#liveWindow', light=light, live_controls=True)
+    light_surface = (version == 'v1' or
+                     (version in ('v3', 'v4') and light) or
+                     (version == 'v2' and not dark))
+    surface = '#f0f4fc' if light_surface else '#242424'
+    appearance += f'\nQWidget#liveWindow {{ background-color: {surface}; }}'
+    root.setStyleSheet(appearance)
+    root.show()
+    app.processEvents()
+    indicator, text_rect = checkbox.content_geometry()
+    assert root.rect().contains(checkbox.geometry())
+    assert checkbox.contentsRect().contains(indicator)
+    assert abs(indicator.center().y() - checkbox.contentsRect().center().y()) <= 1
+    assert abs(text_rect.center().y() - indicator.center().y()) <= 1
+
+    def verify_text(minimum):
+        checkbox.hide()
+        app.processEvents()
+        background = root.grab().toImage()
+        checkbox.show()
+        app.processEvents()
+        rendered = root.grab().toImage()
+        scale = background.devicePixelRatio()
+        rect = text_rect.translated(checkbox.pos())
+        option = QStyleOptionButton()
+        checkbox.initStyleOption(option)
+        group = (QPalette.ColorGroup.Active if checkbox.isEnabled() and checkbox.isActiveWindow() else
+                 QPalette.ColorGroup.Inactive if checkbox.isEnabled() else QPalette.ColorGroup.Disabled)
+        ink = option.palette.color(group, QPalette.ColorRole.WindowText)
+        assert ink == checkbox.palette().color(group, QPalette.ColorRole.WindowText)
+        ratios = []
+        for y in range(round(rect.top() * scale), round((rect.bottom() + 1) * scale)):
+            for x in range(round(rect.left() * scale), round((rect.right() + 1) * scale)):
+                under = background.pixelColor(x, y)
+                over = rendered.pixelColor(x, y)
+                delta = sum(abs(a - b) for a, b in zip(
+                    (under.red(), under.green(), under.blue()),
+                    (over.red(), over.green(), over.blue())))
+                if delta > 18:
+                    ratios.append(contrast(ink, under))
+        assert ratios, (version, dark, light, 'checkbox text not rendered')
+        ratios.sort()
+        assert ratios[len(ratios) // 20] >= minimum, (
+            version, dark, light, ink.name(), ratios[len(ratios) // 20])
+
+    verify_text(4.5)
+    checkbox.setEnabled(False)
+    verify_text(3.0)
+    checkbox.setEnabled(True)
+    checkbox.setChecked(False)
+    app.processEvents()
+    unchecked = checkbox.grab().toImage()
+    checkbox.setChecked(True)
+    app.processEvents()
+    checked = checkbox.grab().toImage()
+    scale = checked.devicePixelRatio()
+    indicator = checkbox.content_geometry()[0]
+    changed = 0
+    for y in range(round(indicator.top() * scale), round((indicator.bottom() + 1) * scale)):
+        for x in range(round(indicator.left() * scale), round((indicator.right() + 1) * scale)):
+            first, second = unchecked.pixelColor(x, y), checked.pixelColor(x, y)
+            if sum(abs(a - b) for a, b in zip(
+                    (first.red(), first.green(), first.blue()),
+                    (second.red(), second.green(), second.blue()))) > 18:
+                changed += 1
+    assert changed >= 4, (version, dark, light, 'checked indicator not rendered')
+    option = QStyleOptionButton()
+    checkbox.initStyleOption(option)
+    group = (QPalette.ColorGroup.Active if checkbox.isActiveWindow() else QPalette.ColorGroup.Inactive)
+    assert contrast(option.palette.color(group, QPalette.ColorRole.HighlightedText),
+                    option.palette.color(group, QPalette.ColorRole.Highlight)) >= 3.0
+    root.close()
+
+
+for version in ('v1', 'v2', 'v3', 'v4'):
+    for dark in (False, True):
+        for light in ((False, True) if version in ('v3', 'v4') else (False,)):
+            verify_checkbox(version, dark, light)
+
+# The custom combo arrow must use the post-QSS text tint, including the disabled
+# palette group, rather than a stale system ButtonText color.
+from center_ui import CENTER_TAB_HORIZONTAL_PADDING, CENTER_TAB_RADIUS, CENTER_TAB_VERTICAL_PADDING
+from PySide6.QtWidgets import QStyleOptionComboBox
+for version in ('v1', 'v2', 'v3', 'v4'):
+    root = QWidget()
+    root.setObjectName('liveWindow')
+    combo = PreferenceBox()
+    combo.addItem('Versión')
+    root_layout = QVBoxLayout(root)
+    root_layout.addWidget(combo)
+    monochrome = version == 'v1'
+    appearance = stylesheet(False, not monochrome, monochrome)
+    if version in ('v3', 'v4'):
+        appearance += clear_styles('QWidget#liveWindow', light=True, live_controls=True)
+    root.setStyleSheet(appearance)
+    root.show()
+    app.processEvents()
+    option = QStyleOptionComboBox()
+    combo.initStyleOption(option)
+    group = QPalette.ColorGroup.Active
+    expected = option.palette.color(group, QPalette.ColorRole.ButtonText)
+    image = combo.grab().toImage()
+    scale = image.devicePixelRatio()
+    center_x, center_y = round((combo.width() - 14) * scale), round(combo.height() / 2 * scale)
+    arrow_pixels = [image.pixelColor(x, y)
+                    for y in range(max(0, center_y - round(5 * scale)),
+                                   min(image.height(), center_y + round(5 * scale) + 1))
+                    for x in range(max(0, center_x - round(6 * scale)),
+                                   min(image.width(), center_x + round(6 * scale) + 1))]
+    assert any(max(abs(actual.red() - expected.red()), abs(actual.green() - expected.green()),
+                   abs(actual.blue() - expected.blue())) < 10 for actual in arrow_pixels), version
+    combo.setEnabled(False)
+    app.processEvents()
+    option = QStyleOptionComboBox()
+    combo.initStyleOption(option)
+    expected = option.palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText)
+    image = combo.grab().toImage()
+    arrow_pixels = [image.pixelColor(x, y)
+                    for y in range(max(0, center_y - round(5 * scale)),
+                                   min(image.height(), center_y + round(5 * scale) + 1))
+                    for x in range(max(0, center_x - round(6 * scale)),
+                                   min(image.width(), center_x + round(6 * scale) + 1))]
+    assert any(max(abs(actual.red() - expected.red()), abs(actual.green() - expected.green()),
+                   abs(actual.blue() - expected.blue())) < 10 for actual in arrow_pixels), (version, 'disabled')
+    root.close()
+assert 'padding: 6px 12px;' in stylesheet()
+assert CENTER_TAB_HORIZONTAL_PADDING == 12 and CENTER_TAB_VERTICAL_PADDING == 6 and CENTER_TAB_RADIUS == 9
+
 window.setProperty('frostControls', False)
 assert layer.set_frame(source.copy()) and layer.light
 result = layer.grabFramebuffer()
 assert sample(140, 127).lightness() > 220, ('El control V3 oscurece un fondo blanco.', sample(140, 127).name())
-assert sample(120, 58).lightness() > 235, 'La placa de identidad V3 ignora el fondo claro.'
+identity_over_white = sample(120, 58)
+assert contrast(QColor('#252a32'), identity_over_white) >= 4.5
 assert sample(180, 25).name() == '#ffffff'
 
 source_copy = source.copy()
@@ -211,7 +537,9 @@ source_copy.fill(QColor('black'))
 assert layer.set_frame(source_copy) and not layer.light
 result = layer.grabFramebuffer()
 assert sample(140, 127).lightness() < 100
-assert sample(120, 58).lightness() < 40
+identity_over_black = sample(120, 58)
+assert contrast(QColor('white'), identity_over_black) >= 4.5
+assert identity_over_white.lightness() - identity_over_black.lightness() > 90
 
 layer.pure = False
 layer.dark = True
@@ -232,15 +560,15 @@ app.processEvents()
 assert dock.layer.isValid() and not dock.layer.error, dock.layer.error
 bounds = client_bounds(int(dock.winId()))
 assert bounds is not None
-left, top, width, height = bounds
 for progress in (0.0, 1.0):
     dock.progress = progress
     dock.layout_icons()
     app.processEvents()
+    frame = dock.grab(dock.rect()).toImage()
     for offset in (-28, 0, 28):
-        y = dock.edge_hover.geometry().center().y() + offset
-        edge_y = top + round(y * height / dock.height())
-        assert root_window(window_at(wintypes.POINT(left + width - 1, edge_y)), 2) == int(dock.winId())
+        y = dock.handle.geometry().center().y() + offset
+        assert dock.mask().contains(QPoint(dock.width() - 1, y))
+        assert frame.pixelColor(frame.width() - 1, round(y * frame.devicePixelRatio())).alpha() == 0
 source = QImage(bounds[2], bounds[3], QImage.Format.Format_RGB32)
 
 def dock_pixel(color, light=None):
@@ -271,6 +599,17 @@ dock.theme_dark = False
 
 dock.glass_enabled = True
 hwnd = int(dock.winId())
+for progress in (0.0, 0.18):
+    dock.progress = progress
+    dock.layout_icons()
+    for pure in (False, True):
+        dock.pure = pure
+        cached_frame = dock.layer.grabFramebuffer()
+        assert all(cached_frame.pixelColor(x, y).alpha() == 0
+                   for y in range(cached_frame.height()) for x in range(cached_frame.width()))
+    handle_center = dock.handle.geometry().center()
+    assert dock.mask().contains(handle_center) and dock.childAt(handle_center) is dock.handle
+dock.pure = False
 dock.layer.frame = None
 def center_pixel():
     frame = dock.layer.grabFramebuffer()
@@ -297,8 +636,7 @@ dock.pure = False
 dock.progress = 1.0
 dock.layout_icons()
 
-# While a fresh desktop capture is pending, an unknown tone must stay
-# transparent instead of flashing a theme-colored provisional surface.
+# The provisional glass must remain visible while a desktop frame is pending.
 dock.progress = .60
 dock.layout_icons()
 dock.layer.frame = None
@@ -309,7 +647,7 @@ for pure in (False, True):
     dock.pure = pure
     pending = dock.layer.grabFramebuffer()
     center = dock.optic_rect().center() * pending.devicePixelRatio()
-    assert pending.pixelColor(round(center.x()), round(center.y())).alpha() == 0, pure
+    assert pending.pixelColor(round(center.x()), round(center.y())).alpha() >= 40, pure
 dock.backdrop = None
 dock.pure = False
 dock.progress = 1.0
@@ -318,11 +656,57 @@ dock.layout_icons()
 provisional = center_pixel()
 white_frame = QImage(bounds[2], bounds[3], QImage.Format.Format_RGB32)
 white_frame.fill(QColor('white'))
-with patch('edge_dock.time.monotonic', return_value=10.0):
-    dock.layer.set_frame(white_frame, bounds)
+worker = Mock(latest=((bounds, white_frame), (None, None)))
+dock.backdrop = worker
+dock.progress = .8
+dock.capture()
+assert dock.using_glass and dock.layer.frame is white_frame
+dock.progress = 1.0
+dock.capture()
+assert dock.using_glass and dock.layer.frame is white_frame
+assert dock.layer.frame_animation.running
+dock.layer.frame_animation.stop()
+assert center_pixel() == provisional
+dock.layer.set_glass_mix(.5)
+middle = center_pixel()
+dock.layer.set_glass_mix(1)
 live = center_pixel()
-assert live != provisional, 'La muestra inicial debe sustituir el provisional en un solo cuadro.'
+assert provisional.alpha() < middle.alpha() < live.alpha()
 assert int(dock.winId()) == hwnd
+with patch.object(dock, 'current_screen', return_value=SimpleNamespace(refreshRate=lambda: 144)):
+    dock.capture_timer.start(33)
+    worker.backend = 'dxgi'
+    dock.refresh_capture()
+    assert dock.capture_timer.interval() == 7
+    worker.backend = 'gdi'
+    dock.refresh_capture()
+    assert dock.capture_timer.interval() == 33
+    dock.capture_timer.stop()
+black_frame = white_frame.copy()
+black_frame.fill(QColor('black'))
+with patch('edge_dock.time.monotonic', return_value=10.0) as now:
+    assert dock.layer.set_frame(black_frame, bounds, stabilize=True) is None
+    assert dock.layer.frame is white_frame and dock.layer.light
+    now.return_value = 10.10
+    assert dock.layer.set_frame(black_frame, bounds, stabilize=True) is True
+    assert dock.layer.frame is black_frame and not dock.layer.light
+
+# Release the idle worker and texture without forgetting the last ink tone.
+dock.progress = 0.0
+worker.lens = None
+dock.release_idle_capture()
+worker.close.assert_called_once()
+assert dock.layer.frame is None and not dock.is_light()
+dock.backdrop = worker
+dock.progress = .8
+with patch('edge_dock.time.monotonic', return_value=12.0) as now:
+    dock.capture()
+    assert dock.layer.frame is None and not dock.is_light()
+    now.return_value = 12.10
+    dock.capture()
+assert dock.layer.frame is white_frame and dock.is_light()
+assert not dock.layer.frame_animation.running
+dock.backdrop = None
 
 dock.progress = .60
 dock.layer.frame = None
@@ -374,6 +758,12 @@ dock.motion_enabled = False
 dock.show()
 app.processEvents()
 assert dock.layer.isVisible() and dock.layer.isValid()
+hwnd = int(dock.winId())
+info = MonitorWorkArea(size=sizeof(MonitorWorkArea))
+assert get_monitor_info(monitor_from_window(hwnd, 0), byref(info))
+x, y, width, height = client_bounds(hwnd)
+assert x + width == info.work.right
+assert dock.mask().contains(QPoint(dock.width() - 1, dock.height() // 2))
 assert affinity(dock) == 0x11, 'La flecha plegada debe quedar fuera de la captura.'
 app.setProperty('captureMode', True)
 dock.update_capture_mode()

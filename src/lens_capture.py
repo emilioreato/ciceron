@@ -99,7 +99,8 @@ class DockBackdropCapture:
         if source is None:
             return (), None
         frames = []
-        for area in bounds:
+        previous = self.latest if self.backend == 'dxgi' and self.latest is not None else ((None, None),) * len(bounds)
+        for area, (old_area, old_image) in zip(bounds, previous):
             if area is None:
                 frames.append((None, None))
                 continue
@@ -107,6 +108,13 @@ class DockBackdropCapture:
             sx, sy = sx-x, sy-y
             pixels = source[sy:sy+height:2, sx:sx+width:2]
             rows, columns = pixels.shape[:2]
+            # DXGI can return its last sample again. Keep the same image
+            # when the RGB pixels that the shader uses have not changed.
+            if old_area == area and old_image is not None and (old_image.width(), old_image.height()) == (columns, rows):
+                old_pixels = self.numpy.frombuffer(old_image.constBits(), dtype=self.numpy.uint8).reshape(pixels.shape)
+                if self.numpy.array_equal(pixels[:, :, :3], old_pixels[:, :, :3]):
+                    frames.append((area, old_image))
+                    continue
             image = QImage(pixels.tobytes(), columns, rows, columns * 4, QImage.Format.Format_RGB32)
             frames.append((area, image.copy()))
         lens_frame = None
@@ -209,11 +217,17 @@ class DockBackdropCapture:
                                         for rect, source in zip(bounds, sources))
                     self.backend = 'gdi'
                 if lens_request is not None and not lens.closed.is_set() and lens.request is not None:
+                    latest = lens.latest
                     if lens_frame is not None:
-                        lens.latest, lens.backend = lens_frame, 'dxgi'
-                    elif self.numpy is not None and lens_request[4] is not None and (lens.latest is None or
-                                                         time.perf_counter() - lens.latest[3] > .032):
-                        origin, size, _, _, physical = lens_request
+                        if (latest is None or latest[:2] != lens_frame[:2] or
+                                not self.numpy.array_equal(latest[2], lens_frame[2])):
+                            lens.latest = lens_frame
+                        lens.backend = 'dxgi'
+                    elif self.numpy is not None and lens_request[4] is not None:
+                        origin, size, period, _, physical = lens_request
+                        interval = min(period, .032) if latest is not None and latest[0] != origin else .032
+                        if latest is not None and time.perf_counter() - latest[3] < interval:
+                            continue
                         raw = lens_gdi.read_bgra(*physical, size, size, include_layered=True)
                         if raw is not None:
                             pixels = self.numpy.frombuffer(raw, dtype=self.numpy.uint8).reshape(size, size, 4).copy()
@@ -368,8 +382,9 @@ class LensCapture:
                             frame = frame[rows[:, None], cols]
                         pixels[y:y + height, x:x + width] = frame
                     self.latest, self.backend = (origin, size, pixels, start), 'dxgi'
-                elif physical is not None and start - last_blit >= 1 / 30 and (
-                        self.latest is None or self.latest[0] != origin or start - self.latest[3] >= .12):
+                elif physical is not None and (
+                        start - last_blit >= min(interval, 1 / 30) and
+                        (self.latest is None or self.latest[0] != origin or start - self.latest[3] >= .12)):
                     last_blit = start
                     raw = gdi.read_bgra(*physical, size, size, include_layered=True)
                     if raw is not None:

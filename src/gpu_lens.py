@@ -6,6 +6,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication
 from OpenGL import GL
 from OpenGL.GL import shaders
+from animation_timing import FramePacer, display_period
 from lens_capture import LensCapture
 from windows_glass import apply_capture_affinity, capture_mode, client_bounds
 
@@ -27,6 +28,8 @@ float lip_inset(float depth, float width) {
 # V3 keeps the original refractive background. Change 77's frost is used by V4 and V3 controls.
 CLEAR_MODE_LIQUID_GLASS = 1.0
 CLEAR_MODE_GAUSSIAN_FROST = 6.0
+CLEAR_MODE_GAUSSIAN_BACKGROUND = 7.0
+BACKDROP_TONE_SETTLE_SECONDS = .075
 
 FRAGMENT = '''#version 120
 uniform sampler2D backdrop;
@@ -90,19 +93,28 @@ void main() {
             vec3 color = mix(provisional.rgb, vec3(rim_tone), 0.24 * rim);
             fallback = vec4(color * alpha, alpha) * coverage;
         }
+        bool gaussian_background = clear_mode > 6.5;
+        bool gaussian_frost = clear_mode > 5.5 && !gaussian_background;
+        float outline = 1.0 - smoothstep(0.6, 1.8, depth);
+        vec3 outline_ink = vec3(glass_tone > 0.5 ? 0.40 : 0.86);
+        vec4 outline_layer = vec4(outline_ink, 1.0) * outline * coverage * 0.48;
+        if (clear_mode > 0.5) {
+            fallback = outline_layer + fallback * (1.0-outline_layer.a);
+        }
         if (glass_mix <= 0.0) {
             gl_FragColor = fallback;
             return;
         }
-        vec2 lookup = local - normal * lip_inset(depth, diameter * 0.35) / extent;
+        vec2 lookup = local;
+        if (!gaussian_background && !gaussian_frost)
+            lookup -= normal * lip_inset(depth, diameter * 0.35) / extent;
         vec2 coord = sample_origin + clamp(lookup, 0.0, 1.0) * sample_scale;
         if (clear_mode > 1.5) {
             // Prefilter the backdrop before the widely spaced Gaussian taps.
-            bool gaussian_frost = clear_mode > 5.5;
             bool frosted = (clear_mode > 2.5 && clear_mode < 3.5) || gaussian_frost;
             float lod = frosted ? 2.5 : 1.5;
-            if (gaussian_frost) lod = 3.0;
-            vec2 d = (gaussian_frost ? 6.0 : (frosted ? 5.0 : 3.2)) * sample_scale / extent;
+            if (gaussian_background || gaussian_frost) lod = 3.0;
+            vec2 d = (gaussian_frost ? 8.0 : (gaussian_background || frosted ? 5.0 : 3.2)) * sample_scale / extent;
             vec3 color = texture2D(backdrop, coord, lod).rgb * 0.25;
             color += (texture2D(backdrop, coord + vec2(d.x, 0.0), lod).rgb
                     + texture2D(backdrop, coord - vec2(d.x, 0.0), lod).rgb
@@ -111,16 +123,18 @@ void main() {
             color += (texture2D(backdrop, coord+d, lod).rgb + texture2D(backdrop, coord-d, lod).rgb
                     + texture2D(backdrop, coord+vec2(d.x,-d.y), lod).rgb
                     + texture2D(backdrop, coord+vec2(-d.x,d.y), lod).rgb) * 0.0625;
-            bool text_surface = clear_mode > 3.5 && clear_mode < 5.5;
-            float feather = text_surface ? 11.0 : 1.5;
-            float alpha = glass_opacity * (1.0-smoothstep(0.975-feather/diameter, 0.975, edge));
-            if (gaussian_frost) {
-                // Blur away detail and lift light surroundings enough for dark control ink.
-                float veil = glass_tone > 0.5 ? 0.91 : 0.76;
-                float veil_mix = glass_tone > 0.5 ? 0.64 : 0.32;
-                color = mix(color, vec3(veil), veil_mix);
-            } else if (text_surface) {
-                color = mix(color, vec3(clear_mode > 4.5 ? 0.97 : 0.12), 0.68);
+            float alpha = coverage;
+            if (gaussian_background) {
+                color = mix(color, vec3(glass_tone > 0.5 ? 0.96 : 0.20), 0.22);
+                alpha *= 0.86;
+            } else if (gaussian_frost) {
+                // Retain the desktop hue while protecting the contrast of the control ink.
+                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                if (glass_tone > 0.5) {
+                    color = mix(color, vec3(0.96), max(0.24, (0.60-luma) / max(0.96-luma, 0.001)));
+                } else {
+                    color = mix(color * min(1.0, 0.46 / max(luma, 0.001)), vec3(0.20), 0.24);
+                }
             } else {
                 if (frosted) {
                     color = mix(color, vec3(0.99), 0.62);
@@ -133,7 +147,9 @@ void main() {
                     color = mix(color, vec3(0.13), 0.66);
                 }
             }
-            gl_FragColor = vec4(color * alpha, alpha);
+            vec4 frost = vec4(color * alpha, alpha);
+            if (gaussian_background) frost = outline_layer + frost * (1.0-outline_layer.a);
+            gl_FragColor = mix(fallback, frost, glass_mix);
             return;
         }
         if (clear_mode > 0.5) {
@@ -155,7 +171,8 @@ void main() {
             float rim = smoothstep(0.975 - 5.2/diameter, 0.975 - 1.5/diameter, edge);
             color = mix(color, vec3(luminance < 0.55 ? 1.0 : 0.0), rim * 0.22);
             float alpha = glass_opacity * (1.0-smoothstep(0.975-1.5/diameter, 0.975, edge));
-            gl_FragColor = mix(fallback, vec4(color*alpha, alpha), glass_mix);
+            vec4 lens = vec4(color*alpha, alpha);
+            gl_FragColor = mix(fallback, outline_layer + lens * (1.0-outline_layer.a), glass_mix);
             return;
         }
         float blur = glass_blur + (appearance - 1.0) * 3.0;
@@ -355,7 +372,8 @@ class DesktopBubble(QOpenGLWidget):
         self.capture_error = None
         self.motion = QPointF()
         self.previous_tick = 0.0
-        self.timer=QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.pacing = FramePacer()
+        self.timer=QTimer(self, interval=17, timerType=Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
 
     def initializeGL(self):
@@ -375,23 +393,25 @@ class DesktopBubble(QOpenGLWidget):
             raise RuntimeError('Windows no permitió separar el fondo de la lente.')
         self.raise_()
 
-    def follow_cursor(self):
-        pos=QCursor.pos()-QPoint(self.width()//2,self.height()//2)
+    def follow_cursor(self, pointer=None):
+        if pointer is None:
+            pointer = QCursor.pos()
+        pos=pointer-QPoint(self.width()//2,self.height()//2)
         if pos!=self.pos(): self.move(pos)
 
     def tick(self):
         previous_position = self.pos()
-        self.follow_cursor()
-        screen = QApplication.screenAt(QCursor.pos())
+        pointer = QCursor.pos()
+        self.follow_cursor(pointer)
+        screen = QApplication.screenAt(pointer)
         if screen is None:
             return
-        # Leave time for Qt to dispatch input and compose the other windows.
-        interval = 1 / min(60, max(30, screen.refreshRate()))
-        timer_ms = max(4, round(1000 * interval))
+        interval = display_period(screen)
+        now = time.perf_counter()
+        timer_ms = self.pacing.next_interval(interval, now)
         if self.timer.interval() != timer_ms:
             self.timer.setInterval(timer_ms)
 
-        now = time.perf_counter()
         dt = min(0.1, max(0.001, now - self.previous_tick))
         self.previous_tick = now
         was_moving = self.motion.manhattanLength() > 0.01
@@ -505,6 +525,7 @@ class DesktopBubble(QOpenGLWidget):
             return
         if capture_mode():
             self.timer.stop()
+            self.pacing.reset()
             self.stop_capture_worker()
             self.capture_source = object()
             apply_capture_affinity(self, live=False)

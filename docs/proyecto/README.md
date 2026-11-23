@@ -1,0 +1,24 @@
+# Visión de Cicerón
+
+Cicerón reúne herramientas personales en una barra discreta de Windows. Puedes llegar a tus aplicaciones, al Timer y a sus avisos desde el borde de la pantalla, y volver enseguida a lo que estabas haciendo.
+
+Esta página es un punto de partida basado en decisiones ya expresadas y en el comportamiento documentado del proyecto. Puedes corregirla o ampliarla con tus palabras cuando quieras dejar claro por qué estás construyendo Cicerón de determinada manera.
+
+## Principios de diseño
+
+- **El escritorio sigue siendo el lugar de trabajo.** La barra ocupa el borde derecho del monitor situado más a la derecha. La rueda desplaza el contenido de Cicerón cuando admite scroll y, en los demás casos, se dirige a la ventana bajo el puntero. Volver a pulsar un icono abierto cierra su panel.
+- **La bandeja del sistema es única.** Las apps creadas para Cicerón se abren y se gestionan desde Cicerón; sus avisos usan el icono central y no agregan iconos propios junto al reloj.
+- **Las tareas frecuentes tienen un recorrido corto.** Desde General puedes instalar una app por archivo. Abrir, exportar y desinstalar son acciones de la propia app. Usa Happy Birthday como ejemplo para recorrer el ciclo completo. [Miniapps y datos](../paquetes-ciceron.md)
+- **La instalación viaja con sus datos.** El programa y el perfil se guardan juntos en `Aplicacion\`. Una actualización de una miniapp mantiene su identidad y los datos del usuario. El traslado de datos personales se inicia desde Ajustes. [Instalación y mantenimiento](../../INSTALL.md)
+- **El acabado visual acompaña al uso.** Liquid Glass y los otros estilos comparten los mismos controles. La interacción debe seguir siendo legible y ágil con el efecto desactivado. [Referencias de Liquid Glass](../referencias-liquid-glass.md)
+
+## Dónde escribir
+
+| Quiero dejar… | Lugar |
+| --- | --- |
+| Una explicación de lo que quiero que sea Cicerón | Edita esta página. |
+| Una idea, una duda o una referencia que quiero explorar | Apúntala en [Ideas](ideas.md). |
+| Por qué tomé una decisión o cómo llegué a un diseño | Añádelo a la [Bitácora](bitacora.md) con su fecha y contexto. |
+| Cómo funciona hoy o cómo se prueba | Actualiza la guía correspondiente en [Desarrollo](../../DESARROLLO.md). |
+
+Si tienes una nota larga, un boceto o una captura que explica una decisión, puedes guardarlo junto a la bitácora y enlazarlo desde la entrada correspondiente. Una frase sobre lo que querías conseguir suele ayudar más a quien retome el trabajo que una lista de archivos modificados.

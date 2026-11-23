@@ -1,9 +1,9 @@
-Happy Birthday 1.1.4 para Cicerón
+Happy Birthday 1.1.10 para Cicerón
 
 INSTALACIÓN
 Cerrá la versión anterior de Happy Birthday, incluso si está en la
-bandeja. En Cicerón, elegí General → Importar aplicaciones y seleccioná
-Happy-Birthday-1.1.4.ciceron. Después abrí la app desde el dock
+bandeja. En Cicerón, elegí Happy Birthday en General → Apps incluidas
+o importá su archivo .ciceron. Después abrí la app desde el dock
 o la tarjeta. Requiere Cicerón con soporte para miniapps Python y el
 Python 3.12 de Windows con Tk y py. No requiere instalar librerías ni
 volver a compilar Cicerón.
@@ -22,8 +22,8 @@ vez y se pueden consultar otros años. Si el cumpleaños es el 29 de
 febrero, el aviso y la marca pasan al 28 en años no bisiestos.
 
 Ctrl+N prepara otra fecha. Ctrl+F abre la lista y su buscador. Ctrl+L
-abre el almanaque. En Más están la importación del CSV anterior y las
-apariencias V1, V2 y V3. El vidrio se dibuja dentro de la app.
+abre el almanaque. En Más podés importar o exportar los cumpleaños en CSV.
+La ventana independiente también ofrece las apariencias V1, V2 y V3.
 
 AVISOS EN WINDOWS
 La app configura el inicio de sesión del usuario al abrirla por
@@ -40,10 +40,11 @@ para actualizar la integración.
 
 DATOS
 La versión conserva cumpleanos.json de 1.0.0. Si venís de la app
-original, usá Más → Importar CSV y elegí el data.csv que de verdad
-usabas. En la versión EXE original puede estar en resultado final/
-_internal/. Se omiten duplicados y no se inventan años. No se incluyen
-contactos en el paquete.
+original, usá Más → Importar CSV y elegí el data.csv que usabas. En la
+versión EXE original puede estar en resultado final/_internal/.
+Más → Exportar CSV guarda los cumpleaños con su fecha y nombre, incluido
+el año cuando está registrado. Importar CSV admite ambos formatos y
+omite duplicados. El paquete no incluye contactos.
 
 Para respaldar o trasladar tu agenda a otro perfil, primero elegí
 Más → Salir y pausar avisos y luego Ajustes → Datos en Cicerón.

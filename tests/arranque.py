@@ -63,7 +63,8 @@ with TemporaryDirectory() as temporary:
             assert module.open_source_session(Path(temporary)) is not None
         assert open_lock.call_count == 2
     module.write(module.CONFIG, dict(module.DEFAULT, show_timer=False, guardian=False,
-                                     open_center_on_start=True))
+                                     open_center_on_start=True, ui_version=['v2'],
+                                     dock_motion='false', count_x_ratio=10**400))
 
     assert module.startup_target('"C:\\Program Files\\Ciceron\\Ciceron.exe" --inicio-silencioso') == (
         'C:\\Program Files\\Ciceron\\Ciceron.exe')
@@ -84,6 +85,9 @@ with TemporaryDirectory() as temporary:
     with patch.object(module.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
         controller = module.App()
     app.processEvents()
+    assert controller.cfg['ui_version'] == module.DEFAULT['ui_version']
+    assert controller.cfg['dock_motion'] is module.DEFAULT['dock_motion']
+    assert controller.cfg['count_x_ratio'] is None
     assert controller.dock.isVisible()
     assert controller.dock.panel is None
     assert controller.dock.pending_panel is None

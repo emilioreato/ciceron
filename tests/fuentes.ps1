@@ -34,7 +34,7 @@ function Start-TestCenter {
 New-Item -ItemType Directory -Path (Join-Path $fixture 'internos'),(Join-Path $fixture 'navegador') | Out-Null
 . (Join-Path $repository 'internos\control_fuentes.ps1')
 try {
-    foreach ($name in @('src','assets','requirements-runtime.txt')) {
+    foreach ($name in @('src','assets','paquetes','requirements-runtime.txt')) {
         Copy-Item -LiteralPath (Join-Path $repository $name) -Destination $fixture -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $repository 'navegador\extension') -Destination (Join-Path $fixture 'navegador') -Recurse
@@ -52,6 +52,15 @@ try {
     New-Item -Path $run,$native -Force | Out-Null
     New-ItemProperty -LiteralPath $run -Name Ajeno -Value 'C:\Otro\app.exe' | Out-Null
     Install @('-PreferirFuentes','-SemillaPython',$seed,'-FuentesVivas')
+    $included = Join-Path $profile '_internal\paquetes\happy-birthday'
+    $birthdaySource = Join-Path $fixture 'paquetes\happy-birthday'
+    foreach ($file in Get-ChildItem -LiteralPath $birthdaySource -File) {
+        $copied = Join-Path $included $file.Name
+        if (!(Test-Path -LiteralPath $copied -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $copied).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+            throw "La app incluida quedó incompleta: $($file.Name)."
+        }
+    }
     $data = Join-Path $profile 'datos'
     New-Item -ItemType Directory -Path $data -Force | Out-Null
     $saved = Join-Path $data 'prueba.txt'

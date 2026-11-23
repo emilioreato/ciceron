@@ -167,6 +167,10 @@ with TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix='.datos con 
         assert dest.settings(spec)['tema'] == 'oscuro'
         assert dest.settings(spec)['local'] == r'D:\Mantener'
     assert other_note.read_bytes() == other_before and dest.settings(other_spec)['tema'] == 'sin cambios'
+    export_data(source, archive_path, [], {'theme': 'dark', 'time_enabled': True})
+    with DataArchive.open(archive_path) as data:
+        assert data.preferences == {'theme': 'dark', 'time_enabled': True} and not data.apps
+    # Older portable settings omit the field and remain valid.
     export_data(source, archive_path, [], {'theme': 'dark'})
     with DataArchive.open(archive_path) as data:
         assert data.preferences == {'theme': 'dark'} and not data.apps

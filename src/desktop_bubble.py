@@ -1,8 +1,8 @@
 """Small click-through particle layer and lifecycle of the desktop effects."""
-from math import ceil
+from math import atan2, degrees
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QCursor, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
 
@@ -10,7 +10,6 @@ class DesktopParticles(QWidget):
     SIZE = 184
     RADIUS = 77
     GRID = 23
-    SPRITE_SIZE = 8
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
@@ -20,35 +19,15 @@ class DesktopParticles(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.pointer = QPoint(-10000, -10000)
-        self.display = None
         self.rest = 0
-        self.sprite = self.particle_sprite(self.devicePixelRatioF())
+        self.direction = 0.0
+        self.glow = QRadialGradient(QPointF(), 5.0)
+        self.glow.setColorAt(0, QColor(164, 217, 242, 145))
+        self.glow.setColorAt(.45, QColor(164, 217, 242, 70))
+        self.glow.setColorAt(1, QColor(164, 217, 242, 0))
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.update_pointer)
-
-    @classmethod
-    def particle_sprite(cls, scale):
-        pixels = ceil(cls.SPRITE_SIZE * scale)
-        sprite = QPixmap(pixels, pixels)
-        sprite.setDevicePixelRatio(scale)
-        sprite.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(sprite)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        center = sprite.deviceIndependentSize().width() / 2
-        point = QPointF(center, center)
-        glow = QRadialGradient(point, cls.SPRITE_SIZE / 2)
-        glow.setColorAt(0, QColor(134, 211, 255, 104))
-        glow.setColorAt(.62, QColor(134, 211, 255, 50))
-        glow.setColorAt(1, QColor(134, 211, 255, 0))
-        painter.fillRect(QRectF(0, 0, center * 2, center * 2), glow)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(32, 62, 87, 222))
-        painter.drawEllipse(point, 2.33, 2.33)
-        painter.setBrush(QColor(231, 252, 255))
-        painter.drawEllipse(point, 1.55, 1.55)
-        painter.end()
-        return sprite
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -62,24 +41,23 @@ class DesktopParticles(QWidget):
             if self.rest >= 8 and self.timer.interval() < 24:
                 self.timer.setInterval(24)
             return
-        if self.display is None or not self.display.geometry().contains(position):
-            self.display = QApplication.screenAt(position)
-        scale = self.display.devicePixelRatio() if self.display else self.devicePixelRatioF()
-        if self.sprite.devicePixelRatio() != scale:
-            self.sprite = self.particle_sprite(scale)
-        refresh = self.display.refreshRate() if self.display else 60
+        display = QApplication.screenAt(position)
+        refresh = display.refreshRate() if display else 60
         interval = max(7, round(1000 / max(30, min(144, refresh))))
         if self.timer.interval() != interval:
             self.timer.setInterval(interval)
         self.rest = 0
+        delta = position - self.pointer
+        self.direction = degrees(atan2(-delta.y(), delta.x()))
         self.pointer = position
         self.move(position - QPoint(self.SIZE // 2, self.SIZE // 2))
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
         half = self.SIZE // 2
-        sprite_half = self.sprite.deviceIndependentSize().width() / 2
         px, py = self.pointer.x(), self.pointer.y()
         grid, radius = self.GRID, self.RADIUS
         for y in range((py-radius)//grid*grid, py+radius+1, grid):
@@ -93,8 +71,15 @@ class DesktopParticles(QWidget):
                 depth = 1 - distance / radius
                 push = 1 + depth * depth * 23 / max(distance, 1)
                 painter.setOpacity(.18 + depth * .78)
-                painter.drawPixmap(QPointF(half + dx*push - sprite_half,
-                                           half + dy*push - sprite_half), self.sprite)
+                painter.save()
+                painter.translate(half + dx * push, half + dy * push)
+                painter.setBrush(self.glow)
+                painter.drawEllipse(QPointF(), 5, 5)
+                painter.setBrush(QColor('#213e55'))
+                painter.drawEllipse(QPointF(), 2.5, 2.5)
+                painter.setBrush(QColor('#f0fbff'))
+                painter.drawEllipse(QPointF(), 1.65, 1.65)
+                painter.restore()
 
     def hideEvent(self, event):
         self.timer.stop()
@@ -103,6 +88,29 @@ class DesktopParticles(QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         super().closeEvent(event)
+
+
+class DesktopRipples(DesktopParticles):
+    SIZE = 150
+
+    def paintEvent(self, event):
+        center = self.SIZE / 2
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            light = QConicalGradient(center, center, self.direction)
+            light.setColorAt(0, QColor(242, 253, 255, 226))
+            light.setColorAt(.25, QColor(139, 193, 220, 56))
+            light.setColorAt(.5, QColor(230, 243, 255, 157))
+            light.setColorAt(.75, QColor(108, 153, 203, 45))
+            light.setColorAt(1, QColor(242, 253, 255, 226))
+            for radius, opacity in ((28, .94), (43, .67), (57, .35)):
+                painter.setOpacity(opacity)
+                painter.setPen(QPen(QColor(31, 51, 66, 105), 2.5))
+                circle = QRectF(center - radius, center - radius, 2 * radius, 2 * radius)
+                painter.drawEllipse(circle)
+                painter.setPen(QPen(QBrush(light), 1.25))
+                painter.drawEllipse(circle.adjusted(-1, -1, 1, 1))
 
 
 def stop_desktop_effects():
@@ -114,3 +122,7 @@ def stop_desktop_effects():
     for window in getattr(app, '_ciceron_particles', []):
         window.close()
     app._ciceron_particles = []
+    ripples = getattr(app, '_ciceron_ripples', None)
+    if ripples is not None:
+        ripples.close()
+    app._ciceron_ripples = None

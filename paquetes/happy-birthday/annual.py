@@ -183,11 +183,10 @@ class YearWindow:
                 self.hitboxes.append((dx-slotw/2, dy-sloth/2, dx+slotw/2, dy+sloth/2, value))
                 width, height = min(10, slotw * .45), max(4, min(9, sloth * .48))
                 if due or today or selected:
-                    fill = p["primary"] if today else p["chip"] if due else p["sheet"]
+                    fill = p["chip"] if due else p["sheet"]
                     rounded(c, dx-width, dy-height, dx+width, dy+height, min(5, height-1),
                             fill=fill, outline=p["focus"] if selected or today else "")
-                c.create_text(dx, dy, text=str(num), fill="#ffffff" if today else p["accent"] if due else p["ink"],
+                c.create_text(dx, dy, text=str(num), fill=p["accent"] if today or due else p["ink"],
                               font=(ink, 8 if h > 425 else 7, "bold" if due or today else "normal"))
                 if due and height >= 6:
-                    mark = "#ffffff" if today else p["accent"]
-                    c.create_oval(dx+width-4, dy-height+1, dx+width-1, dy-height+4, fill=mark, outline="")
+                    c.create_oval(dx+width-4, dy-height+1, dx+width-1, dy-height+4, fill=p["accent"], outline="")

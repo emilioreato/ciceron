@@ -1,8 +1,49 @@
-﻿function Test-CiceronRuntime([string]$Runtime) {
+function Test-CiceronRuntime([string]$Runtime) {
     return (Test-Path -LiteralPath (Join-Path $Runtime 'base_library.zip') -PathType Leaf) -or
         ((Test-Path -LiteralPath (Join-Path $Runtime 'src\ciceron.pyw') -PathType Leaf) -and
          (Test-Path -LiteralPath (Join-Path $Runtime 'entorno.txt') -PathType Leaf) -and
          (Test-Path -LiteralPath (Join-Path $Runtime 'requirements-runtime.txt') -PathType Leaf))
+}
+
+. (Join-Path $PSScriptRoot 'python_runtime.ps1')
+
+function Move-CiceronEnvironmentAside([string]$Environment) {
+    if (!(Test-Path -LiteralPath $Environment)) { return }
+    $item = Get-Item -LiteralPath $Environment -Force
+    $resolved = (Resolve-Path -LiteralPath $Environment).Path
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $resolved -ne [IO.Path]::GetFullPath($Environment)) { throw "Ruta de entorno inesperada; se conserva: $resolved" }
+    $retired = $Environment + '.anterior-' + [guid]::NewGuid().ToString('N')
+    Move-Item -LiteralPath $resolved -Destination $retired
+}
+
+function New-CiceronEnvironmentWithPython([string]$Environment, [string]$Requirements, [string]$Seed, $Candidate, [string]$Verify) {
+    $python = Join-Path $Environment 'Scripts\python.exe'
+    $seedPython = if ($Seed) { Join-Path $Seed 'Scripts\python.exe' }
+    $useSeed = $false
+    if ($seedPython -and (Test-Path -LiteralPath $seedPython -PathType Leaf)) {
+        & $seedPython -B -c $Verify $Requirements ([string]$Candidate.Minor)
+        $useSeed = $LASTEXITCODE -eq 0
+    }
+
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Environment) -Force | Out-Null
+    if ($useSeed) {
+        & $Candidate.Path -B -m venv --without-pip $Environment
+    } else {
+        & $Candidate.Path -B -m venv $Environment
+    }
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo crear un entorno con Python $($Candidate.Version)." }
+
+    if ($useSeed) {
+        Copy-Item -LiteralPath (Join-Path $Seed 'Lib\site-packages') -Destination (Join-Path $Environment 'Lib') -Recurse -Force
+    } else {
+        & $python -m pip install --disable-pip-version-check -r $Requirements
+        if ($LASTEXITCODE -ne 0) { throw "Falló la instalación de dependencias con Python $($Candidate.Version)." }
+    }
+
+    & $python -B -c $Verify $Requirements ([string]$Candidate.Minor)
+    if ($LASTEXITCODE -ne 0) { throw "El entorno no pasó la verificación con Python $($Candidate.Version)." }
+    [IO.File]::WriteAllText((Join-Path $Environment 'ubicacion.txt'), $Environment)
 }
 
 function Initialize-CiceronEnvironment([string]$Root, [string]$Runtime, [string]$Seed) {
@@ -15,7 +56,7 @@ function Initialize-CiceronEnvironment([string]$Root, [string]$Runtime, [string]
     $environment = Join-Path $parent $key
     $python = Join-Path $environment 'Scripts\python.exe'
     $marker = Join-Path $environment 'ubicacion.txt'
-    $verify = @'
+    $verify = @"
 import importlib.metadata as metadata
 import importlib.util
 from pathlib import Path
@@ -24,73 +65,66 @@ import sys
 import OpenGL
 import PySide6.QtWidgets
 
-assert sys.version_info[:2] == (3, 12)
+expected_minor = int(sys.argv[2])
+assert sys.version_info[:2] == (3, expected_minor)
+assert 12 <= expected_minor <= 14
 assert importlib.util.find_spec('dxcam') is not None
 for line in Path(sys.argv[1]).read_text().splitlines():
     if line.strip():
         name, version = line.strip().split('==')
         assert metadata.version(name) == version
-'@
-    if ((Test-Path -LiteralPath $marker -PathType Leaf) -and
-        ([string](Get-Content -LiteralPath $marker -Raw -Encoding UTF8)).Trim() -eq $environment -and
-        (Test-Path -LiteralPath $python -PathType Leaf) -and
+"@
+
+    $candidates = @(Get-CiceronPythonCandidates $Root)
+    if ((Test-Path -LiteralPath $python -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $environment 'Scripts\pythonw.exe') -PathType Leaf)) {
-        & $python -B -c $verify $requirements
-        if ($LASTEXITCODE -eq 0) { return }
-    }
-    $py = Get-Command py.exe -ErrorAction SilentlyContinue
-    $available = $false
-    if ($py) {
-        & $py.Source -3.12 --version 2>$null
-        $available = $LASTEXITCODE -eq 0
-    }
-    if (!$available) {
-        $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-        if (!$winget) { throw 'Se necesita Python 3.12 para Windows con el lanzador py. Instálalo y vuelve a intentarlo.' }
-        if ((Read-Host 'Falta Python 3.12. ¿Instalarlo con WinGet? Escribe SI para continuar') -ine 'SI') {
-            throw 'Se canceló la instalación de Python 3.12.'
-        }
-        & $winget.Source install --id Python.Python.3.12 --exact --source winget
-        if ($LASTEXITCODE -ne 0) { throw 'WinGet no pudo instalar Python 3.12.' }
-        $py = Get-Command py.exe -ErrorAction SilentlyContinue
-        if (!$py) { throw 'Python se instaló. Vuelve a abrir el lanzador para cargar la configuración nueva.' }
-    }
-    New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    if (Test-Path -LiteralPath $environment) {
-        $item = Get-Item -LiteralPath $environment -Force
-        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            (Resolve-Path -LiteralPath $environment).Path -ne $environment) { throw 'Ruta de entorno inesperada.' }
-        if (!$Seed -and (Test-Path -LiteralPath $python -PathType Leaf)) {
-            & $python -B -c $verify $requirements
+        $installedPython = Get-CiceronPythonInfo $python
+        if (Test-CiceronPythonSupported $installedPython) {
+            & $python -B -c $verify $requirements ([string]$installedPython.Minor)
             if ($LASTEXITCODE -eq 0) {
-                # Windows redirectors use pyvenv.cfg. Rewrite the environment paths
-                # after a move without copying the installed wheels.
-                & $py.Source -3.12 -m venv --without-pip $environment
+                if ((Test-Path -LiteralPath $marker -PathType Leaf) -and
+                    ([string](Get-Content -LiteralPath $marker -Raw -Encoding UTF8)).Trim() -eq $environment) { return }
+                $rebase = @($candidates | Where-Object { $_.Minor -eq $installedPython.Minor } | Select-Object -First 1)
+                $rebasePath = if ($rebase.Count -gt 0) { $rebase[0].Path } else { $python }
+                & $rebasePath -B -m venv --without-pip $environment
                 if ($LASTEXITCODE -eq 0) {
                     [IO.File]::WriteAllText($marker, $environment)
-                    return
+                    & $python -B -c $verify $requirements ([string]$installedPython.Minor)
+                    if ($LASTEXITCODE -eq 0) { return }
                 }
-                throw 'No se pudo reparar el entorno de Python en su ubicación nueva.'
             }
         }
-        $retired = $environment + '.anterior-' + [guid]::NewGuid().ToString('N')
-        [IO.Directory]::Move($environment, $retired)
+        Move-CiceronEnvironmentAside $environment
+    } elseif (Test-Path -LiteralPath $environment) {
+        Move-CiceronEnvironmentAside $environment
     }
-    if ($Seed) {
-        & $py.Source -3.12 -m venv --without-pip $environment
-        if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el entorno de Python.' }
-        Copy-Item -LiteralPath (Join-Path $Seed 'Lib\site-packages') -Destination (Join-Path $environment 'Lib') -Recurse -Force
-    } else {
-        & $py.Source -3.12 -m venv $environment
-        if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el entorno de Python.' }
-        & $python -m pip install --disable-pip-version-check -r $requirements
-        if ($LASTEXITCODE -ne 0) { throw 'Falló la instalación de las dependencias de Cicerón.' }
-    }
-    & $python -B -c $verify $requirements
-    if ($LASTEXITCODE -ne 0) { throw 'El entorno no tiene las versiones requeridas por Cicerón.' }
-    [IO.File]::WriteAllText($marker, $environment)
-}
 
+    $failures = New-Object System.Collections.ArrayList
+    $localAttempted = $false
+    foreach ($candidate in $candidates) {
+        if ($candidate.Origin -eq 'Local') { $localAttempted = $true }
+        try {
+            New-CiceronEnvironmentWithPython $environment $requirements $Seed $candidate $verify
+            return
+        } catch {
+            [void]$failures.Add("Python $($candidate.Version): $($_.Exception.Message)")
+            Move-CiceronEnvironmentAside $environment
+        }
+    }
+
+    if (!$localAttempted) {
+        try {
+            $local = Install-CiceronLocalPython $Root
+            New-CiceronEnvironmentWithPython $environment $requirements $Seed $local $verify
+            return
+        } catch {
+            [void]$failures.Add("Python local: $($_.Exception.Message)")
+            Move-CiceronEnvironmentAside $environment
+        }
+    }
+    if ($failures.Count -gt 0) { throw ('No se pudo preparar un Python compatible para Cicerón. ' + ($failures -join ' ')) }
+    throw 'No hay un Python estable compatible disponible y no se pudo preparar el intérprete local.'
+}
 function New-CiceronSourceBundle([string]$Repository, [string]$Output, [string]$Root, [string]$Seed) {
     $runtime = Join-Path $Output '_internal'
     $src = Join-Path $Repository 'src'
@@ -105,7 +139,10 @@ function New-CiceronSourceBundle([string]$Repository, [string]$Output, [string]$
     if (Test-Path -LiteralPath $birthday -PathType Container) {
         $panels = Join-Path $runtime 'paquetes\happy-birthday'
         New-Item -ItemType Directory -Path $panels -Force | Out-Null
-        foreach ($file in @('qt_agenda.py','birthdays.py','startup.py','windows_tray.py','icono.ico')) {
+        $files = @('ciceron.json','LEEME.txt','icono.ico','icono.png','qt_agenda.py','birthdays.py',
+            'startup.py','windows_tray.py','happy_birthday.pyw','startup_bootstrap.pyw','annual.py',
+            'ui_common.py','glass.py')
+        foreach ($file in $files) {
             Copy-Item -LiteralPath (Join-Path $birthday $file) -Destination $panels
         }
     }

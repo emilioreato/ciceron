@@ -1,14 +1,21 @@
 # Crear aplicaciones para Cicerón
 
-Cicerón instala paquetes `.ciceron`, los muestra en **General** y puede añadirlos al dock. Las aplicaciones de terceros se ejecutan en su propio proceso. Pueden distribuir un ejecutable de Windows con su runtime o un script para Python 3.12. Los paneles integrados se implementan en el código de Cicerón.
+Cicerón instala apps desde archivos `.ciceron` y `.zip`. Las muestra en **General** y puede añadirlas al dock. Las aplicaciones de terceros se ejecutan en su propio proceso y pueden distribuir un ejecutable de Windows o un script de Python.
+
+## Instalar, compartir o quitar una app
+
+- **Instalar.** En **General → Importar app**, elige el archivo `.ciceron` o `.zip`. Si quieres instalar Happy Birthday, también puedes elegirla en **General → Apps incluidas**.
+- **Actualizar.** Importa la versión nueva. Cicerón reconoce la app por su ID aunque cambien el nombre y el icono. Conserva sus datos y los ajustes compatibles. Importar de nuevo el mismo archivo repara la instalación si faltan archivos o se alteró su contenido.
+- **Exportar.** En el menú **···** de la app, elige **Exportar app…** y guarda el archivo en el formato que prefieras. Contiene la versión instalada, sus recursos y sus valores predeterminados. Para trasladar los ajustes personales y los datos que la app declara portables, usa **Ajustes → Datos**.
+- **Desinstalar.** En el menú **···**, elige **Desinstalar app…**. Cicerón quita la app de la biblioteca, del dock y de sus accesos en Inicio. Los datos y ajustes quedan disponibles para una reinstalación.
 
 ## Instrucciones para una IA que crea una app
 
 1. Elige un ID estable como `local.notas`. Conserva ese ID en toda actualización.
-2. Elige un `.exe` con los componentes que necesite o un `.py`/`.pyw` compatible con Python 3.12. Para una miniapp Python sencilla puedes usar Tk y la biblioteca estándar. Comprueba que el punto de entrada funciona desde su carpeta.
+2. Elige un `.exe` con los componentes que necesite o un `.py`/`.pyw` compatible con Python 3.12 a 3.14. Para una miniapp Python sencilla puedes usar Tk y la biblioteca estándar. Comprueba que el punto de entrada funciona desde su carpeta.
 3. Coloca `ciceron.json` en la raíz de la distribución y añade el punto de entrada, el icono opcional y los recursos. Para trasladar registros persistentes, declara sus nombres y la versión de su formato.
 4. Ejecuta el empaquetador de este repositorio y valida su salida. El empaquetador y Cicerón usan el mismo validador.
-5. En **General → Importar aplicaciones**, selecciona el `.ciceron`. Desde el menú **···** de su tarjeta puedes configurar la app, abrir sus datos o desinstalarla. Ábrela desde la tarjeta o desde su icono.
+5. En **General → Importar app**, selecciona el `.ciceron` o `.zip`. Abre la app, revisa su icono y verifica los ajustes declarados desde el menú **···**.
 6. Para publicar un cambio, aumenta `version`, valida el paquete y vuelve a importarlo. Comprueba que se mantiene la configuración. Importa el mismo archivo dos veces y desinstálalo para verificar el ciclo completo.
 
 Desde la raíz de Cicerón, con su entorno virtual de desarrollo preparado
@@ -31,7 +38,9 @@ distribucion/
     ...
 ```
 
-El formato es ZIP con extensión `.ciceron`. Usa rutas relativas con `/` y nombres compatibles con Windows. El límite es 1 GiB descomprimido, 12 000 entradas y 64 KiB para el manifiesto. El icono admite PNG o ICO de hasta 2 MiB. Las rutas dentro del manifiesto deben coincidir con los nombres del ZIP.
+Ambas extensiones usan el mismo formato ZIP. `ciceron.json` puede estar en la raíz del archivo o dentro de una única carpeta que contenga toda la app. Usa rutas relativas con `/` y nombres compatibles con Windows. El límite es 1 GiB descomprimido, 12 000 entradas y 64 KiB para el manifiesto. El icono admite PNG o ICO de hasta 2 MiB. Las rutas del manifiesto son relativas a la carpeta donde está `ciceron.json` y deben coincidir con los nombres de los archivos.
+
+Para distribuir una app como parte del proyecto, coloca su carpeta con `ciceron.json` en `paquetes/`. Cicerón descubre las carpetas directas en **Apps incluidas** y las instala por el mismo flujo de validación. Las distribuciones del centro incorporan la carpeta de Happy Birthday.
 
 ## Manifiesto de versión 1
 
@@ -64,7 +73,7 @@ El formato es ZIP con extensión `.ciceron`. Usa rutas relativas con `/` y nombr
 | `description` | Opcional. Hasta 240 caracteres. |
 | `tags` | Opcional. Hasta 12 etiquetas de 32 caracteres para buscar en General y en Inicio de Windows. Las ediciones del usuario se guardan en su perfil por ID de paquete y se conservan al actualizar la app. |
 | `entrypoint` | Obligatorio. Ruta relativa del `.exe`, `.py` o `.pyw` dentro del paquete. |
-| `python` | Obligatorio para `.py` y `.pyw`. Usa la cadena `"3.12"`. |
+| `python` | Versión mínima para `.py` y `.pyw`. Se admite `"3.12"`, `"3.13"` o `"3.14"`. |
 | `args` | Opcional. Hasta 32 argumentos literales de hasta 512 caracteres. Se pasan como lista al ejecutable. |
 | `icon` | Opcional. Ruta de un PNG o ICO. Cicerón usa ese icono en su biblioteca y en el acceso de Inicio de Windows, que convierte PNG a ICO cuando hace falta. |
 | `dock.visible` | Opcional. Por defecto `true`. Usa `false` para una app visible solo en la biblioteca. |
@@ -86,11 +95,9 @@ Cicerón lanza el programa con su carpeta de distribución como directorio de tr
 
 Lee los ajustes al iniciar. Si quieres aplicar cambios mientras la app ya está abierta, vuelve a leer ese archivo desde tu propio código. Usa `CICERON_APP_DATA` para archivos modificables. Cada versión del paquete tiene su propia carpeta de código y recursos.
 
-Si distribuyes Python directamente, Cicerón usa el intérprete 3.12 que ejecuta el centro en desarrollo y en la instalación desde fuentes. En el centro autocontenido, selecciona el intérprete externo mediante `py -3.12`. Los `.pyw` se abren con `pythonw.exe` y los `.py` con `python.exe`. Si falta el intérprete, comprueba `py -3.12 --version`. El arranque de una miniapp usa las dependencias que ya estén disponibles para ese intérprete. Para distribuir una app Python con su runtime, sigue usando un paquete con punto de entrada `.exe`.
+Si distribuyes Python directamente, Cicerón puede usar el intérprete compatible que ejecuta el centro o buscar una instalación de CPython compatible de 64 bits entre 3.12 y 3.14. Los `.pyw` se abren con `pythonw.exe` y los `.py` con `python.exe`. La miniapp usa las dependencias disponibles para ese intérprete. Para distribuir una app Python con su runtime y dependencias, usa un paquete con punto de entrada `.exe`.
 
 El manifiesto controla la rueda sobre el icono de Cicerón. Tu ejecutable controla el ratón en su propia ventana. Por ejemplo, puedes declarar un ajuste booleano para «Mantener encima» y aplicarlo al crear la ventana. Puedes hacer lo mismo con el estilo de captura, atajos o modos de puntero. Los permisos de Windows para micrófono, captura y automatización se gestionan al ejecutar la app.
-
-## Instalar, actualizar y desinstalar
 
 ### Compartir eventos de día completo
 
@@ -107,15 +114,17 @@ Las fechas son locales y de día completo en formato ISO `AAAA-MM-DD`. La app de
 - Usa widgets y layouts de Qt para los controles, `panel('title', …)` para el encabezado y los roles `primary` y `quiet` para los botones. Deja que `AttachedPanel` gestione la posición, el vidrio, los subpaneles y el cierre. Happy Birthday se integra mediante `birthday_host.py` y reutiliza los datos del paquete instalado.
 - Usa `open_subpanel` para pantallas secundarias. Mantén una acción principal clara y deja los ajustes secundarios en el menú de la app.
 - Cuando el panel dibuja el vidrio, evita añadir otra superficie de captura encima. El compositor PyOpenGL debe mezclar los controles redondeados sobre el vidrio base con alfa premultiplicado. Un píxel transparente de una esquina debe conservar el material de abajo.
-- Si la herramienta vive dentro del centro, resuelve la identidad de sus avisos a partir de su entrada de biblioteca. Happy Birthday usa esa identidad para enviar el título «Cicerón · Happy Birthday» y el icono del paquete con su entrada de bandeja oculta. Las apps que se ejecutan como procesos independientes controlan sus propios avisos. Mantén la lógica de fondo independiente de la visibilidad del panel y comprueba apertura, cierre y avisos con el panel oculto.
+- La bandeja del sistema pertenece a Cicerón y tiene un solo icono. Las apps creadas para el proyecto muestran sus acciones en Cicerón y no crean iconos propios con `QSystemTrayIcon`, `Shell_NotifyIcon` o mecanismos equivalentes. Las apps integradas envían avisos por el host del centro; Happy Birthday usa `BirthdayHost` y el icono de Cicerón. Mantén la lógica de fondo independiente de la visibilidad del panel y comprueba apertura, cierre y avisos con el panel oculto. Los programas externos que el usuario solo vincula conservan sus propios comportamientos.
 - Para componer el formulario usa [Qt Widgets y los layouts de PySide6](https://doc.qt.io/qtforpython-6/overviews/qtwidgets-layout.html). Para comprobar la mezcla del vidrio, usa PyOpenGL y la referencia de [mezcla alfa de OpenGL](https://registry.khronos.org/OpenGL-Refpages/gl4/html/glBlendFunc.xhtml). En este repo, `tests/centro.py` y `tests/contraste_vidrio.py` sirven como base para probar la interacción y el render.
 
 Una miniapp Python con ventanas Qt puede usar el material compartido cuando el centro se ejecuta desde fuentes. Si `CICERON_UI_ROOT` está presente, añade esa ruta a `sys.path` y usa `MiniappDialog` de `miniapp_ui` como base de la ventana. El diálogo usa los ajustes de apariencia del centro indicados por `CICERON_UI_CONFIG`. Mantén una alternativa si el centro no proporciona ese módulo. `paquetes/happy-birthday/` contiene un ejemplo con ventana propia y datos portables.
 
-- **Instalar.** Cicerón valida el ZIP y sus rutas, extrae en una carpeta temporal y activa la versión solo cuando la extracción está completa. Abrir la app es una acción separada. El ejecutable usa los permisos de tu cuenta de Windows.
+## Almacenamiento y versiones
+
+- **Instalar.** Cicerón valida el ZIP y sus rutas, extrae en una carpeta temporal y activa la versión cuando la extracción está completa. El ejecutable usa los permisos de tu cuenta de Windows.
 - **Reimportar.** El mismo ID, versión y contenido deja una sola entrada. Cambiar el contenido con el mismo número produce un error. Una versión inferior a la instalada también produce un error.
-- **Actualizar.** Vuelve a importar un paquete con el mismo ID y una versión superior. El dock y la biblioteca pasan a apuntar a la versión nueva y se conserva la carpeta de datos. Cierra la versión anterior antes de actualizar si la tienes abierta.
-- **Desinstalar.** En el menú de la tarjeta, elige **Desinstalar paquete**. Cicerón retira la entrada y el icono y limpia el código gestionado. Si hay archivos en uso, volverá a intentar retirarlos al arrancar. Conserva los datos de la app para una futura reinstalación. Usa **Abrir datos** antes de desinstalar si quieres localizarlos.
+- **Versiones.** Las actualizaciones requieren el mismo ID y una versión superior. Mantén los IDs de los ajustes que sigan representando la misma preferencia. Si cambia su tipo o deja de admitirse un valor guardado, Cicerón usa el valor predeterminado de la nueva versión. Cierra la versión anterior si la tienes abierta.
+- **Desinstalar.** Si hay archivos en uso, Cicerón vuelve a intentar retirarlos al arrancar. Puedes localizar los datos antes de desinstalar desde **Abrir carpeta de datos**.
 - **Rutas.** Las versiones, el registro de paquetes y los datos persistentes están bajo `Aplicacion\datos\`: paquetes en `paquetes\` y datos por aplicación en `datos-apps\<id>`. Los accesos a ejecutables dentro de `Aplicacion\` se guardan relativamente; los accesos a programas externos conservan su ubicación externa. Las apps deben usar `CICERON_APP_DATA` para escribir sus datos; no deben guardar archivos modificables junto al ejecutable.
 - **Mover el centro.** Mueve `Aplicacion\` completa y ejecuta `Reparar integracion.bat` en su nueva ubicación. Las rutas internas se calculan desde el ejecutable y el directorio de cada paquete.
 - **Retirar el centro.** `Desinstalar.bat` retira Cicerón y conserva `Aplicacion\datos\` y la extensión para que puedas recuperarlas al reinstalar el centro.
@@ -129,7 +138,7 @@ Una miniapp Python con ventanas Qt puede usar el material compartido cuando el c
 & .venv/Scripts/python.exe scripts/paquete.py validar .salida/notas-ejemplo.ciceron
 ```
 
-Importa el resultado. En **··· → Configurar**, cambia el tema o el tamaño de letra y abre la app. Guarda una nota, vuelve a importar el paquete y comprueba que solo figura una entrada. Desinstala e instala de nuevo. La nota y las preferencias deben seguir ahí.
+Importa el resultado. En **··· → Ajustes de la app**, cambia el tema o el tamaño de letra y abre la app. Guarda una nota, vuelve a importar el paquete y comprueba que solo figura una entrada. Desinstala e instala de nuevo. La nota y las preferencias deben seguir ahí.
 
 Para preparar otra miniapp, empieza con `ciceron.json` y su punto de entrada. Para Python, estos campos mínimos ilustran también cómo declarar un futuro JSON de datos:
 

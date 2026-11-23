@@ -9,6 +9,11 @@ if errorlevel 1 (
 set "PYINSTALLER_CONFIG_DIR=%CD%\.compilacion\cache"
 ".venv\Scripts\python.exe" -m PyInstaller --clean --noconfirm --onedir --windowed ^
     --name Ciceron --icon "%CD%\assets\ciceron.ico" --add-data "%CD%\assets\ciceron.png;assets" ^
+    --add-data "%CD%\paquetes\happy-birthday\*.py;paquetes\happy-birthday" ^
+    --add-data "%CD%\paquetes\happy-birthday\*.pyw;paquetes\happy-birthday" ^
+    --add-data "%CD%\paquetes\happy-birthday\icono.*;paquetes\happy-birthday" ^
+    --add-data "%CD%\paquetes\happy-birthday\ciceron.json;paquetes\happy-birthday" ^
+    --add-data "%CD%\paquetes\happy-birthday\LEEME.txt;paquetes\happy-birthday" ^
     --distpath internos --workpath .compilacion --specpath .compilacion src\ciceron.pyw
 if errorlevel 1 goto error
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --console --name CiceronHost --icon "%CD%\assets\ciceron.ico" --distpath .salida --workpath .compilacion --specpath .compilacion src\browser_bridge.py

@@ -1,0 +1,42 @@
+# Bitácora de Cicerón
+
+Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada decisión. Para añadir una entrada basta con una fecha, un título y unas líneas de contexto. Puedes enlazar el boceto, el archivo original o la revisión de Git que ayude a entenderla.
+
+## Hitos documentados
+
+| Fecha | Qué quedó registrado | Revisión |
+| --- | --- | --- |
+| 17 de noviembre de 2026 | Primera revisión del código en el historial del repositorio. Ya incluía el centro, la barra de Windows, la lente de escritorio, Pausa Feed y un ejemplo de miniapp. | `6e2bdf9` |
+| 18 de noviembre de 2026 | La aplicación y los datos pasan a convivir en `Aplicacion\`. La carpeta completa puede trasladarse y sus integraciones de Windows pueden repararse en la nueva ubicación. | `ea21911` |
+| 19 de noviembre de 2026 | Se incorpora Happy Birthday y se añade recarga desde fuentes. La identidad de las miniapps se comparte entre la biblioteca, los accesos y los avisos. | `0d23599`, `27028bf` |
+| 19 de noviembre de 2026 | Liquid Glass y Gaussian blur pasan a presentarse como estilos distintos y se añade una galería de demostración con datos sintéticos. | `b6d4a0e` |
+
+## Decisiones de uso recientes
+
+### 23 de noviembre de 2026 · Asistente IA
+
+El asistente se plantea como acceso rápido para preguntar por voz y reunir ideas y hallazgos. La escucha se activa por acción del usuario. El material reunido se puede llevar a ChatGPT para continuar el trabajo. La implementación y la elección del proveedor quedan para evaluación después de la actualización en curso. [Visión, investigación y fases propuestas](asistente-ia.md)
+
+### 23 de noviembre de 2026 · Icono único en la bandeja del sistema
+
+Cicerón es el punto único para abrir y gestionar sus aplicaciones. Las apps creadas para el proyecto no deben sumar iconos propios junto al reloj; sus avisos pasan por la bandeja de Cicerón. Los programas externos vinculados por el usuario siguen bajo el control de sus propios autores. [Contrato de aplicaciones](../paquetes-ciceron.md) · [Visión de Cicerón](README.md)
+
+### 22 de noviembre de 2026 · Barra y rueda
+
+Con varias pantallas, el lugar de la barra es el borde derecho del monitor situado más a la derecha. La rueda debe actuar sobre el contenido que está bajo el puntero. La implementación está en el código de trabajo. La comprobación con un navegador y dos monitores físicos quedó pendiente. [Dock](../../src/edge_dock.py) · [Reenvío de la rueda](../../src/windows_glass.py)
+
+### 22 de noviembre de 2026 · Instalar y compartir apps
+
+La entrada habitual para el usuario es un archivo ZIP o `.ciceron`. Una app que viene dentro del proyecto, como Happy Birthday, también se puede instalar desde **Apps incluidas**. Se puede compartir la versión instalada desde su tarjeta. El usuario traslada sus datos y preferencias desde **Ajustes → Datos**. [Contrato y recorrido de miniapps](../paquetes-ciceron.md)
+
+## Material histórico
+
+En la revisión `b590401` quedaron registrados dos encargos anteriores sobre interacción y acabado. Recogen los problemas y objetivos de entonces. Consulta el código y la guía vigentes para verificar el estado de cada punto.
+
+- `Nuevo Documento de texto.txt` describe una revisión de alineación, contraste, controles y comportamiento del Timer.
+- `Nuevo Documento de texto (2).txt` recoge la investigación sobre cambios rápidos de panel, menús y estados de navegación.
+
+```powershell
+git show 'b590401:Nuevo Documento de texto.txt'
+git show 'b590401:Nuevo Documento de texto (2).txt'
+```

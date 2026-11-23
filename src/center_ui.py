@@ -1,7 +1,132 @@
 """The native Cicerón window and its shared appearance."""
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
+                           QPalette)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
+                               QScrollArea, QSizePolicy, QStyle, QStyleOptionButton, QStyleOptionComboBox, QVBoxLayout,
+                               QWidget)
+
+from animation_timing import DisplayAnimation
+
+
+class ClearCheckBox(QCheckBox):
+    """Keep the native checkbox behavior with a visible, understated indicator."""
+
+    INDICATOR_SIZE = 14
+    INDICATOR_SPACING = 8
+
+    def content_geometry(self):
+        # Leave room for the full antialiased stroke and the focus ring at each DPI.
+        contents = self.contentsRect().adjusted(2, 2, -2, -2)
+        size = max(0, min(self.INDICATOR_SIZE, contents.width(), contents.height()))
+        indicator = QRect(0, 0, size, size)
+        center_y = contents.center().y()
+        if not self.text():
+            indicator.moveCenter(contents.center())
+            return indicator, QRect()
+
+        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            indicator.moveRight(contents.right())
+            text_rect = QRect(contents.left(), contents.top(),
+                              max(0, indicator.left() - self.INDICATOR_SPACING - contents.left()),
+                              contents.height())
+        else:
+            indicator.moveLeft(contents.left())
+            text_left = indicator.right() + 1 + self.INDICATOR_SPACING
+            text_rect = QRect(text_left, contents.top(),
+                              max(0, contents.right() - text_left + 1), contents.height())
+        indicator.moveCenter(QPoint(indicator.center().x(), center_y))
+        return indicator, text_rect
+
+    def sizeHint(self):
+        margins = self.contentsMargins()
+        text_width = self.fontMetrics().horizontalAdvance(self.text()) if self.text() else 0
+        inner_width = self.INDICATOR_SIZE + 4 + (self.INDICATOR_SPACING + text_width if text_width else 0)
+        inner_height = max(28, self.fontMetrics().height() + 4)
+        preferred = QSize(inner_width + margins.left() + margins.right(),
+                          inner_height + margins.top() + margins.bottom())
+        native = super().sizeHint()
+        return QSize(max(preferred.width(), native.width()), max(preferred.height(), native.height()))
+
+    def hitButton(self, position):
+        return self.contentsRect().contains(position)
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        indicator, text_rect = self.content_geometry()
+        enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+        checked = bool(option.state & QStyle.StateFlag.State_On)
+        color_group = (QPalette.ColorGroup.Active if enabled and self.isActiveWindow() else
+                       QPalette.ColorGroup.Inactive if enabled else QPalette.ColorGroup.Disabled)
+        palette = option.palette
+        text_color = palette.color(color_group, QPalette.ColorRole.WindowText)
+        dark = text_color.lightness() > 128
+        outline = QColor('#a5adbb' if dark else '#616b7a')
+        pure = QApplication.instance().property('ciceronUIVersion') in ('v3', 'v4')
+        if pure:
+            outline = QColor('#aeaeae' if dark else '#646464')
+        fill = QColor(('#383838' if dark else '#f5f5f5') if pure else ('#343943' if dark else '#f6f8fc'))
+        if checked:
+            monochrome = QApplication.instance().property('ciceronUIVersion') == 'v1'
+            fill = QColor(('#666666' if dark else '#383838') if pure else
+                          '#232323' if monochrome else '#315e9a')
+        if not enabled:
+            outline.setAlpha(155)
+            fill.setAlpha(130)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(outline if not checked else fill, 1))
+        painter.setBrush(fill)
+        indicator_rect = QRectF(indicator).adjusted(.5, .5, -.5, -.5)
+        radius = min(4, indicator_rect.width() / 4, indicator_rect.height() / 4)
+        painter.drawRoundedRect(indicator_rect, radius, radius)
+        if checked:
+            pen = QPen(QColor('#ffffff'))
+            pen.setWidthF(max(1.2, min(indicator.width(), indicator.height()) * 0.12))
+            painter.setPen(pen)
+            x, y = indicator.x(), indicator.y()
+            width, height = indicator.width(), indicator.height()
+            painter.drawLine(round(x + width * .22), round(y + height * .52),
+                             round(x + width * .43), round(y + height * .72))
+            painter.drawLine(round(x + width * .43), round(y + height * .72),
+                             round(x + width * .78), round(y + height * .28))
+        if not text_rect.isEmpty():
+            alignment = Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter
+            painter.setPen(text_color)
+            painter.drawText(text_rect, alignment, self.text())
+        if self.hasFocus():
+            painter.setPen(QPen(outline, 1, Qt.PenStyle.DotLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(indicator).adjusted(-1, -1, 1, 1), 4, 4)
+        painter.end()
+
+class OptionalTimeField(QFrame):
+    def __init__(self, toggle, editor):
+        super().__init__()
+        self.toggle, self.editor = toggle, editor
+        self.setProperty('controlMaterial', True)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 2, 6, 2)
+        row.setSpacing(8)
+        row.addWidget(toggle, 1)
+        row.addWidget(editor)
+        for control in (toggle, editor):
+            control.setProperty('materialPart', True)
+        toggle.toggled.connect(self.enable_editor_hit)
+        self.enable_editor_hit(toggle.isChecked())
+
+    def enable_editor_hit(self, enabled):
+        self.editor.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not enabled)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.toggle.isChecked():
+            self.toggle.setChecked(True)
+            self.editor.setFocus()
+            self.editor.selectAll()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class PreferenceBox(QComboBox):
@@ -9,14 +134,31 @@ class PreferenceBox(QComboBox):
         super().__init__()
         self.setObjectName('preference')
 
+    def minimumSizeHint(self):
+        # Keep controls usable in the narrow settings window while allowing
+        # the currently selected value to elide until the popup is opened.
+        size = super().minimumSizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        minimum_text = self.fontMetrics().horizontalAdvance('M' * 6)
+        minimum = self.style().sizeFromContents(
+            QStyle.ContentsType.CT_ComboBox, option, QSize(minimum_text, size.height()), self)
+        size.setWidth(min(size.width(), minimum.width()))
+        return size
+
     def wheelEvent(self, event):
         event.ignore()
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        group = (QPalette.ColorGroup.Active if self.isEnabled() and self.isActiveWindow() else
+                 QPalette.ColorGroup.Inactive if self.isEnabled() else QPalette.ColorGroup.Disabled)
+        ink = option.palette.color(group, QPalette.ColorRole.ButtonText)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self.palette().buttonText().color(), 1.6, Qt.PenStyle.SolidLine,
+        painter.setPen(QPen(ink, 1.6, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         center = QPointF(self.width() - 14, self.height() / 2)
         path = QPainterPath(center + QPointF(-3.5, -1.5))
@@ -39,6 +181,9 @@ UI_VERSIONS = {
 }
 V3_CONTROL_RADIUS = 11
 APP_CARD_IDENTITY_RADIUS = 12
+CENTER_TAB_VERTICAL_PADDING = 6
+CENTER_TAB_HORIZONTAL_PADDING = 12
+CENTER_TAB_RADIUS = 9
 
 
 class AppCardIdentity(QFrame):
@@ -67,45 +212,128 @@ class AppCardIdentity(QFrame):
         self.badge.setPixmap(icon.pixmap(30, 30))
 
 
+def effect_switch_state_styles(selector, *, idle_fill, hover_border, checked_fill, pressed_fill):
+    """Keep an inactive toggle's hover treatment separate from its active fill."""
+    return f'''
+        {selector}:hover {{ background: {idle_fill}; border-color: {hover_border}; }}
+        {selector}:pressed {{ background: {pressed_fill}; }}
+        {selector}:checked {{ background: {checked_fill}; }}
+        {selector}:checked:hover {{ background: {checked_fill}; border-color: {hover_border}; }}
+        {selector}:checked:pressed {{ background: {pressed_fill}; }}
+    '''
+
+
 def clear_styles(scope='', light=False, frost_controls=False, live_controls=False):
     # Keep the shared stylesheet's spacing, target sizes and semantic roles.
     scope = (scope + ' ') if scope else ''
     def rule(selectors, properties):
         return ', '.join(scope + selector for selector in selectors.split(', ')) + ' { ' + properties + ' }'
     controls = 'QPushButton, QToolButton, QComboBox, QLineEdit, QAbstractSpinBox, QPlainTextEdit'
+    material_label = 'QLabel[controlMaterial="true"]'
     label_color = '#252a32' if light else '#f0f2f6'
+    form_surface = 'rgba(255,255,255,36)' if light else 'rgba(24,24,24,65)'
+    form_rim = 'rgba(32,32,32,44)' if light else 'rgba(255,255,255,52)'
+    control_surface = 'transparent' if live_controls else ('#ececec' if light else '#383838')
+    control_border = 'rgba(32,32,32,45)' if light else 'rgba(255,255,255,55)'
+    control_hover = 'rgba(0,0,0,29)' if live_controls and light else 'rgba(255,255,255,36)' if live_controls else (
+        '#dedede' if light else '#4b4b4b')
+    selected = control_hover
+    control_ink = '#202731' if light else '#ffffff'
+    placeholder = '#4a5564' if light else '#dadada'
+    disabled = '#596374' if light else '#bcc2cc'
     styles = (
         rule('QWidget', 'color: #f8f9fc; font-family: "Segoe UI Variable Text", "Segoe UI";'),
-        rule('QLabel, QLabel#muted, QLabel#heroTitle, QLabel#heroDetail', f'color: {label_color}; background: transparent;'),
+        rule('QLabel, QLabel#muted, QLabel#sectionHeading, QLabel#heroTitle, QLabel#heroDetail',
+             f'color: {label_color}; background: transparent;'),
+        rule('QLabel#title[plainMaterial="true"]',
+             f'color: {label_color}; background: transparent; border: none;'),
         rule('QCheckBox', f'color: {label_color}; background: transparent;'),
+        rule('QFrame#settingsCard, QFrame#statusCard, QWidget[inlineForm="true"]',
+             f'background: {form_surface}; border: 1px solid {form_rim}; border-radius: 12px;'),
         rule('QFrame#sidebar, QFrame#card, QFrame#timeCard, QFrame#centerTabs, QFrame#clockCard, QFrame#browserCard, QFrame#effectsCard, QFrame#appCard',
              'background: transparent; border-color: transparent;'),
         rule('QFrame#appCardIdentity', f'border-radius: {APP_CARD_IDENTITY_RADIUS}px; '
-             f'background: {"transparent" if live_controls else "rgba(30,30,30,145)"};'),
-        rule(controls + ', QPushButton#primary, QPushButton#quiet, QPushButton#more, QPushButton#heroAction, QFrame#centerTabs QPushButton#nav, QFrame#appCard QPushButton',
-             f'background: rgba(30,30,30,128); border: 1px solid transparent; border-radius: {V3_CONTROL_RADIUS}px; color: #fafafa;'),
-        rule('QPushButton:hover, QPushButton:focus, QPushButton#quiet:hover, QPushButton#primary:hover, QFrame#centerTabs QPushButton#nav:focus',
-             'background: rgba(56,56,56,165); border-color: transparent;'),
-        rule('QPushButton:checked, QPushButton:pressed, QFrame#centerTabs QPushButton#nav:checked',
-             'background: rgba(60,60,60,185); color: white; border-color: transparent;'),
-        rule('QPushButton:disabled', 'color: #b3b8c2; background: rgba(38,42,48,100);'),
-        rule('QPushButton#destructive', 'background: rgba(30,30,30,128); color: #fafafa; border-color: transparent;'),
+             f'background: {control_surface};'),
+        rule(controls + ', QPushButton#primary, QPushButton#quiet, QPushButton#more, QPushButton#heroAction, QPushButton#destructive, QFrame#centerTabs QPushButton#nav, QFrame#appCard QPushButton',
+             f'background: {control_surface}; color: {control_ink}; placeholder-text-color: {placeholder}; '
+             f'border: 1px solid {control_border}; border-radius: {V3_CONTROL_RADIUS}px;'),
+        rule(material_label, f'background: {control_surface}; color: {control_ink}; '
+             f'border: 1px solid {control_border}; border-radius: {V3_CONTROL_RADIUS}px; padding: 5px 10px;'),
+        rule('QFrame[controlMaterial="true"]', f'background: {control_surface}; '
+             f'border: 1px solid {control_border}; border-radius: {V3_CONTROL_RADIUS}px;'),
+        rule('QListWidget[controlMaterial="true"]', f'background: {control_surface}; color: {control_ink};'),
+        rule('QFrame#clockCard QLabel, QFrame#browserCard QLabel, QFrame#effectsCard QLabel, QFrame#appCard QLabel',
+             f'color: {label_color};'),
+        rule('QFrame#appCard QPushButton#more', f'color: {control_ink};'),
+        rule('QPushButton#primary, QFrame#centerTabs QPushButton#nav:checked', f'background: {selected};'),
+        rule('QPushButton:hover, QPushButton#quiet:hover, QPushButton#primary:hover',
+             f'background: {control_hover}; border-color: {control_border};'),
+        rule('QPushButton:checked, QPushButton:pressed', f'background: {selected}; color: {label_color};'),
+        rule('QPushButton#destructive:enabled', f'color: {"#8d2936" if light else "#ffbdc6"};'),
+        rule('QPushButton:disabled, QPushButton#destructive:disabled, QComboBox:disabled, QAbstractSpinBox:disabled',
+             f'background: {control_surface}; color: {disabled};'),
+        rule('QPushButton:focus, QPushButton#quiet:focus, QPushButton#primary:focus, QComboBox:focus, QLineEdit:focus, QAbstractSpinBox:focus',
+             f'border-color: {"#516b93" if light else "#9baccc"};'),
         rule('QCalendarWidget, QCalendarWidget QWidget#qt_calendar_navigationbar, QCalendarWidget QAbstractItemView', 'background: rgba(30,30,30,135); color: white; alternate-background-color: transparent;'),
         rule('QMenu, QComboBox QAbstractItemView', 'background: #363636; color: #fafafa;'),
     )
-    if live_controls:
-        control_ink = '#202731' if light else '#ffffff'
-        placeholder = '#4a5564' if light else '#dadada'
-        disabled = '#596374' if light else '#cdcdcd'
-        styles += (
-            rule(controls + ', QPushButton:hover, QPushButton:pressed, QPushButton:checked, QPushButton#quiet, QPushButton#quiet:hover, QPushButton#primary, QPushButton#primary:hover, QPushButton#more, QPushButton#heroAction, QPushButton#destructive, QFrame#centerTabs QPushButton#nav, QFrame#centerTabs QPushButton#nav:checked, QFrame#appCard QPushButton',
-                 f'background: transparent; color: {control_ink}; placeholder-text-color: {placeholder}; border: 1px solid transparent;'),
-            rule('QPushButton:disabled, QPushButton#destructive:disabled, QAbstractSpinBox:disabled',
-                 f'background: transparent; color: {disabled};'),
-            rule('QPushButton:focus, QPushButton#quiet:focus, QPushButton#primary:focus, QLineEdit:focus, QAbstractSpinBox:focus',
-                 'border-color: #64758c;'),
-        )
-    return '\n'.join(styles)
+    # The banner always paints a dark blue surface, regardless of the desktop
+    # tone used by the surrounding Liquid Glass controls.
+    styles += (
+        rule('QFrame#centerTabs QPushButton#nav',
+             f'padding: {CENTER_TAB_VERTICAL_PADDING}px {CENTER_TAB_HORIZONTAL_PADDING}px; '
+             f'border-radius: {CENTER_TAB_RADIUS}px;'),
+        rule('QFrame#libraryBanner QLabel#heroTitle', 'color: #ffffff;'),
+        rule('QFrame#libraryBanner QLabel#heroDetail', 'color: #e3eaff;'),
+        rule('QFrame#libraryBanner QPushButton#heroAction, '
+             'QFrame#libraryBanner QPushButton#heroAction:hover, '
+             'QFrame#libraryBanner QPushButton#heroAction:focus, '
+             'QFrame#libraryBanner QPushButton#heroAction:checked, '
+             'QFrame#libraryBanner QPushButton#heroAction:disabled', 'color: #ffffff;'),
+    )
+    styles += (effect_switch_state_styles(
+        scope + 'QPushButton#effectSwitch', idle_fill=control_surface,
+        hover_border=control_border, checked_fill=selected, pressed_fill=control_hover),)
+    styles += (
+        rule('QFrame#libraryBanner[controlMaterial="true"] QLabel#heroTitle, QFrame#libraryBanner[controlMaterial="true"] QLabel#heroDetail',
+             f'color: {label_color};'),
+        rule('QFrame#libraryBanner[controlMaterial="true"] QPushButton#heroAction', f'color: {control_ink};'),
+    )
+    return '\n'.join(styles) + timer_button_styles(scope.strip(), dark=not light, pure=True, live=live_controls)
+
+
+def timer_button_styles(scope='', *, dark=False, monochrome=False, pure=False, live=False):
+    root = (scope + ' ' if scope else '') + 'QWidget[timerForm="true"] '
+    actions = [root + 'QPushButton' + role for role in ('', '#primary', '#quiet', '#destructive')]
+    fill, ink, rim, hover, muted = (
+        ('#343942', '#f5f6f8', '#626a78', '#494f5a', '#adb3bf') if dark else
+        ('#f1f1f1', '#222222', '#bcbcbc', '#dedede', '#666666') if monochrome else
+        ('#e9eef5', '#222b38', '#b4becd', '#dce5f1', '#596575'))
+    if pure:
+        ink = '#ffffff' if dark else '#202020'
+        fill = 'transparent' if live else '#383838' if dark else '#ececec'
+        rim = 'rgba(255,255,255,60)' if dark else 'rgba(0,0,0,52)'
+        hover = 'rgba(255,255,255,31)' if dark else 'rgba(0,0,0,24)'
+        muted = '#c8c8c8' if dark else '#525252'
+        actions += [root + selector for selector in ('QLineEdit', 'QAbstractSpinBox', 'QCheckBox',
+                                                       'QLabel[controlMaterial="true"]')]
+    selectors = ', '.join(actions)
+    interactive = ', '.join(action + state for action in actions for state in (':hover:enabled', ':pressed:enabled'))
+    disabled = ', '.join(action + ':disabled' for action in actions)
+    focused = ', '.join(action + ':focus' for action in actions)
+    return f'''
+        {selectors} {{ background: {fill}; color: {ink}; border: 1px solid {rim};
+                        border-radius: 9px; padding: 5px 10px; }}
+        {interactive} {{ background: {hover}; }}
+        {disabled} {{ color: {muted}; }}
+        {focused} {{ border-color: {'#bcbcbc' if dark else '#696969'}; }}
+        {root}QPushButton#destructive:enabled {{ color: {'#ffc1c5' if dark else '#972e3d'}; }}
+        {root}QLineEdit, {root}QAbstractSpinBox, {root}QCheckBox {{ font-weight: 500; }}
+        {root}QCheckBox[plainMaterial="true"], {root}QCheckBox[materialPart="true"],
+        {root}QAbstractSpinBox[materialPart="true"], {root}QAbstractSpinBox[materialPart="true"]:disabled {{
+            background: transparent; border-color: transparent;
+        }}
+    '''
 
 
 def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
@@ -144,6 +372,7 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     QLabel#title {{ font-size: 34px; font-weight: 650; }}
     QDialog QLabel#title {{ font-size: 26px; }}
     QLabel#heading {{ font-size: 16px; font-weight: 650; }}
+    QLabel#sectionHeading {{ font-size: 13px; font-weight: 650; color: {muted}; }}
     QLabel#muted {{ color: {muted}; }}
     QLabel#heroTitle {{ color: white; font-size: 31px; font-weight: 650; }}
     QLabel#heroDetail {{ color: #e3eaff; font-size: 14px; }}
@@ -153,12 +382,16 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
         background: {surface}; border: 1px solid {rim}; border-radius: 20px;
     }}
     QFrame#timeCard {{ border-color: {stroke}; }}
+    QFrame#settingsCard, QFrame#statusCard, QWidget[inlineForm="true"] {{
+        background: {surface}; border: 1px solid {rim}; border-radius: 12px;
+    }}
     QPushButton {{
         background: {button_fill}; color: {button_ink}; border: 1px solid {stroke}; border-radius: 14px;
         padding: 7px 14px; min-height: 18px; font-weight: 550;
     }}
     QPushButton:hover {{ background: {highlight}; border-color: {accent}; }}
-    QPushButton:pressed, QPushButton:checked {{ background: {pressed}; }}
+    QPushButton:pressed {{ background: {pressed}; }}
+    QPushButton:checked {{ background: {pressed}; }}
     QPushButton:focus, QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QTimeEdit:focus, QPlainTextEdit:focus {{
         border: 1px solid {accent};
     }}
@@ -169,7 +402,7 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     QPushButton#quiet:hover, QPushButton#more:hover {{ background: {highlight}; }}
     QPushButton#quiet:focus, QPushButton#more:focus {{ border-color: {accent}; }}
     QFrame#centerTabs {{ background: {surface}; border: 1px solid {rim}; border-radius: 13px; }}
-    QFrame#centerTabs QPushButton#nav {{ padding: 4px 8px; border-radius: 9px; background: transparent; border: 1px solid transparent; }}
+    QFrame#centerTabs QPushButton#nav {{ padding: {CENTER_TAB_VERTICAL_PADDING}px {CENTER_TAB_HORIZONTAL_PADDING}px; border-radius: {CENTER_TAB_RADIUS}px; background: transparent; border: 1px solid transparent; }}
     QFrame#centerTabs QPushButton#nav:hover {{ background: {highlight}; }}
     QFrame#centerTabs QPushButton#nav:checked {{ color: {accent}; background: {pressed}; font-weight: 650; }}
     QFrame#centerTabs QPushButton#nav:focus {{ border-color: {accent}; }}
@@ -185,7 +418,7 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     }}
     QTimeEdit:disabled {{ color: {muted}; background: {base}; }}
     QComboBox QAbstractItemView, QListWidget {{ color: {ink}; background: {field}; selection-background-color: {pressed}; selection-color: {ink}; }}
-    QPushButton#effectSwitch {{ text-align: left; padding-left: 11px; padding-right: 27px; }}
+    QPushButton#effectSwitch {{ text-align: left; padding-left: 12px; padding-right: 56px; }}
     QComboBox#preference {{ padding: 5px 27px 5px 9px; }}
     QComboBox#preference::drop-down {{ width: 25px; border: 0; background: transparent; }}
     QComboBox#preference::down-arrow {{ image: none; width: 0; height: 0; }}
@@ -279,7 +512,31 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
                 color: #ffffff; background: #111111; border-color: #111111;
             }
         """
-    return styles
+    else:
+        # The dark painted banner owns its contrast, including while the
+        # surrounding live-material window switches to dark desktop ink.
+        styles += """
+            QFrame#libraryBanner QLabel#heroTitle { color: #ffffff; }
+            QFrame#libraryBanner QLabel#heroDetail { color: #e3eaff; }
+            QFrame#libraryBanner QPushButton#heroAction,
+            QFrame#libraryBanner QPushButton#heroAction:hover,
+            QFrame#libraryBanner QPushButton#heroAction:focus,
+            QFrame#libraryBanner QPushButton#heroAction:checked { color: #ffffff; }
+        """
+    if glass and not monochrome:
+        styles += f'''
+            QLabel[controlMaterial="true"] {{
+                background: {primary}; color: {primary_ink}; border-radius: 14px; padding: 5px 10px;
+            }}
+        '''
+    styles += effect_switch_state_styles(
+        'QPushButton#effectSwitch', idle_fill=button_fill, hover_border=accent,
+        checked_fill=pressed, pressed_fill=pressed)
+    return styles + f'''
+        QFrame[controlMaterial="true"] {{
+            background: {surface}; border: 1px solid {stroke}; border-radius: 11px;
+        }}
+    ''' + timer_button_styles(dark=dark, monochrome=monochrome)
 
 
 class LiveMaterial:
@@ -354,8 +611,90 @@ class GlassDialog(LiveMaterial, QDialog):
         self.glass = self.glass or pure
         if pure and not attached:
             self.setWindowOpacity(0.995)
-        self.dark = pure or getattr(owner, 'dark', False)
+        self.dark = getattr(owner, 'dark', False)
         self.transparency = getattr(owner, 'transparency', 0.0)
+
+
+class ExpandableDialog(GlassDialog):
+    """Resize down from the existing form when its options are revealed."""
+    preferred_size_changed = Signal()
+
+    def __init__(self, parent=None, *, attached=False):
+        super().__init__(parent, attached=attached)
+        self.content_resize = DisplayAnimation(self, self.resize, 185, QEasingCurve.Type.OutCubic)
+
+    def primary_layout(self, spacing):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setSpacing(0)
+        primary = QWidget(self)
+        primary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout = QVBoxLayout(primary)
+        layout.setContentsMargins(0, 0, 0, 8)
+        layout.setSpacing(spacing)
+        outer.addWidget(primary)
+        return layout
+
+    def resize_to_contents(self, *, expanded=None):
+        if expanded is not None:
+            self.setProperty('optionsExpanded', expanded)
+        layout = self.layout()
+        layout.invalidate()
+        layout.activate()
+        if self.property('dockEmbedded'):
+            self.preferred_size_changed.emit()
+            return
+        target = QSize(self.width(), self.sizeHint().height())
+        self.content_resize.stop()
+        if self.isVisible() and self.size() != target:
+            self.content_resize.start(self.size(), target)
+
+    def showEvent(self, event):
+        layout = self.layout()
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        if not self.property('dockEmbedded'):
+            # A temporary small height clips the new section as the window grows.
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        if self.content_resize.running:
+            self.content_resize.stop()
+            self.resize(self.content_resize.target)
+        super().hideEvent(event)
+
+
+class InlineOptions(QWidget):
+    """Let the form reveal its options in the space below the main actions."""
+    def __init__(self, parent, name):
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.body = QWidget(self)
+        self.body.setProperty('inlineForm', True)
+        self.body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.body.installEventFilter(self)
+        self.fields = QVBoxLayout(self.body)
+        self.fields.setContentsMargins(10, 10, 10, 10)
+        self.fields.setSpacing(8)
+
+    def minimumSizeHint(self):
+        return QSize(self.body.minimumSizeHint().width(), 0)
+
+    def sizeHint(self):
+        size = self.body.sizeHint()
+        if self.width() > 0 and self.fields.hasHeightForWidth():
+            size.setHeight(self.fields.totalHeightForWidth(self.width()))
+        return size
+
+    def resizeEvent(self, event):
+        self.body.resize(self.width(), self.sizeHint().height())
+        super().resizeEvent(event)
+
+    def eventFilter(self, watched, event):
+        if watched is self.body and event.type() == QEvent.Type.LayoutRequest:
+            self.body.resize(self.width(), self.sizeHint().height())
+            self.updateGeometry()
+        return super().eventFilter(watched, event)
 
 
 class CenterWindow(QWidget):
@@ -395,6 +734,14 @@ class LibraryBanner(QFrame):
         self.glass = True
         self.live = False
         self.setObjectName('libraryBanner')
+
+    def set_live(self, enabled):
+        if self.live == enabled:
+            return False
+        self.live = enabled
+        self.setProperty('controlMaterial', enabled)
+        self.update()
+        return True
 
     def paintEvent(self, event):
         if self.live:
@@ -449,16 +796,24 @@ def panel(name, text, parent=None):
     return label
 
 
+def static_panel_title(text):
+    title = panel('title', text)
+    title.setProperty('plainMaterial', True)
+    title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    title.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+    title.setMinimumHeight(36)
+    return title
+
+
 class CenterPage(QScrollArea):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName('centerPage')
         bar = self.verticalScrollBar()
         bar.setSingleStep(22)
-        self.wheel_animation = QPropertyAnimation(bar, b'value', self)
-        self.wheel_animation.setDuration(160)
-        self.wheel_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.wheel_animation = DisplayAnimation(self, bar.setValue, 160, QEasingCurve.Type.OutCubic)
         bar.actionTriggered.connect(self.wheel_animation.stop)
+        bar.rangeChanged.connect(self.wheel_animation.stop)
 
     def hideEvent(self, event):
         self.wheel_animation.stop()
@@ -484,13 +839,15 @@ class CenterPage(QScrollArea):
             event.ignore()
             return
         current = bar.value()
-        target = animation.endValue() if animation.state() == QPropertyAnimation.State.Running else current
+        target = animation.target if animation.running else current
+        if (target - current) * angle > 0:
+            target = current
         steps = QApplication.styleHints().wheelScrollLines()
         destination = round(target - angle / 120 * bar.singleStep() * steps)
+        destination = max(bar.minimum(), min(bar.maximum(), destination))
         animation.stop()
-        animation.setStartValue(current)
-        animation.setEndValue(max(bar.minimum(), min(bar.maximum(), destination)))
-        animation.start()
+        if destination != current:
+            animation.start(current, destination)
         event.accept()
 
 
@@ -504,7 +861,9 @@ def scrolled_page(parent):
     contents = QWidget()
     contents.setObjectName('pageContent')
     layout = QVBoxLayout(contents)
-    layout.setContentsMargins(0, 0, 7, 4)
+    # The scroll area's viewport already reserves the scrollbar width.
+    # A second right inset made cards overflow the 340 px minimum window.
+    layout.setContentsMargins(0, 0, 0, 4)
     layout.setSpacing(8)
     layout.setAlignment(Qt.AlignmentFlag.AlignTop)
     scroll.setWidget(contents)

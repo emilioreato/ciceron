@@ -11,8 +11,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import unicodedata
+import zlib
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 
@@ -21,13 +23,35 @@ class PackageError(ValueError):
 
 
 MANIFEST = 'ciceron.json'
+BUNDLED_PACKAGES = (Path(sys._MEIPASS) if getattr(sys, 'frozen', False)
+                    else Path(__file__).resolve().parents[1]) / 'paquetes'
 PACKAGE_EXT = '.ciceron'
+PACKAGE_EXTENSIONS = (PACKAGE_EXT, '.zip')
 APP_ID = re.compile(r'[a-z][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+', re.ASCII)
 VERSION = re.compile(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}', re.ASCII)
 DIRNAME = re.compile(r'[0-9a-f]{64}')
 RESERVED = re.compile(r'con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$', re.I)
 SIZE_LIMIT = 1024 ** 3
 PYTHON_VERSION = '3.12'
+PYTHON_MIN_MINOR = 12
+PYTHON_MAX_MINOR = 14
+# The manifest value is a minimum; launchers use the newest compatible Python 3.x.
+PYTHON_PROBE = """
+import json
+import platform
+import sys
+import sysconfig
+
+print(json.dumps({
+    'executable': sys.executable,
+    'major': sys.version_info.major,
+    'minor': sys.version_info.minor,
+    'releaselevel': sys.version_info.releaselevel,
+    'free_threaded': bool(sysconfig.get_config_var('Py_GIL_DISABLED')),
+    'machine': platform.machine().lower(),
+    'bits': 64 if sys.maxsize > 2 ** 32 else 32,
+}))
+"""
 # Windows' process creation API can reject a working directory of MAX_PATH length.
 PYTHON_LONG_CWD = """
 import os
@@ -52,28 +76,90 @@ def python_entrypoint(entry):
     return Path(entry).suffix.lower() in ('.py', '.pyw')
 
 
-def python_command(entry, environment):
+def _python_candidate_info(interpreter, environment):
     try:
-        if not getattr(sys, 'frozen', False) and sys.version_info[:2] == (3, 12):
-            interpreter = Path(sys.executable)
-        else:
-            launcher = shutil.which('py.exe')
-            if launcher is None:
-                raise FileNotFoundError('py.exe')
+        result = subprocess.run(
+            [str(interpreter), '-I', '-B', '-c', PYTHON_PROBE],
+            env=environment, capture_output=True, check=True, timeout=8,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        info = json.loads(result.stdout.decode('utf-8'))
+        version = (int(info['major']), int(info['minor']))
+        if (version[0] != 3 or not PYTHON_MIN_MINOR <= version[1] <= PYTHON_MAX_MINOR or
+                info['releaselevel'] != 'final' or info['free_threaded'] or
+                info['machine'] not in ('amd64', 'x86_64') or info['bits'] != 64):
+            return None
+        return version, Path(info['executable'])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _python_candidates(environment):
+    paths = []
+    launcher = shutil.which('py.exe') or shutil.which('py')
+    if launcher is not None:
+        try:
             result = subprocess.run(
-                [launcher, '-3.12', '-I', '-c',
-                 'import sys; assert sys.version_info[:2] == (3, 12); sys.stdout.buffer.write(sys.executable.encode("utf-8"))'],
-                env=environment, capture_output=True, check=True, timeout=8,
-                creationflags=subprocess.CREATE_NO_WINDOW)
-            interpreter = Path(result.stdout.decode('utf-8'))
+                [launcher, '-0p'], env=environment, capture_output=True,
+                check=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
+            for line in result.stdout.decode('utf-8', errors='replace').splitlines():
+                match = re.match(
+                    r'^\s*-\s*(?:V:)?3\.\d+(?:t|-32|-64|-arm64)?\s+\*?\s+(.+?)\s*$',
+                    line)
+                if match:
+                    paths.append(Path(match.group(1).strip().strip('"')))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    names = ['python.exe', 'python3.exe']
+    names.extend(f'python3.{minor}.exe' for minor in range(PYTHON_MAX_MINOR, PYTHON_MIN_MINOR - 1, -1))
+    for name in names:
+        candidate = shutil.which(name)
+        if candidate:
+            paths.append(Path(candidate))
+
+    if getattr(sys, 'frozen', False):
+        root = Path(sys.executable).resolve().parent
+    else:
+        runtime = Path(__file__).resolve().parents[1]
+        root = runtime.parent if runtime.name == '_internal' else runtime
+    paths.extend(root.glob('.runtime/python-*/python.exe'))
+
+    candidates = {}
+    for path in paths:
+        info = _python_candidate_info(path, environment)
+        if info is None:
+            continue
+        version, executable = info
+        candidates.setdefault(os.path.normcase(str(executable)), (version, executable))
+    return sorted(candidates.values(), key=lambda item: item[0], reverse=True)
+
+
+def python_command(entry, environment, required_version=PYTHON_VERSION):
+    match = re.fullmatch(r'3\.(\d+)', required_version)
+    if match is None or not PYTHON_MIN_MINOR <= int(match.group(1)) <= PYTHON_MAX_MINOR:
+        raise PackageError('El requisito de Python de esta miniapp no es compatible.')
+    minimum_minor = int(match.group(1))
+    candidates = []
+    if not getattr(sys, 'frozen', False):
+        current_version = sys.version_info
+        if (current_version.major == 3 and minimum_minor <= current_version.minor <= PYTHON_MAX_MINOR and
+                current_version.releaselevel == 'final' and sys.maxsize > 2 ** 32 and
+                not sysconfig.get_config_var('Py_GIL_DISABLED')):
+            candidates.append(((3, current_version.minor), Path(sys.executable)))
+    candidates.extend(candidate for candidate in _python_candidates(environment)
+                      if candidate[0][1] >= minimum_minor)
+
+    for version, interpreter in candidates:
+        if version[1] < minimum_minor:
+            continue
         if Path(entry).suffix.lower() == '.pyw':
             interpreter = interpreter.with_name('pythonw.exe')
-        if not interpreter.is_absolute() or not interpreter.is_file():
-            raise FileNotFoundError(interpreter)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise PackageError('Esta miniapp necesita Python 3.12 para Windows y su lanzador py. '
-                           'Comprueba que «py -3.12 --version» funcione y vuelve a abrirla.') from error
-    return [str(interpreter), '-E', '-s', '-B', str(entry)]
+        if interpreter.is_absolute() and interpreter.is_file():
+            return [str(interpreter), '-E', '-s', '-B', str(entry)]
+
+    raise PackageError(
+        f'Esta miniapp necesita Python estable de 64 bits {required_version} o posterior, '
+        f'compatible hasta 3.{PYTHON_MAX_MINOR}. Comprueba la instalación de Python y vuelve a abrirla.')
 
 
 def portable_data_path(name):
@@ -172,8 +258,9 @@ def manifest(data):
     if not isinstance(entry, str) or not package_path(entry).lower().endswith(('.exe', '.py', '.pyw')):
         raise PackageError('Indica un archivo .exe, .py o .pyw en entrypoint.')
     if python_entrypoint(entry):
-        if data.get('python') != PYTHON_VERSION:
-            raise PackageError('Un punto de entrada Python requiere «python»: «3.12».')
+        supported_versions = tuple(f'3.{minor}' for minor in range(PYTHON_MIN_MINOR, PYTHON_MAX_MINOR + 1))
+        if data.get('python') not in supported_versions:
+            raise PackageError('Un punto de entrada Python requiere un mínimo compatible entre 3.12 y 3.14.')
     elif 'python' in data:
         raise PackageError('El campo python solo se usa con .py y .pyw.')
     if 'data' in data:
@@ -220,7 +307,7 @@ def manifest(data):
                 settings=settings, tags=app_tags(data.get('tags', [])))
 
 
-def zip_entries(archive, manifest_name=MANIFEST):
+def zip_entries(archive, manifest_name=MANIFEST, *, allow_wrapper=False):
     paths, files, total = {}, {}, 0
     items = archive.infolist()
     if len(items) > 12000:
@@ -247,17 +334,57 @@ def zip_entries(archive, manifest_name=MANIFEST):
             parent = '/'.join(parts[:length])
             if prefixes.setdefault(parent.casefold(), (parent, True)) != (parent, True):
                 raise PackageError(f'Conflicto entre rutas del paquete: {parent}')
+    if allow_wrapper and manifest_name not in files:
+        roots = {name.split('/', 1)[0] for name, _ in paths.values()}
+        if len(roots) == 1 and all('/' in name for name in files):
+            files = {name.split('/', 1)[1]: item for name, item in files.items()}
+        if manifest_name not in files:
+            raise PackageError(f'El archivo debe incluir {manifest_name} en la raíz o dentro de una única carpeta de la app.')
     if manifest_name not in files or files[manifest_name].file_size > 65536:
         raise PackageError(f'Se necesita {manifest_name} en la raíz, de hasta 64 KiB.')
     return files
+
+
+def read_manifest(raw):
+    if len(raw) > 65536:
+        raise PackageError(f'{MANIFEST} supera los 64 KiB.')
+    try:
+        return manifest(json.loads(raw.decode('utf-8-sig')))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise PackageError(f'{MANIFEST} no contiene JSON válido en UTF-8.') from error
+
+
+def folder_manifest(folder):
+    with (folder / MANIFEST).open('rb') as source:
+        return read_manifest(source.read(65537))
+
+
+def bundled_apps():
+    if not BUNDLED_PACKAGES.is_dir():
+        return []
+    apps = []
+    try:
+        folders = list(BUNDLED_PACKAGES.iterdir())
+    except OSError:
+        return []
+    for folder in folders:
+        if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+            continue
+        try:
+            spec = folder_manifest(folder)
+        except (OSError, ValueError):
+            continue
+        apps.append((folder, spec))
+    return sorted(apps, key=lambda app: (app[1]['name'].casefold(), app[1]['id']))
 
 
 def unpack_package(path, destination=None):
     """Validate every ZIP member, optionally streaming it into a private staging directory."""
     try:
         with ZipFile(path) as archive:
-            files = zip_entries(archive)
-            spec = manifest(json.loads(archive.read(files.pop(MANIFEST)).decode('utf-8')))
+            files = zip_entries(archive, allow_wrapper=True)
+            raw_manifest = archive.read(files.pop(MANIFEST))
+            spec = read_manifest(raw_manifest)
             if spec['entrypoint'] not in files:
                 raise PackageError('El punto de entrada declarado no está en el paquete.')
             if spec['icon'] and (spec['icon'] not in files or files[spec['icon']].file_size > 2 * 1024 ** 2):
@@ -276,10 +403,10 @@ def unpack_package(path, destination=None):
                             output.write(chunk)
                 fingerprint.update(digest.digest())
             if destination is not None:
-                atomic_json(destination / MANIFEST, spec)
+                (destination / MANIFEST).write_bytes(raw_manifest)
             return spec, fingerprint.hexdigest()
-    except (BadZipFile, UnicodeError, json.JSONDecodeError, NotImplementedError, RuntimeError) as error:
-        raise PackageError(f'Paquete ilegible: {error}') from error
+    except (BadZipFile, EOFError, NotImplementedError, RuntimeError, zlib.error) as error:
+        raise PackageError('No se pudo leer el archivo comprimido. Descarga o crea otra copia.') from error
 
 
 def atomic_json(path, data):
@@ -360,8 +487,7 @@ class PackageStore:
                 return False
             metadata = root / MANIFEST
             if (metadata.is_symlink() or metadata.is_junction() or not metadata.is_file() or
-                    metadata.stat().st_size > 65536 or
-                    manifest(json.loads(metadata.read_text(encoding='utf-8'))) != spec):
+                    folder_manifest(root) != spec):
                 return False
 
             files = {}
@@ -400,11 +526,19 @@ class PackageStore:
         return any(process.poll() is None for process in processes)
 
     def install(self, path):
+        path = Path(path)
         with self.lock():
             records = self.records()
             with TemporaryDirectory(dir=self.root, prefix='instalar-') as temporary:
                 stage = Path(temporary) / 'contenido'
                 stage.mkdir()
+                if path.is_dir():
+                    folder, store = path.resolve(), self.root.resolve()
+                    if folder.is_relative_to(store) or store.is_relative_to(folder):
+                        raise PackageError('La carpeta de origen debe estar fuera del almacén de Cicerón.')
+                    source = Path(temporary) / 'origen.ciceron'
+                    write_package(path, source, skip_bytecode=True)
+                    path = source
                 spec, digest = unpack_package(path, stage)
                 app_id = spec['id']
                 previous = records.get(app_id)
@@ -416,9 +550,11 @@ class PackageStore:
                     if previous['hash'] == digest and complete:
                         return 'sin cambios', spec
                     if old_version == spec['version'] and previous['hash'] != digest:
-                        raise PackageError('Ese número de versión ya existe con contenido distinto. Aumenta la versión.')
+                        raise PackageError(f'«{spec["name"]}» {old_version} ya está instalada con otro contenido. '
+                                           'Usa el archivo original o una versión más nueva.')
                     if tuple(map(int, spec['version'].split('.'))) < tuple(map(int, old_version.split('.'))):
-                        raise PackageError(f'La versión instalada ({old_version}) es más nueva.')
+                        raise PackageError(f'«{spec["name"]}» {old_version} ya está instalada. '
+                                           f'El archivo contiene una versión anterior ({spec["version"]}).')
                 release.parent.mkdir(parents=True, exist_ok=True)
                 if not release.parent.resolve().is_relative_to(self.root.resolve()):
                     raise PackageError('La ruta de instalación salió del almacén de Cicerón.')
@@ -432,6 +568,19 @@ class PackageStore:
                 atomic_json(self.index, records)
                 self.prune(app_id, digest)
             return ('reparada' if repaired else 'actualizada' if previous else 'instalada'), spec
+
+    def export_app(self, app_id, output):
+        destination = output.resolve()
+        if any(destination.is_relative_to(root.resolve()) for root in (self.root, self.data)):
+            raise PackageError('Guarda la app exportada fuera de las carpetas de paquetes y datos de Cicerón.')
+        with self.lock():
+            record = self.records().get(app_id)
+            if record is None:
+                raise PackageError('La aplicación ya no está instalada.')
+            release = self.releases / app_id / record['hash']
+            if not release.resolve().is_relative_to(self.releases.resolve()):
+                raise PackageError('La versión instalada apunta fuera del almacén de Cicerón.')
+            return create_package(release, output, expected_digest=record['hash'])
 
     def delete_release(self, release):
         if release.is_symlink() or release.is_junction() or not release.resolve().is_relative_to(self.root.resolve()):
@@ -536,7 +685,7 @@ class PackageStore:
         try:
             cwd = root
             if python_entrypoint(executable):
-                command = python_command(executable, environment)
+                command = python_command(executable, environment, spec.get('python', PYTHON_VERSION))
                 if len(str(root).encode('utf-16-le')) // 2 >= 260:
                     command = [*command[:-1], '-c', PYTHON_LONG_CWD, str(root), str(executable)]
                     cwd = self.root.resolve().anchor
@@ -556,19 +705,48 @@ class PackageStore:
                 ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
 
 
-def create_package(folder, output):
-    folder, output = folder.resolve(), output.resolve()
-    if not folder.is_dir() or output.suffix.lower() != PACKAGE_EXT or output.is_relative_to(folder):
-        raise PackageError('Usa un directorio de entrada y un .ciceron fuera de ese directorio.')
+def write_package(folder, output, *, skip_bytecode=False):
+    if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+        raise PackageError('Se necesita una carpeta de aplicación real y accesible.')
+
+    def walk_error(error):
+        raise error
+
+    with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=3) as archive:
+        # Do not traverse junctions, even when they point inside the source.
+        count = total = 0
+        for root, dirs, files in folder.walk(on_error=walk_error):
+            if skip_bytecode:
+                dirs[:] = [name for name in dirs if name.casefold() != '__pycache__']
+            for name in dirs + files:
+                path = root / name
+                if path.is_symlink() or path.is_junction():
+                    raise PackageError(f'No se admiten enlaces: {path.relative_to(folder)}')
+            for name in files:
+                path = root / name
+                count += 1
+                total += path.stat().st_size
+                if count > 12000 or total > SIZE_LIMIT:
+                    raise PackageError('El paquete supera los 12 000 archivos o 1 GiB descomprimido.')
+                archive.write(path, package_path(path.relative_to(folder).as_posix()))
+
+
+def create_package(folder, output, *, expected_digest=None):
+    if (output.suffix.lower() not in PACKAGE_EXTENSIONS or output.is_symlink()
+            or output.resolve().is_relative_to(folder.resolve())):
+        raise PackageError('Guarda el archivo .ciceron o .zip fuera de la carpeta de la aplicación.')
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix='empaquetar-') as temporary:
         staged = Path(temporary) / output.name
-        with ZipFile(staged, 'w', ZIP_DEFLATED, compresslevel=3) as archive:
-            for path in sorted(folder.rglob('*')):
-                if path.is_symlink() or path.is_junction():
-                    raise PackageError(f'No se admiten enlaces: {path}')
-                if path.is_file():
-                    archive.write(path, package_path(path.relative_to(folder).as_posix()))
-        spec, digest = unpack_package(staged)
+        try:
+            write_package(folder, staged, skip_bytecode=expected_digest is None)
+            spec, digest = unpack_package(staged)
+            if expected_digest is not None and digest != expected_digest:
+                raise PackageError('El contenido instalado cambió.')
+        except (OSError, PackageError) as error:
+            if expected_digest is None:
+                raise
+            raise PackageError(f'No se pudo verificar la versión instalada. '
+                               f'Vuelve a importarla para repararla. {error}') from error
         os.replace(staged, output)
         return spec, digest

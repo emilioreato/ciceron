@@ -4,11 +4,11 @@ La aplicación usa PySide6 y Qt desde `src/ciceron.pyw`. El instalador guarda un
 
 ## Ejecutar desde el código
 
-1. Instala Python 3.12 para Windows y verifica `py -3.12 --version`.
-2. Ejecuta `scripts\Ejecutar en desarrollo.bat`. La primera vez crea `.venv` e instala las versiones fijadas en `requirements.txt` (requiere Internet).
+1. Ejecuta `scripts\Ejecutar en desarrollo.bat`. El preparador elige la versión estable compatible más reciente de Python 3.12 a 3.14 ya disponible y crea `.venv` con ella. Si no puede usar una versión del sistema, prepara Python 3.14.10 dentro de `.runtime\`.
+2. La primera ejecución instala las versiones fijadas en `requirements.txt` (requiere Internet).
 3. Usa la ventana **Cicerón · desarrollo**. Guarda sus datos en `.desarrollo\datos\`, con una instancia y un evento de activación propios. Puedes mantener abierta la copia diaria a la vez. El perfil de desarrollo tiene deshabilitados el registro del puente, los accesos de Inicio y el inicio automático.
 
-Para actualizar dependencias ejecuta `scripts\preparar.bat`. Si el entorno se movió o corresponde a otra versión de Python, el script aparta la carpeta existente y crea un entorno nuevo en la ruta actual.
+Para actualizar dependencias ejecuta `scripts\preparar.bat`. Si el entorno se movió, no coincide con la versión de Python preferida o no pasa la verificación, el script conserva la carpeta anterior y crea un entorno nuevo en la ruta actual.
 
 ## Vincular la instalación diaria a fuentes vivas
 
@@ -43,10 +43,22 @@ Si una versión antigua necesita el formato anterior, cierra el centro y las min
 - `Aplicacion\datos\`: preferencias, lista de aplicaciones, paquetes importados y datos persistentes de las apps. Se mantiene dentro de la instalación y no se borra al desinstalar.
 - `tests/` y `navegador/tests/`: pruebas de escritorio, instalador y extensión.
 - `paquetes/ejemplo/`: ejemplo del formato de aplicaciones de Cicerón.
-- `docs/`: documentación técnica vigente.
+- `docs/`: guías técnicas y [cuaderno del proyecto](docs/proyecto/README.md), con su visión, ideas y bitácora.
 - `.venv/`, `.compilacion/`, `.salida/`: archivos locales de desarrollo generados al ejecutar los scripts; no se versionan.
 
 Las rutas internas se forman respecto de `Aplicacion\`. El menú Inicio, Run y Native Messaging requieren rutas absolutas administradas por Windows. **Reparar integración** las recrea para la ubicación actual. El instalador y el arranque después de reiniciar deben comprobarse en el equipo de destino.
+
+## Capturas de demostración
+
+Las capturas usan datos de prueba y pueden conservar nombres de controles de la revisión en que se generaron. [General](assets/readme/ui/general-v2.png) · [Timer](assets/readme/ui/timer-v2.png) · [Almanaque](assets/readme/ui/annual-calendar.png)
+
+Regenera las imágenes desde la raíz del repositorio en Windows. La burbuja requiere una GPU con OpenGL. Ambos generadores usan fondos sintéticos.
+
+```powershell
+$env:QT_QPA_PLATFORM = 'windows'
+.venv\Scripts\python.exe assets\readme\generate_bubble_demo.py
+.venv\Scripts\python.exe assets\readme\generate_ui_demo.py
+```
 
 ## Ciclo de vida y estado
 

@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'src'))
-from windows_glass import energy_saver_active
+from windows_glass import energy_saver_active, forward_wheel
 
 
 def power_on_battery(pointer):
@@ -30,6 +30,45 @@ with patch('windows_glass.get_power', side_effect=power_on_battery):
     for saving in (0, 1):
         assert energy_saver_active() == bool(saving)
 
+def window_bounds(hwnd, pointer):
+    left, top, right, bottom = rectangles[hwnd]
+    rect = pointer._obj
+    rect.left, rect.top, rect.right, rect.bottom = left, top, right, bottom
+    return True
+
+
+def own_process(hwnd, pointer):
+    pointer._obj.value = os.getpid() if hwnd == 10 else os.getpid() + 1
+    return 1
+
+
+# Wheel over a negative desktop coordinate. A higher window on a different
+# monitor must be skipped, even when it has focus.
+rectangles = {20: (0, 0, 1600, 900), 30: (-1600, 0, 0, 900)}
+wheel_position = (-50 & 0xffff) | (350 << 16)
+native_wheel = SimpleNamespace(lParam=wheel_position, wParam=120 << 16, message=0x020A)
+with patch('windows_glass.window_at', return_value=10) as hit, \
+        patch('windows_glass.root_window', side_effect=lambda hwnd, _: hwnd), \
+        patch('windows_glass.window_thread', side_effect=own_process), \
+        patch('windows_glass.next_window', side_effect=lambda hwnd, _: {10: 20, 20: 30}.get(hwnd)), \
+        patch('windows_glass.window_rect', side_effect=window_bounds), \
+        patch('windows_glass.is_external_window', return_value=True), \
+        patch('windows_glass.get_style', return_value=0), \
+        patch('windows_glass.get_dwm_attribute'), patch('windows_glass.to_client', return_value=False), \
+        patch('windows_glass.window_class', return_value=0), \
+        patch('windows_glass.foreground_window', return_value=20) as foreground, \
+        patch('windows_glass.post_message', return_value=True) as post:
+    assert forward_wheel(native_wheel)
+    post.assert_called_once_with(30, native_wheel.message, native_wheel.wParam, wheel_position)
+    foreground.assert_not_called()
+    post.reset_mock()
+    rectangles[30] = (0, 0, 1000, 800)
+    assert not forward_wheel(native_wheel)
+    post.assert_not_called()
+    hit.return_value = 20
+    assert not forward_wheel(native_wheel)
+    post.assert_not_called()
+
 
 with TemporaryDirectory() as temporary:
     os.environ['APPDATA'] = os.environ['LOCALAPPDATA'] = temporary
@@ -41,6 +80,12 @@ with TemporaryDirectory() as temporary:
     module.write(module.CONFIG, dict(module.DEFAULT, show_timer=False, glass=False))
     app = module.QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    # Keep navigation tests independent from a real DXGI/COM desktop-capture
+    # worker; capture setup and teardown are verified with focused mocks below.
+    capture_patcher = patch('edge_dock.DockBackdropCapture')
+    capture_worker = capture_patcher.start()
+    capture_worker.return_value.latest = None
+    capture_worker.return_value.lens = None
     with patch.object(module.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
         center = module.App()
     assert center.library_summary.text() == ''
@@ -143,6 +188,42 @@ with TemporaryDirectory() as temporary:
     assert center.import_button.parentWidget() is center.banner
     assert center.app_search.isHidden()
 
+    # Install an included app, export it from its card, remove it and import the ZIP again.
+    included = next(button for button in center.banner.findChildren(module.QPushButton)
+                    if button.text() == 'Apps incluidas')
+    birthday = next(action for action in included.menu().actions() if action.text().startswith('Happy Birthday'))
+    with patch.object(module, 'app_message') as imported:
+        birthday.trigger()
+    assert 'Se instaló «Happy Birthday»' in imported.call_args.args[2]
+    item = center.managed_apps[0]
+    assert item['name'] == 'Happy Birthday' and center.birthday_host.agenda is not None
+    assert not center.app_icon(item).pixmap(40, 40).isNull()
+    old_item = dict(item, package=dict(item['package'], version='1.1.9'))
+    with patch.object(center, 'managed_apps', [old_item]), patch.object(center.packages, 'launch') as external:
+        center.launch(old_item)
+        external.assert_not_called()
+        assert center.dock.panel.content is center.birthday_host.agenda
+        menu_actions = [action.text() for menu in center.dock.panel.content.findChildren(module.QMenu)
+                        for action in menu.actions()]
+        assert 'Exportar CSV…' in menu_actions and 'Iniciar con Windows' not in menu_actions
+    center.open_page('general')
+    row = center.library_rows.itemAt(0).widget()
+    options = next(button.menu() for button in row.findChildren(module.QPushButton) if button.menu())
+    exported = Path(temporary) / 'Happy Birthday.zip'
+    with patch.object(module.QFileDialog, 'getSaveFileName', return_value=(str(exported), 'Archivo ZIP (*.zip)')), \
+            patch('package_ui.app_message') as exported_message:
+        next(action for action in options.actions() if action.text() == 'Exportar app…').trigger()
+    assert exported.is_file() and exported_message.call_args.args[1] == 'App exportada'
+    with patch.object(module, 'confirm_uninstall', return_value=True):
+        next(action for action in options.actions() if action.text() == 'Desinstalar app…').trigger()
+    assert not center.managed_apps and center.birthday_host is None
+    with patch.object(module.QFileDialog, 'getOpenFileNames', return_value=([str(exported)], '')), \
+            patch.object(module, 'app_message') as imported:
+        center.import_button.click()
+    assert 'Se instaló «Happy Birthday»' in imported.call_args.args[2]
+    with patch.object(module, 'confirm_uninstall', return_value=True):
+        center.remove(center.managed_apps[0])
+
     for name, index in center.page_ids.items():
         center.nav.button(index).click()
         assert center.pages.currentIndex() == index, name
@@ -151,17 +232,14 @@ with TemporaryDirectory() as temporary:
     wheel_filter = center.wheel_filter
     msg = wintypes.MSG()
     msg.hWnd = 100
-    with patch('edge_dock.root_window', side_effect=lambda handle, _: handle), \
-            patch('edge_dock.foreground_window', side_effect=[200, 100]), \
-            patch('edge_dock.is_external_window', side_effect=lambda handle: handle == 200), \
-            patch('edge_dock.window_belongs_to', return_value=False), \
+    with patch('edge_dock.window_belongs_to', return_value=False), \
             patch('edge_dock.QApplication.widgetAt', return_value=center.window), \
             patch('edge_dock.forward_wheel', return_value=True) as forward:
         msg.message = 0x0021  # click while the other app still owns focus
         assert wheel_filter.nativeEventFilter(b'windows_generic_MSG', addressof(msg)) == (False, 0)
         msg.message = 0x020A  # wheel over Ajustes while Cicerón has focus
         assert wheel_filter.nativeEventFilter(b'windows_generic_MSG', addressof(msg)) == (True, 0)
-        assert forward.call_args.args[0::2] == (100, 200)
+        assert forward.call_count == 1 and forward.call_args.args[0].hWnd == 100
     theme = next(widget for widget in center.window.findChildren(module.QComboBox)
                  if widget.accessibleName() == 'Tema')
     theme.setCurrentIndex(theme.findData('dark'))
@@ -193,6 +271,19 @@ with TemporaryDirectory() as temporary:
     assert wheel.isAccepted() and bar.value() == 0
     QTest.qWait(200)
     assert bar.value() > 0
+    # Reversing the wheel must discard movement queued in the old direction.
+    bar.setRange(0, 1000)
+    bar.setValue(400)
+    for _ in range(3):
+        app.sendEvent(page.viewport(), wheel)
+    assert page.wheel_animation.target > 400
+    reverse = QWheelEvent(QPointF(10, 10), QPointF(), QPoint(), QPoint(0, 120),
+                          module.Qt.MouseButton.NoButton, module.Qt.KeyboardModifier.NoModifier,
+                          module.Qt.ScrollPhase.NoScrollPhase, False)
+    app.sendEvent(page.viewport(), reverse)
+    assert page.wheel_animation.target < bar.value()
+    bar.setMaximum(0)
+    assert not page.wheel_animation.running
     for tool in ('clock', 'browser', 'effects'):
         module.request_launch(module.LAUNCH_REQUESTS, tool, builtin=True)
         center.launch_requested_apps()
@@ -205,9 +296,10 @@ with TemporaryDirectory() as temporary:
             with patch.object(center.dock, 'motion_enabled', False):
                 more.click()
                 assert opened.content is timer and opened.subpanel is None
-                assert opened.y() == initial.y() and opened.height() > initial.height()
+                assert opened.y() <= initial.y() and opened.height() > initial.height()
+                assert center.dock.current_screen().availableGeometry().contains(opened.geometry())
                 more.click()
-                assert opened.y() == initial.y() and opened.height() == initial.height()
+                assert opened.geometry() == initial
         if tool == 'browser':
             browser = opened.content
             title = browser.findChild(module.QLabel, 'title')
@@ -217,6 +309,14 @@ with TemporaryDirectory() as temporary:
             assert abs(indicator.geometry().center().y() - title.geometry().center().y()) <= 1
             dots = indicator.grab().toImage()
             assert dots.pixelColor(dots.rect().center()).name() == '#e5656c'
+            initial = opened.geometry()
+            with patch.object(center.dock, 'motion_enabled', False):
+                browser.options_button.click()
+                assert browser.options.isVisible() and browser.options.window() is opened
+                assert opened.y() <= initial.y() and opened.height() > initial.height()
+                assert center.dock.current_screen().availableGeometry().contains(opened.geometry())
+                browser.options_button.click()
+                assert opened.geometry() == initial
         module.request_launch(module.LAUNCH_REQUESTS, tool, builtin=True)
         center.launch_requested_apps()
         assert center.dock.panel is opened
@@ -237,9 +337,8 @@ with TemporaryDirectory() as temporary:
     assert center.dock.panel is not None and center.dock.panel.key == 'clock'
     assert center.dock.panel.content.property('dockEmbedded') is True
     assert center.dock.panel.windowOpacity() == 1.0
-    assert center.dock.panel.open_animation.duration() == 155
-    assert center.dock.panel.open_animation.startValue() == .20
-    assert center.dock.panel.open_animation.endValue() == 1.0
+    if center.dock.glass_enabled:
+        assert not center.dock.panel.open_animation.running
     QTest.mouseClick(center.count, module.Qt.MouseButton.LeftButton)
     app.processEvents()
     assert center.dock.panel is None
@@ -318,6 +417,32 @@ with TemporaryDirectory() as temporary:
     dock_left = center.dock.x() + center.dock.optic_rect().left()
     panel_right = panel.x() + panel.optic_rect().right()
     assert abs(dock_left - panel_right - (center.dock.PANEL_GAP + 1)) <= 1
+    primary = app.primaryScreen()
+    right = Mock()
+    right.devicePixelRatio.return_value = 1
+    right.geometry.return_value = QRect(primary.geometry().right() + 1, -100, 1280, 720)
+    right.availableGeometry.return_value = right.geometry()
+    with patch('edge_dock.QApplication.screens', return_value=[right, primary]):
+        center.dock.update_screen()
+        assert center.dock.screen is right
+        assert center.dock.geometry().right() == right.availableGeometry().right()
+        assert panel.geometry().right() <= center.dock.geometry().right()
+        right.geometry.return_value.moveRight(primary.geometry().left() - 1)
+        center.dock.update_screen()
+        assert center.dock.screen is primary
+        right.devicePixelRatio.return_value = 2
+        right.geometry.return_value = QRect(primary.geometry().x() - 20, primary.geometry().bottom() + 1,
+                                           round(primary.geometry().width() * primary.devicePixelRatio() / 2) + 32,
+                                           720)
+        assert center.dock.rightmost_screen() is right
+        compact = QRect(primary.geometry().right() + 1, -100, 280, 220)
+        right.geometry.return_value = right.availableGeometry.return_value = compact
+        center.dock.update_screen()
+        app.processEvents()
+        assert compact.contains(center.dock.geometry()) and compact.contains(panel.geometry())
+        assert panel.scroll.horizontalScrollBar().maximum() > 0
+        assert panel.scroll.verticalScrollBar().maximum() > 0
+    center.dock.update_screen()
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v1'
     center.open_center()
     assert center.dock.panel.key == 'settings' and center.window.isVisible()
@@ -336,7 +461,7 @@ with TemporaryDirectory() as temporary:
     assert center.theme_control.isEnabled()
     assert center.dock.geometry().right() == center.dock.screen.availableGeometry().right()
     assert [entry.accessibleName() for entry in center.dock.entries] == [
-        'Timer', 'Navegador', 'Efectos de escritorio', 'Editor']
+        'Timer', 'Navegador', 'Gadgets', 'Editor']
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v2'
     center.select_page('general')
     app.processEvents()
@@ -351,11 +476,14 @@ with TemporaryDirectory() as temporary:
     center.select_page('settings')
     pages = center.pages
     active_page = pages.currentWidget()
+    settings_panel = center.dock.panel
+    settings_session = center.dock.panel_session
     chooser.setCurrentIndex(chooser.findData('v3'))
     app.processEvents()
     assert (center.dock.pure and center.window.glass and center.glass_control.isChecked()
             and not center.glass_control.isEnabled() and center.pages is pages)
     assert pages.currentWidget() is active_page and center.dock.panel.content is center.window
+    assert center.dock.panel is settings_panel and center.dock.panel_session == settings_session
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v3'
     center.select_page('general')
     app.processEvents()
@@ -429,10 +557,54 @@ with TemporaryDirectory() as temporary:
     effects.click()
     assert dock.panel.key == 'effects' and dock.panel.isVisible()
     visual = dock.panel.content
-    title = visual.findChild(module.QLabel, 'heading')
+    title = visual.findChild(module.QLabel, 'title')
     assert visual.bubble.x() == visual.particles.x() == title.x()
     assert visual.bubble.size() == visual.particles.size()
     assert visual.particles.y() - visual.bubble.geometry().bottom() - 1 == visual.layout().spacing()
+
+    # A disabled effect switch must not keep its selected-looking fill just
+    # because the pointer remains over it after the click.
+    seeded_light = dock.panel.seeded_light
+    dock.panel.prime_glass_tone(False)
+    app.processEvents()
+
+    def switch_fill(switch):
+        image = switch.grab().toImage()
+        scale = image.devicePixelRatio()
+        return image.pixelColor(round(5 * scale), round(switch.height() / 2 * scale))
+
+    QTest.mouseMove(visual.particles, visual.particles.rect().center())
+    app.processEvents()
+    bubble_idle = switch_fill(visual.bubble)
+    fake_bubble = Mock()
+    fake_bubble.isVisible.return_value = True
+    with patch('gpu_lens.DesktopBubble', return_value=fake_bubble):
+        QTest.mouseClick(visual.bubble, module.Qt.MouseButton.LeftButton)
+        assert visual.bubble.isChecked()
+        QTest.mouseClick(visual.bubble, module.Qt.MouseButton.LeftButton)
+        QTest.mouseMove(visual.bubble, visual.bubble.rect().center())
+        app.processEvents()
+    assert not visual.bubble.isChecked()
+    assert visual.bubble.accessibleDescription() == 'Desactivado'
+    assert switch_fill(visual.bubble) == bubble_idle
+
+    QTest.mouseMove(visual.bubble, visual.bubble.rect().center())
+    app.processEvents()
+    particles_idle = switch_fill(visual.particles)
+    fake_particles = Mock()
+    with patch('desktop_bubble.DesktopParticles', return_value=fake_particles):
+        QTest.mouseClick(visual.particles, module.Qt.MouseButton.LeftButton)
+        assert visual.particles.isChecked()
+        QTest.mouseClick(visual.particles, module.Qt.MouseButton.LeftButton)
+        QTest.mouseMove(visual.particles, visual.particles.rect().center())
+        app.processEvents()
+    assert not visual.particles.isChecked()
+    assert visual.particles.accessibleDescription() == 'Desactivado'
+    assert switch_fill(visual.particles) == particles_idle
+    assert getattr(app, '_ciceron_overlay', None) is None
+    assert getattr(app, '_ciceron_particles', []) == []
+    dock.panel.prime_glass_tone(seeded_light)
+
     effects.click()
     assert dock.panel is None
     dock.gear.click()
@@ -449,9 +621,21 @@ with TemporaryDirectory() as temporary:
     assert dock.gear.cursor().shape() == module.Qt.CursorShape.PointingHandCursor
     handle_hit = dock.handle.hit_region()
     handle_hit_bounds = handle_hit.boundingRect()
-    arrow_hit_point = module.QPoint(dock.handle.width() - dock.handle.ARROW_RIGHT_INSET,
-                                    dock.handle.height() // 2)
-    assert dock.handle.mapTo(dock, arrow_hit_point).x() == dock.WIDTH - 5
+    handle = type(dock.handle)
+    # 1080p with a 40-logical-pixel taskbar at the two Windows scales.
+    heights = [handle.height_for_work_area(round(1080 / factor) - 40) for factor in (1.25, 1.0)]
+    assert dock.HANDLE_HEIGHT <= heights[0] < heights[1] <= dock.HANDLE_HEIGHT + 24
+    assert handle.height_for_work_area(360) == dock.HANDLE_HEIGHT
+    assert handle.height_for_work_area(3000) == dock.HANDLE_HEIGHT + 24
+    for height in heights:
+        rect = module.QRect(0, 0, dock.HANDLE_WIDTH, height)
+        area = handle.edge_path(rect.size())
+        assert area.contains(rect.center() - QPoint(0, height // 2 - 6))
+    arrow = dock.handle.arrow_path()
+    tip = arrow.elementAt(1)
+    arrow_hit_point = QPoint(round(tip.x + 2), round(tip.y))
+    assert dock.optic_rect().right() - (dock.handle.x() + arrow.boundingRect().right()) == 1.5
+    assert dock.handle.mapTo(dock, arrow_hit_point).x() == dock.width() - dock.EDGE_INSET - dock.handle.ARROW_FRAME_INSET
     assert handle_hit_bounds.width() == dock.handle.HIT_WIDTH < dock.handle.width()
     assert handle_hit_bounds.height() >= dock.handle.HIT_HEIGHT - 1
     assert handle_hit_bounds.height() > dock.HANDLE_HEIGHT - 10
@@ -463,17 +647,17 @@ with TemporaryDirectory() as temporary:
     assert dock.mask().contains(dock.handle.geometry().center())
     edge = module.QPoint(dock.width() - 1, dock.handle.geometry().center().y())
     assert dock.mask().contains(edge)
-    for offset in (-28, 28):
+    for offset in (-42, 42):
         edge_margin = edge + module.QPoint(0, offset)
         assert dock.mask().contains(edge_margin)
         assert dock.childAt(edge_margin) is dock.handle
         with patch('edge_dock.QCursor') as cursor:
             cursor.pos.return_value = dock.mapToGlobal(edge_margin)
             assert dock.pointer_over_dock()
-    assert dock.optic_rect().right() == dock.width() - 2
+    assert dock.width() - dock.optic_rect().right() == 6
     assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
     frame = dock.grab().toImage()
-    assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 1
+    assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 0
     handle_images = []
     for monochrome, pure in ((True, False), (False, False), (False, True)):
         dock.monochrome, dock.pure, dock.theme_dark = monochrome, pure, False
@@ -497,7 +681,7 @@ with TemporaryDirectory() as temporary:
     arrow_tones = [handle.pixelColor(left + x, top + y).lightness() for x, y in points]
     assert max(arrow_tones) < 90, 'La flecha clara debe ser un trazo único, sin contorno.'
     pure_tones = [handle_images[2].pixelColor(left + x, top + y).lightness() for x, y in points]
-    assert min(pure_tones) > 220, 'La flecha oscura debe conservar el mismo trazo en V3.'
+    assert pure_tones == arrow_tones, 'V3 debe respetar el tema claro mientras espera la captura.'
     dock.theme_dark = True
     dock.glass_enabled = True
     dark_handle = dock.grab().toImage()
@@ -553,8 +737,7 @@ with TemporaryDirectory() as temporary:
                 now.return_value = time_at_edge
                 dock.update_dock()
                 assert dock.mask().contains(edge) and dock.transition_to == 1.0
-                assert dock.edge_hover.isVisible() and dock.edge_hover.hit_region().translated(
-                    dock.edge_hover.pos()).contains(edge)
+                assert dock.handle.hit_region().translated(dock.handle.pos()).contains(edge)
                 assert dock.cursor().shape() == module.Qt.CursorShape.ArrowCursor
             assert dock.progress == 1.0 and dock.handle.isHidden()
             assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
@@ -581,6 +764,15 @@ with TemporaryDirectory() as temporary:
         dock.prepare_layer()
         assert capture_worker.call_count == 1
         assert submit_capture.call_count == 1
+        dock.reset_to_handle()
+        dock.release_idle_capture()
+        with patch('edge_dock.DockBackdropCapture', side_effect=RuntimeError('No hay hilos disponibles')), \
+                patch('edge_dock.apply_capture_affinity', return_value=True) as affinity:
+            dock.reveal()
+            assert dock.backdrop is None and not dock.capture_timer.isActive()
+            affinity.assert_any_call(dock, live=False)
+        dock.prepare_layer()
+        assert dock.backdrop is capture_worker.return_value and dock.capture_timer.isActive()
         dock.reset_to_handle()
         dock.release_idle_capture()
     dock.progress = dock.transition_to = 1.0
@@ -631,6 +823,17 @@ with TemporaryDirectory() as temporary:
     with patch.object(dock, 'current_screen', return_value=wide_screen):
         restored = dock.panel_geometry(panel, initial_height)
     assert restored.width() == panel.preferred_width
+    short_screen = SimpleNamespace(availableGeometry=lambda: QRect(seam - 120, 0, 120, 100))
+    with patch.object(dock, 'current_screen', return_value=short_screen):
+        dock.position_panel(panel)
+    assert panel.height() < initial_height
+    with patch.object(dock, 'current_screen', return_value=wide_screen):
+        dock.position_panel(panel)
+    assert panel.size() == original_geometry.size()
+    panel.move(panel.x(), 1030)
+    with patch.object(dock, 'current_screen', return_value=wide_screen):
+        expanded = dock.panel_geometry(panel, 260, anchor_top=panel.y())
+    assert expanded.height() == 260 and expanded.bottom() == 1093
     panel.setGeometry(original_geometry)
 
     with patch('edge_dock.client_bounds', return_value=(0, 0, panel.width(), initial_height)), \
@@ -641,13 +844,23 @@ with TemporaryDirectory() as temporary:
         assert panel.resize_wait_timer.isActive()
         target = panel.pending_geometry
         assert target.height() != initial_height
-        QTest.qWait(160)
+        with patch.object(panel.resize_wait_timer, 'start') as restart_wait:
+            panel.fit_content()
+            restart_wait.assert_not_called()
+        panel.resize_wait_timer.timeout.emit()
+        assert panel.resize_animation.running
+        QTest.qWait(210)
         assert panel.geometry() == target and panel.pending_geometry is None and panel.capture_tile is None
         assert panel.scroll.verticalScrollBarPolicy() == module.Qt.ScrollBarPolicy.ScrollBarAsNeeded
         size_hint.return_value = QSize(260, initial_height + 10)
-        dock.motion_enabled = False
         panel.fit_content()
+        resize_target = panel.resize_target()
+        assert resize_target is not None
+        panel.open_animation.start(.2, 1.0)
+        dock.set_motion_enabled(False)
         assert panel.height() != target.height()
+        assert panel.geometry() == resize_target and panel.windowOpacity() == 1.0
+        assert not panel.open_animation.running
         assert panel.resize_target() is None and not panel.resize_wait_timer.isActive()
     panel.close()
     dock.reset_to_handle()
@@ -660,6 +873,8 @@ with TemporaryDirectory() as temporary:
     # now-obsolete factory must not replace that destination when it returns.
     dock.motion_enabled = False
     dock.progress = 1.0
+    dock.toggle_panel('invalid-content', lambda: 'not a widget')
+    assert dock.panel is None and not dock.navigation_busy
     stale_content, current_content = module.QWidget(), module.QWidget()
     def open_current():
         return current_content
@@ -703,6 +918,23 @@ with TemporaryDirectory() as temporary:
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     assert dock.panel is None and panel.content is None
+
+    # If a shell is destroyed outside the normal close path, callbacks from
+    # its dying children must not call through a deleted Qt wrapper or leave
+    # dock.panel pointing at an invalid window.
+    orphan_content = module.QWidget()
+    dock.toggle_panel('orphan-shell', lambda: orphan_content)
+    orphan_shell = dock.panel
+    orphan_shell.open_subpanel(module.QDialog())
+    orphan_shell.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    assert dock.panel is None and dock.panel_window is None
+    replacement_after_destroy = module.QWidget()
+    dock.toggle_panel('after-orphan-shell', lambda: replacement_after_destroy)
+    assert dock.panel is not None and dock.panel.content is replacement_after_destroy
+    dock.panel.close()
+
     subpanel_host = module.QWidget()
     dock.toggle_panel('subpanel-host', lambda: subpanel_host)
     panel = dock.panel
@@ -713,10 +945,13 @@ with TemporaryDirectory() as temporary:
     old_subpanel, new_subpanel = module.QDialog(), module.QDialog()
     panel.open_subpanel(old_subpanel)
     panel.open_subpanel(new_subpanel)
+    panel.open_subpanel(new_subpanel)
     old_subpanel.finished.emit(0)
     assert panel.subpanel is new_subpanel
     assert panel.stack.currentWidget() is new_subpanel
-    new_subpanel.reject()
+    panel.shortcut.activated.emit()
+    assert dock.panel is panel and panel.subpanel is None
+    assert panel.stack.currentWidget() is subpanel_host
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
 
@@ -800,6 +1035,13 @@ with TemporaryDirectory() as temporary:
     birthday_ui = agenda_module()
     birthday_path = Path(temporary) / 'birthday' / 'cumpleanos.json'
     birthday_path.parent.mkdir(parents=True, exist_ok=True)
+    birthday_model = birthday_ui.model
+    birthday_entries = (
+        birthday_model.Birthday.new('Jiménez, Gabriel', (8, 9, 2004)),
+        birthday_model.Birthday.new('Lucía Morales', (29, 2, None)),
+        birthday_model.Birthday.new('', (17, 10, 1998)),
+    )
+    birthday_model.save(birthday_path, birthday_model.State(birthday_entries))
     birthday_host = SimpleNamespace(center=SimpleNamespace(window=center.window),
                                     calendar_days=lambda _year: {})
     content = birthday_ui.Agenda(birthday_path, birthday_ui.load(birthday_path), birthday_host)
@@ -808,6 +1050,32 @@ with TemporaryDirectory() as temporary:
     dock.progress = 1.0
     dock.toggle_panel('emilioreato.happy-birthday', lambda: content, persistent=True)
     assert dock.panel is not None and dock.panel.content is content
+    assert content.example_timer.isActive()
+    assert content.name.placeholderText() == 'Ej. Gabriel Jiménez'
+    examples = set()
+    for _ in range(10):
+        examples.add((content.day.placeholderText(), content.name.placeholderText()))
+        content.example_timer.timeout.emit()
+    assert len(examples) == 10 and content.name.placeholderText() == 'Ej. Gabriel Jiménez'
+    content.name.setText('En edición')
+    content.example_timer.timeout.emit()
+    assert content.name.text() == 'En edición' and content.name.placeholderText() == 'Ej. Gabriel Jiménez'
+    content.name.clear()
+
+    export_path = birthday_path.with_name('agenda.csv')
+    more = next(button for button in content.findChildren(module.QPushButton) if button.text() == 'Más')
+    export = next(action for action in more.menu().actions() if action.text() == 'Exportar CSV…')
+    with patch.object(birthday_ui.QFileDialog, 'getSaveFileName', return_value=(str(export_path), '')):
+        export.trigger()
+    assert content.feedback.text() == 'Exportados: 3'
+    exported = birthday_model.read_csv(export_path)
+    assert [(item.input_date, item.name) for item in exported] == [
+        (item.input_date, item.name) for item in birthday_entries]
+    assert birthday_model.merge_legacy(birthday_entries, exported) == (list(birthday_entries), 3)
+    legacy = birthday_path.with_name('data.csv')
+    legacy.write_text('dd-mm,nombres*\n8-9,Gabriel Jiménez,Lucía Morales\n', encoding='utf-8')
+    assert [(item.input_date, item.name) for item in birthday_model.read_csv(legacy)] == [
+        ('8-9', 'Gabriel Jiménez'), ('8-9', 'Lucía Morales')]
     content.open_year()
     app.processEvents()
     calendar = content.year_dialog
@@ -817,6 +1085,7 @@ with TemporaryDirectory() as temporary:
     app.processEvents()
     assert content.year_dialog is None
     dock.panel.close()
+    assert not content.example_timer.isActive()
     dock.reset_to_handle()
     dock.progress = 1.0
     dock.toggle_panel('emilioreato.happy-birthday', lambda: content, persistent=True)
@@ -835,6 +1104,11 @@ with TemporaryDirectory() as temporary:
     center.toggle_edge_dock_visibility()
     assert not dock.isVisible()
     assert dock.progress == 0.0 and dock.panel is None and dock.backdrop is None
+    hidden_factory = Mock()
+    with patch.object(dock, 'motion_enabled', False):
+        dock.toggle_panel('hidden', hidden_factory)
+        dock.reveal()
+    hidden_factory.assert_not_called()
     assert content.parentWidget() is None and content.property('restartState') == 'kept'
     assert not any(timer.isActive() for timer in
                    (dock.animation, dock.hover_timer, dock.hover_probe, dock.pending_open_timer,
@@ -853,7 +1127,7 @@ with TemporaryDirectory() as temporary:
         center.dock_visibility_action.trigger()
     reveal.assert_called_once()
     dock = center.dock
-    assert dock is not old_dock and not old_dock.isVisible()
+    assert dock is old_dock
     assert dock.isVisible() and dock.handle.isVisible() and dock.progress == 0.0
     assert dock.transition_to == 0.0 and dock.layer.frame is None and dock.layer.light is None
     assert dock.pending_panel is None and dock.panel_mouse_press.receiver is None
@@ -870,7 +1144,7 @@ with TemporaryDirectory() as temporary:
     assert content.parentWidget() is None
     dock.reset_to_handle()
 
-    # Multiple UI-version changes in one event turn schedule one rebuild and
+    # Multiple UI-version changes in one event turn schedule one style update and
     # preserve the current page. A newer app-navigation intent wins over it.
     center.open_page('settings')
     for _ in range(35):
@@ -888,9 +1162,11 @@ with TemporaryDirectory() as temporary:
     assert center.cfg['ui_version'] == 'v4'
     assert center.dock.panel.key == 'settings'
     assert center.pages.currentIndex() == center.page_ids['settings']
-    center.change_preference('ui_version', 'v3', chooser)
-    center.open_tool('clock')
-    app.processEvents()
+    with patch.object(center, 'show_edge_dock', wraps=center.show_edge_dock) as show_dock:
+        center.change_preference('ui_version', 'v3', chooser)
+        center.open_tool('clock')
+        app.processEvents()
+        assert show_dock.call_count == 1
     assert center.cfg['ui_version'] == 'v3'
     assert center.dock.panel is not None and center.dock.panel.key == 'clock'
     center.dock.panel.close()
@@ -904,4 +1180,5 @@ with TemporaryDirectory() as temporary:
     center.window.close()
     center.tray.hide()
     center.count.close()
+    capture_patcher.stop()
     print('Centro: navegación, tema persistente, importación, búsqueda, cambio de acceso y eliminación sin borrar archivos.')

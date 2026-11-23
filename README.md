@@ -1,82 +1,41 @@
 <div align="center">
-  <img src="assets/ciceron.png" width="112" alt="Busto de Cicerón">
+  <img src="assets/ciceron.png" width="96" alt="Busto de Cicerón">
   <h1>Cicerón</h1>
-  <p><strong>Un pequeño centro de control para todo tu escritorio.</strong></p>
-  <p>Accesos, miniapps, Timer y Liquid Glass, reunidos en una barra lateral para Windows.</p>
-  <p>
-    <img alt="Windows" src="https://img.shields.io/badge/Windows-Desktop-343434?style=flat-square&logo=windows">
-    <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-e7e0d6?style=flat-square&logo=python&logoColor=343434">
-    <img alt="PySide6" src="https://img.shields.io/badge/UI-PySide6-c97960?style=flat-square">
-    <img alt="Aplicaciones" src="https://img.shields.io/badge/Miniapps-.ciceron-55504a?style=flat-square">
-  </p>
+  <p>Una barra lateral para Windows con tus aplicaciones, herramientas de enfoque y efectos de escritorio.</p>
+  <p><a href="#instalar-en-windows">Instalar</a> · <a href="docs/proyecto/README.md">Visión e historia</a> · <a href="DESARROLLO.md">Desarrollo</a></p>
 </div>
 
-<p align="center">
-  <img src="assets/readme/liquid-glass-bubble.png" alt="Una captura amplia del shader Liquid Glass de Cicerón deformando la escena" width="100%">
-</p>
+## Instalar en Windows
 
-<p align="center"><sub>Captura real del render OpenGL de Cicerón sobre un fondo de prueba. La escena sintética deja ver la refracción sin incluir contenido del escritorio personal.</sub></p>
+1. Descarga o clona este repositorio.
+2. Ejecuta `Instalar.bat`. La primera instalación puede necesitar Internet para preparar Python y sus dependencias.
+3. Abre Cicerón con `Abrir Ciceron.bat` o desde el menú Inicio.
 
-## Una barra. Tus herramientas.
+Cicerón guarda la configuración, las miniapps y los datos personales en `Aplicacion\datos\`. La guía de instalación explica cómo actualizar, mover la carpeta o recuperar una versión anterior. [Instalación y mantenimiento](INSTALL.md)
 
-Cicerón mantiene accesibles tus aplicaciones y herramientas sin ocupar el escritorio cuando no las usas. Una pequeña burbuja en el borde abre la barra; desde allí puedes entrar al centro, abrir tus miniapps o usar el Timer.
+## Qué puedes hacer
 
-<h3 align="center">Cicerón por dentro</h3>
-
-<table>
-  <tr>
-    <td><img src="assets/readme/ui/general-v2.png" alt="Centro de Cicerón en V2" width="100%"></td>
-    <td><img src="assets/readme/ui/timer-v2.png" alt="Timer de Cicerón" width="100%"></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="assets/readme/ui/annual-calendar.png" alt="Almanaque anual de Cicerón" width="100%"></td>
-  </tr>
-</table>
-
-<p align="center"><sub>Las pantallas usan datos y fondos sintéticos de demostración.</sub></p>
+Acerca el puntero a la pestaña del borde derecho para desplegar la barra. El engranaje abre **General**, donde están tus aplicaciones y las herramientas de Cicerón.
 
 | Herramienta | Para qué sirve |
 | --- | --- |
-| **Barra Liquid Glass** | Acceso lateral discreto que se despliega al acercarte. La burbuja refracta el fondo en tiempo real. |
-| **Miniapps** | Instala paquetes `.ciceron` con punto de entrada `.exe` o Python; cada app conserva su identidad y sus datos. |
-| **Timer** | Inicia sesiones de enfoque y administra sus avisos. |
-| **Pausa Feed** | Controla la extensión del navegador desde Cicerón. |
+| **Miniapps** | Instala Happy Birthday desde **Apps incluidas** o elige un `.zip` o `.ciceron` desde **Importar app**. |
+| **Timer** | Configura una cuenta atrás y sus avisos desde la barra lateral. |
+| **Pausa Feed** | Activa, pausa y ajusta el bloqueo de la extensión del navegador. |
+| **Efectos de escritorio** | Activa la burbuja Liquid Glass o las partículas. |
 
-## Empezar en Windows
+El menú **···** de cada miniapp permite exportarla o desinstalarla. [Guía de uso](LEEME.txt) · [Miniapps y datos](docs/paquetes-ciceron.md)
 
-1. Instala [Python 3.12](https://www.python.org/downloads/) y el lanzador `py`.
-2. Descarga o clona este repositorio.
-3. Ejecuta `Instalar.bat`. La primera instalación prepara el entorno y puede necesitar Internet para instalar dependencias.
-4. Abre Cicerón con `Abrir Ciceron.bat` o desde el menú Inicio.
+<p align="center">
+  <img src="assets/readme/liquid-glass-bubble.png" width="720" alt="La burbuja de Cicerón refracta un fondo de prueba con OpenGL">
+</p>
 
-La carpeta `Aplicacion\datos\` guarda la configuración, los paquetes y los datos de las apps. Puedes mover la carpeta completa de la aplicación y reparar los accesos desde la nueva ubicación.
+## El proyecto
+
+El cuaderno del proyecto reúne la visión de Cicerón, las ideas por explorar y la bitácora de su desarrollo. Allí puedes guardar una explicación de diseño o añadir referencias para quien continúe el trabajo. [Visión e historia de Cicerón](docs/proyecto/README.md)
 
 ## Desarrollo
 
-Para ejecutar desde el código con un perfil separado de la instalación diaria:
+Ejecuta `scripts\Ejecutar en desarrollo.bat` para probar los cambios con un perfil separado. El centro usa Python 3.12 a 3.14 y PySide6. [Desarrollo y pruebas](DESARROLLO.md) · [Integración del navegador](navegador/ESTADO.md)
 
-```bat
-scripts\Ejecutar en desarrollo.bat
-```
-
-Las imágenes de demostración se pueden regenerar en Windows con el entorno del proyecto:
-
-```powershell
-$env:QT_QPA_PLATFORM = 'windows'
-.venv\Scripts\python.exe assets\readme\generate_bubble_demo.py
-.venv\Scripts\python.exe assets\readme\generate_ui_demo.py
-```
-
-El generador de la burbuja necesita una GPU compatible con OpenGL. El generador de la galería renderiza los widgets de Cicerón sobre fondos sintéticos y no captura el escritorio.
-
-Las instrucciones para probar, actualizar, mover la instalación y añadir miniapps están en estas guías:
-
-- [Instalar, actualizar, mover y recuperar](INSTALL.md)
-- [Desarrollo y pruebas](DESARROLLO.md)
-- [Formato de miniapps y traslado de datos](docs/paquetes-ciceron.md)
-- [Guía de uso](LEEME.txt)
-- [Integración del navegador](navegador/ESTADO.md)
-
-## Proyecto
-
-Cicerón está diseñado para ejecutarse desde una carpeta y mantener los datos de uso diario dentro de ella. El código del centro es Python; las miniapps pueden actualizarse por separado mediante su paquete. Consulta [AGENTS.md](AGENTS.md) antes de contribuir.
+Si vas a cambiar el código, lee primero la guía de trabajo del repositorio. [Guía para agentes](AGENTS.md)

@@ -127,20 +127,33 @@ with tempfile.TemporaryDirectory() as tmp:
         host = BirthdayHost(controller, item)
         host.agenda = Mock(path=Path(tmp) / 'cumpleanos.json')
         acknowledged = Mock()
-        with patch('birthday_host.agenda_module') as agenda, patch('birthday_host.set_window_identity') as set_identity:
-            tray = agenda.return_value.Tray.return_value
+        with patch('birthday_host.agenda_module') as agenda, \
+                patch.object(controller, 'show_app_notification', return_value=True) as notify:
             assert host.show('Cumpleaños de hoy', 'Ejemplo', acknowledged)
-            icon = agenda.return_value.Tray.call_args.args[2]
-            assert icon.name == ico.name and agenda.return_value.Tray.call_args.kwargs['hidden']
-            set_identity.assert_called_once_with(tray.hwnd, identity.windows_id)
-            tray.show.assert_called_once_with('Cicerón · Happy Birthday', 'Cumpleaños de hoy\nEjemplo', acknowledged)
+            agenda.assert_not_called()
+            notify.assert_called_once_with(
+                'Cicerón · Happy Birthday', 'Cumpleaños de hoy\nEjemplo',
+                on_click=host.open_panel, on_shown=acknowledged)
             renamed = dict(item, package=dict(item['package'], name='Agenda'))
             host.update_entry(renamed)
-            assert host.notification_tray is None and host.agenda is not None
-            tray.close.assert_called_once()
+            assert host.agenda is not None
             host.show('Agenda', 'Ejemplo', acknowledged)
-            tray.show.assert_called_with('Cicerón · Agenda', 'Ejemplo', acknowledged)
-        print('Avisos: identidad e icono del paquete enviados sin pedir un icono visible en la bandeja')
+            notify.assert_called_with(
+                'Cicerón · Agenda', 'Ejemplo', on_click=host.open_panel, on_shown=acknowledged)
+        clicked = Mock()
+        shown = Mock()
+        with patch.object(module.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True), \
+                patch.object(module.QSystemTrayIcon, 'showMessage') as show_message:
+            assert controller.show_app_notification(
+                'Cicerón · Agenda', 'Aviso', on_click=clicked, on_shown=shown)
+            show_message.assert_called_once_with(
+                'Cicerón · Agenda', 'Aviso', module.QSystemTrayIcon.MessageIcon.Information, 10000)
+            shown.assert_called_once_with()
+            controller.tray.messageClicked.emit()
+            clicked.assert_called_once_with()
+            controller.tray.messageClicked.emit()
+            clicked.assert_called_once_with()
+        print('Avisos: Happy Birthday usa el icono único de Cicerón y conserva la acción al pulsar el aviso')
     finally:
         sys.executable = original_executable
         if hasattr(sys, 'frozen'): del sys.frozen

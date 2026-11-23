@@ -5,20 +5,23 @@ from _ctypes import COMError
 from app_identity import AppIdentity, file_icon_reference, resource_icon
 from app_paths import (application_root, data_root, development_mode, instance_suffix,
                        resolve_app_path, source_installation_root, stored_app_path, windows_appdata_root)
-from app_packages import PACKAGE_EXT, PackageStore, app_tags, fold_search
+from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, bundled_apps, fold_search
 from browser_ui import BrowserDialog
-from center_ui import (UI_VERSIONS, AppCardIdentity, clear_styles, CenterWindow, GlassDialog,
-                       LibraryBanner, PreferenceBox, dark_mode, panel, scrolled_page, stylesheet)
+from center_ui import (UI_VERSIONS, AppCardIdentity, ClearCheckBox, clear_styles, CenterWindow,
+                       ExpandableDialog, GlassDialog, InlineOptions, OptionalTimeField,
+                       LibraryBanner, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
 from visual_playground import VisualDialog
 from pathlib import Path
-from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, QSize, Qt,
-                            QTimer, QDate, QTime, Signal)
-from PySide6.QtGui import QIcon, QPainter, QColor, QPixmap, QPen
-from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout,
+from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, Qt,
+                             QTimer, QDate, QTime, Signal)
+from PySide6.QtGui import QIcon, QPainter, QColor, QPixmap
+from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QBoxLayout, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QDateEdit, QTimeEdit, QCheckBox, QButtonGroup, QComboBox,
     QFrame, QFileDialog, QFileIconProvider, QInputDialog, QMessageBox, QSystemTrayIcon, QMenu,
-    QAbstractSpinBox, QCalendarWidget, QStackedWidget, QStyle, QStyleOptionButton, QToolButton)
-from package_ui import edit_settings, install_packages
+    QAbstractSpinBox, QStackedWidget, QSizePolicy,
+    QToolButton)
+from package_ui import (app_message, confirm_uninstall, edit_settings,
+                        export_package, install_packages)
 from data_ui import export_dialog, import_dialog
 from power_state import low_power
 from start_menu import StartMenuApps, pending_launches, request_launch
@@ -30,6 +33,7 @@ PACKAGE_TAGS = DATA / 'etiquetas-paquetes.json'
 LAUNCH_REQUESTS = DATA / 'arranques-paquetes'
 DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                words='youtube, x.com, twitter, instagram', interval=3, topmost=True, geometry='', count_x_ratio=None,
+               time_enabled=False,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True)
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -200,6 +204,45 @@ def watch_launch_requests(app, directory, callback):
 def caption(text,kind=None):
     return panel(kind or '', text)
 
+def add_section_heading(content, title):
+    heading = caption(title, 'sectionHeading')
+    heading.setContentsMargins(12, 8, 0, 1)
+    content.addWidget(heading)
+    return heading
+
+class ResponsiveCard(QFrame):
+    """Stack a card control only when its measured row cannot fit."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._responsive_row = None
+        self._responsive_text_width = 0
+        self._responsive_trailing_items = ()
+
+    def set_responsive_row(self, row, text_width):
+        self._responsive_row = row
+        self._responsive_text_width = text_width
+        self._responsive_trailing_items = tuple(row.itemAt(index)
+                                                for index in range(1, row.count()))
+        self._update_row_direction()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_row_direction()
+
+    def _update_row_direction(self):
+        if self._responsive_row is None:
+            return
+        margins = self.layout().contentsMargins()
+        trailing_width = sum(item.sizeHint().width() for item in self._responsive_trailing_items)
+        required = (self._responsive_text_width + trailing_width +
+                    self._responsive_row.spacing() * len(self._responsive_trailing_items) +
+                    margins.left() + margins.right())
+        available = self.contentsRect().width()
+        direction = (QBoxLayout.Direction.TopToBottom if available < required else
+                     QBoxLayout.Direction.LeftToRight)
+        if self._responsive_row.direction() != direction:
+            self._responsive_row.setDirection(direction)
+
 def button(text,fn,primary=False):
     b=QPushButton(text); b.clicked.connect(fn)
     if primary: b.setObjectName('primary')
@@ -211,6 +254,10 @@ def target(cfg):
         return value.astimezone().replace(tzinfo=None) if value.tzinfo is not None else value
     except (ValueError, TypeError, OverflowError, OSError):
         return None
+
+def time_enabled_from_target(cfg):
+    value = target(cfg)
+    return bool(value and (value.hour, value.minute) != (0, 0))
 
 def remaining(t, *, show_seconds=False):
     seconds=(t-dt.datetime.now()).total_seconds()
@@ -248,55 +295,6 @@ def taskbar_y(screen, work, height):
     if top >= height:
         return screen.y()+(top-height)//2
     return None
-
-class ClearCheckBox(QCheckBox):
-    """Keep the native checkbox behavior with a visible, understated indicator."""
-    def paintEvent(self, event):
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        style = self.style()
-        native_indicator = style.subElementRect(QStyle.SubElement.SE_CheckBoxIndicator,
-                                                option, self)
-        if not self.text():
-            indicator = QRect(QPoint(0, 0), native_indicator.size())
-            indicator.moveCenter(self.contentsRect().center())
-        else:
-            indicator = native_indicator
-        if indicator.isEmpty():
-            width = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth, option, self)
-            height = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight, option, self)
-            indicator = QRect(self.contentsRect().left(), self.contentsRect().top(), width, height)
-            indicator.moveTop(self.contentsRect().center().y() - indicator.height() // 2)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        checked = self.isChecked()
-        enabled = self.isEnabled()
-        painter.setPen(QPen(QColor('#343943' if checked else '#a1a8b3'), 1))
-        painter.setBrush(QColor('#343943' if checked else '#ffffff'))
-        indicator_rect = indicator.adjusted(0, 0, -1, -1)
-        radius = min(4, indicator_rect.width() / 4, indicator_rect.height() / 4)
-        painter.drawRoundedRect(indicator_rect, radius, radius)
-        if checked:
-            pen = QPen(QColor('#ffffff'))
-            pen.setWidthF(max(1.2, min(indicator.width(), indicator.height()) * 0.12))
-            painter.setPen(pen)
-            x, y = indicator.x(), indicator.y()
-            width, height = indicator.width(), indicator.height()
-            painter.drawLine(round(x + width * .22), round(y + height * .52),
-                             round(x + width * .43), round(y + height * .72))
-            painter.drawLine(round(x + width * .43), round(y + height * .72),
-                             round(x + width * .78), round(y + height * .28))
-        if self.text():
-            text_rect = style.subElementRect(QStyle.SubElement.SE_CheckBoxContents,
-                                             option, self)
-            alignment = Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter
-            painter.setPen(self.palette().windowText().color() if enabled else QColor('#8b95a7'))
-            painter.drawText(text_rect, alignment, self.text())
-        if self.hasFocus():
-            painter.setPen(QPen(QColor('#8e96a3'), 1, Qt.PenStyle.DotLine))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(indicator.adjusted(-1, -1, 1, 1), 4, 4)
-        painter.end()
 
 class CountdownButton(QPushButton):
     moved=Signal(int)
@@ -360,14 +358,17 @@ class CountdownButton(QPushButton):
             self._dragging=False; self.setDown(False); self.moved.emit(self.x()); event.accept(); return
         super().mouseReleaseEvent(event)
 
-class TimerDialog(GlassDialog):
-    preferred_size_changed = Signal()
-
-
 class App:
     def __init__(self):
         data, broken=read(CONFIG,{}); self.cfg=DEFAULT.copy()
-        if isinstance(data,dict): self.cfg.update({k:v for k,v in data.items() if k in DEFAULT})
+        if isinstance(data, dict):
+            for key, default in DEFAULT.items():
+                value = data.get(key, default)
+                if type(default) in (str, bool) and type(value) is not type(default):
+                    continue
+                self.cfg[key] = value
+        if not isinstance(data, dict) or type(data.get('time_enabled')) is not bool:
+            self.cfg['time_enabled'] = time_enabled_from_target(self.cfg)
         if self.cfg['theme'] not in ('system', 'light', 'dark'):
             self.cfg['theme'] = DEFAULT['theme']
         if self.cfg['clarity'] not in ('clear', 'balanced', 'contrast'):
@@ -378,6 +379,9 @@ class App:
             self.cfg['interval'] = max(1, int(self.cfg['interval']))
         except (ValueError, TypeError, OverflowError):
             self.cfg['interval'] = DEFAULT['interval']
+        ratio = self.cfg['count_x_ratio']
+        if type(ratio) not in (float, int) or not 0 <= ratio <= 1:
+            self.cfg['count_x_ratio'] = None
         self.apps, self.bad_apps=read(APPS,[])
         if not isinstance(self.apps,list) or any(not isinstance(i,dict) or not isinstance(i.get('name'),str) or not isinstance(i.get('path'),str) for i in self.apps): self.apps=[]; self.bad_apps=True
         else:
@@ -393,6 +397,7 @@ class App:
                                         self.install_dir() / 'Ciceron.exe')
         self.managed_apps = []
         self.birthday_host = None
+        self._app_notification_callback = None
         self.package_error = None
         try:
             self.packages.sweep()
@@ -412,8 +417,7 @@ class App:
         self.build_window()
         self.ui_switch_timer = QTimer(self.window)
         self.ui_switch_timer.setSingleShot(True)
-        self.ui_switch_timer.timeout.connect(self.switch_ui)
-        self.ui_switch_navigation_generation = None
+        self.ui_switch_timer.timeout.connect(lambda: self.apply_appearance())
         self.apply_appearance()
         QApplication.styleHints().colorSchemeChanged.connect(self.apply_appearance)
         self.count=CountdownButton(); self.count.setWindowTitle('Timer')
@@ -442,6 +446,7 @@ class App:
         self.tray.setContextMenu(menu)
         self.tray.setToolTip(self.window.windowTitle())
         self.tray.activated.connect(self.tray_clicked)
+        self.tray.messageClicked.connect(self.tray_message_clicked)
         self.tray.show()
         QTimer.singleShot(0, self.window, self.prepare_birthday)
         self.render()
@@ -482,7 +487,7 @@ class App:
             if self.count.isVisible(): self._count_hidden_by_layout=True
             self.count.hide(); return
         ratio=self.cfg.get('count_x_ratio')
-        if not isinstance(ratio,(float,int)) or isinstance(ratio,bool) or not math.isfinite(ratio) or not 0 <= ratio <= 1:
+        if ratio is None:
             # Original position, shifted only 40 logical pixels to the left.
             desired_x=screen.x()+screen.width()*3//4-140
         else:
@@ -499,7 +504,9 @@ class App:
             return True
         self._count_hidden_by_layout=True
         if hasattr(self,'tray'):
-            self.tray.showMessage('Cicerón','No hay espacio horizontal disponible en la barra de tareas para mostrar el contador.',QSystemTrayIcon.MessageIcon.Information,5000)
+            self.show_app_notification(
+                'Cicerón', 'No hay espacio horizontal disponible en la barra de tareas para mostrar el contador.',
+                timeout=5000)
         return False
     def _hide_count(self):
         self._count_hidden_by_layout=False
@@ -521,6 +528,23 @@ class App:
             self.toggle_center()
         elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.open_center()
+    def tray_message_clicked(self):
+        callback = self._app_notification_callback
+        self._app_notification_callback = None
+        if callback is not None:
+            callback()
+    def show_app_notification(self, title, body, *, on_click=None, on_shown=None, timeout=10000):
+        """Show an app notice through Cicerón's single notification-area icon."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return False
+        self._app_notification_callback = on_click
+        self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, timeout)
+        if on_shown is not None:
+            on_shown()
+        return True
+    def clear_app_notification(self, on_click=None):
+        if on_click is None or self._app_notification_callback == on_click:
+            self._app_notification_callback = None
     def build_window(self):
         self.window = CenterWindow()
         self.window.setWindowTitle('Cicerón · desarrollo' if development_mode() else 'Cicerón')
@@ -582,12 +606,13 @@ class App:
             self.dock.pure = pure
             self.dock.theme_dark = self.window.dark
             self.dock.monochrome = monochrome
-            self.dock.set_glass(self.window.glass)
-            self.dock.motion_enabled = bool(self.cfg['dock_motion'])
             self.dock.transparency = self.window.transparency
+            self.dock.set_glass(self.window.glass)
+            self.dock.set_motion_enabled(self.cfg['dock_motion'])
             if self.dock.panel is not None:
                 self.dock.panel.apply_glass_tone(self.dock.panel.layer.light if self.window.glass else not self.window.dark)
                 self.dock.panel.layer.update()
+            self.dock.apply_glass_tone(self.dock.is_light())
             self.dock.layer.update()
             self.dock.update()
         if hasattr(self, 'glass_control'):
@@ -618,10 +643,8 @@ class App:
         app = QApplication.instance()
         appearance = stylesheet(self.window.dark, self.window.glass, self.window.monochrome)
         pure_glass = bool(app.property('pureGlass'))
-        # Keep the V2 painted banner artwork in every UI version.
-        self.banner.live = False
         if pure_glass:
-            appearance += clear_styles()
+            appearance += clear_styles(light=not self.window.dark)
         if self.window.monochrome:
             selected_fill, selected_ink = '#111111', '#ffffff'
         elif self.window.dark:
@@ -652,14 +675,27 @@ class App:
         self.library_summary.setFixedHeight(self.library_summary.fontMetrics().height())
         layout.addWidget(self.library_summary)
         layout.addStretch()
-        self.import_button = button('Importar aplicaciones', self.add_app)
+        self.import_button = button('Importar app', self.add_app)
         self.import_button.setObjectName('heroAction')
         actions = QHBoxLayout()
         actions.addWidget(self.import_button)
+        bundled = bundled_apps()
+        if bundled:
+            included = QPushButton('Apps incluidas')
+            included.setObjectName('heroAction')
+            menu = QMenu(included)
+            for folder, spec in bundled:
+                title = spec['name'].replace('&', '&&')
+                menu.addAction(f"{title} · {spec['version']}",
+                               lambda checked=False, path=folder: self.import_package_files([path]))
+            included.setMenu(menu)
+            actions.addWidget(included)
         actions.addStretch(1)
         self.search_button = QPushButton()
         self.search_button.setObjectName('heroAction')
-        self.search_button.setIcon(tool_icon('search'))
+        # The search control sits over the banner's bright right-side glass
+        # highlight; use a dark glyph here without changing other dock icons.
+        self.search_button.setIcon(tool_icon('search', light_background=True))
         self.search_button.setAccessibleName('Buscar aplicaciones')
         self.search_button.setToolTip('Buscar aplicaciones')
         self.search_button.setCheckable(True)
@@ -671,7 +707,7 @@ class App:
         for key, title, description, tags in (
             ('clock', 'Timer y enfoque', '', ('temporizador', 'cuenta atrás', 'exámenes', 'productividad')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
-            ('effects', 'Efectos de escritorio', 'Burbuja y partículas', ('Liquid Glass', 'lente', 'animación')),
+            ('effects', 'Gadgets', 'Burbuja, partículas y ondas', ('Liquid Glass', 'lente', 'animación')),
         ):
             detail = self.card(content, title, description,
                                [('Abrir', lambda checked=False, tool=key: self.open_tool(tool))],
@@ -704,7 +740,10 @@ class App:
             self.app_search.clear()
 
     def build_settings(self, content):
-        content.addWidget(caption('Apariencia', 'heading'))
+        def row(title, detail='', actions=(), control=None):
+            return self.card(content, title, detail, actions, control, style='settingsCard')
+
+        add_section_heading(content, 'Apariencia')
         version = PreferenceBox()
         self.version_control = version
         version.setAccessibleName('Versión de la interfaz')
@@ -713,7 +752,7 @@ class App:
         version.setCurrentIndex(version.findData(self.cfg['ui_version']))
         version.currentIndexChanged.connect(
             lambda index: self.change_preference('ui_version', version.itemData(index), version))
-        self.card(content, 'Interfaz', '', control=version)
+        row('Interfaz', control=version)
         theme = PreferenceBox()
         theme.setAccessibleName('Tema')
         self.theme_control = theme
@@ -722,14 +761,14 @@ class App:
         theme.setCurrentIndex(max(0, theme.findData(self.cfg['theme'])))
         theme.currentIndexChanged.connect(
             lambda index: self.change_preference('theme', theme.itemData(index), theme))
-        self.card(content, 'Tema', '', control=theme)
+        row('Tema', control=theme)
         glass = ClearCheckBox()
-        glass.setFixedSize(22, 22)
+        glass.setFixedSize(28, 28)
         glass.setAccessibleName('Material Liquid Glass')
         glass.setChecked(bool(self.cfg['glass']))
         self.glass_control = glass
         glass.toggled.connect(lambda checked: self.change_preference('glass', checked, glass))
-        self.card(content, 'Liquid Glass', '', control=glass)
+        row('Liquid Glass', control=glass)
         clarity = PreferenceBox()
         self.clarity_control = clarity
         clarity.setAccessibleName('Transparencia del vidrio')
@@ -741,24 +780,24 @@ class App:
             self.cfg['ui_version'] == 'v2' and glass.isChecked()))
         clarity.currentIndexChanged.connect(
             lambda index: self.change_preference('clarity', clarity.itemData(index), clarity))
-        self.card(content, 'Transparencia', '', control=clarity)
+        row('Transparencia', control=clarity)
         content.addSpacing(4)
-        content.addWidget(caption('Inicio', 'heading'))
-        self.card(content, 'Windows y enfoque', '', [('Opciones', self.options)])
+        add_section_heading(content, 'Inicio')
+        row('Windows y enfoque', actions=[('Opciones', self.options)])
         content.addSpacing(4)
-        content.addWidget(caption('Capturas', 'heading'))
+        add_section_heading(content, 'Capturas')
         capture = ClearCheckBox()
-        capture.setFixedSize(22, 22)
+        capture.setFixedSize(28, 28)
         capture.setAccessibleName('Incluir Cicerón en capturas')
         capture.setChecked(bool(self.cfg['include_in_captures']))
         self.capture_control = capture
         capture.toggled.connect(lambda checked: self.change_preference('include_in_captures', checked, capture))
-        self.card(content, 'Incluir Cicerón en capturas',
-                  'V1 se incluye siempre. Con Liquid Glass, usa la captura de 20 segundos desde el icono de Cicerón.',
-                  control=capture)
+        row('Incluir Cicerón en capturas',
+            'V1 se incluye siempre. Con Liquid Glass, la bandeja permite mostrar Cicerón durante 20 segundos.',
+            control=capture)
         content.addSpacing(4)
-        content.addWidget(caption('Datos', 'heading'))
-        self.card(content, 'Trasladar datos de aplicaciones', '', [
+        add_section_heading(content, 'Datos')
+        row('Trasladar datos de aplicaciones', actions=[
             ('Exportar', lambda: self.transfer_data(export=True)),
             ('Importar', self.transfer_data),
         ])
@@ -776,6 +815,10 @@ class App:
 
     def restore_preferences(self, values):
         old = self.cfg.copy()
+        values = dict(values)
+        if 'time_enabled' not in values:
+            values['time_enabled'] = time_enabled_from_target(
+                {'target': values.get('target', self.cfg.get('target', ''))})
         self.cfg.update(values)
         if not self.save():
             self.cfg = old
@@ -803,8 +846,14 @@ class App:
         return True
 
     def build_status(self, content):
-        content.addWidget(button('Volver a comprobar', self.refresh_status),
-                          alignment=Qt.AlignmentFlag.AlignLeft)
+        header = QHBoxLayout()
+        title = caption('Windows', 'sectionHeading')
+        title.setContentsMargins(12, 0, 0, 0)
+        header.addWidget(title, 1)
+        refresh = button('Volver a comprobar', self.refresh_status)
+        refresh.setObjectName('quiet')
+        header.addWidget(refresh)
+        content.addLayout(header)
         self.status_fields = {}
         for name, title, actions in (
             ('program', 'Instalación de Cicerón', [('Abrir carpeta', self.open_install_folder)] +
@@ -815,43 +864,59 @@ class App:
             ('glass', 'Material Liquid Glass', []),
             ('browser', 'Integración con el navegador', [('Abrir', lambda: self.open_tool('browser'))]),
         ):
-            self.status_fields[name] = self.card(content, title, '', actions)
+            if name == 'data':
+                add_section_heading(content, 'Servicios de Cicerón')
+            self.status_fields[name] = self.card(content, title, '', actions, style='statusCard')
 
     @staticmethod
     def card(content, name, description, actions=(), control=None, image=None, style='card'):
-        frame = QFrame()
+        frame = ResponsiveCard()
         frame.setObjectName(style)
-        if len(actions) > 1:
-            outer = QVBoxLayout(frame)
-            outer.setContentsMargins(11, 7, 9, 7)
-            outer.setSpacing(6)
-            box = QHBoxLayout()
-            outer.addLayout(box)
-        else:
-            box = QHBoxLayout(frame)
-            box.setContentsMargins(11, 4, 9, 4)
+        outer = QVBoxLayout(frame)
+        form_card = style in ('settingsCard', 'statusCard')
+        outer.setContentsMargins(*(12, 10, 12, 10) if form_card else (11, 8, 9, 8))
+        outer.setSpacing(6)
+        box = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
+        outer.addLayout(box)
         title = caption(name, 'heading')
         detail = caption(description, 'muted')
         if image is not None:
-            box.addWidget(AppCardIdentity(image, title, detail), 1)
+            identity = AppCardIdentity(image, title, detail)
+            box.addWidget(identity, 1)
+            text_width = identity.minimumSizeHint().width()
         else:
             text = QVBoxLayout()
             text.setSpacing(3)
             text.addWidget(title)
             text.addWidget(detail)
             box.addLayout(text, 1)
+            text_width = max(title.minimumSizeHint().width(),
+                             detail.minimumSizeHint().width() if description else 0)
         if not description:
             detail.hide()
         actions_row = box
-        if len(actions) > 1:
+        if actions and style == 'statusCard':
+            actions_row = QVBoxLayout()
+            actions_row.setSpacing(6)
+            outer.addLayout(actions_row)
+        elif len(actions) > 1:
             actions_row = QHBoxLayout()
+            actions_row.setContentsMargins(0, 0, 0, 0)
+            actions_row.setSpacing(8)
             actions_row.addStretch()
             outer.addLayout(actions_row)
         for label, callback in actions:
-            actions_row.addWidget(button(label, callback))
+            action = button(label, callback)
+            if style == 'statusCard':
+                actions_row.addWidget(action, alignment=Qt.AlignmentFlag.AlignRight)
+            else:
+                actions_row.addWidget(action)
         if control is not None:
             box.addWidget(control)
+            frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            frame.set_responsive_row(box, text_width)
         content.addWidget(frame)
         return detail
 
@@ -871,35 +936,10 @@ class App:
             self.update_capture_preference()
             return
         if key == 'ui_version' and value != previous:
-            # Let the activated control finish handling the click before its
-            # window is detached from the dock or hidden.
-            self.ui_switch_navigation_generation = (
-                self.dock.navigation_generation if self.dock is not None else None)
+            # Let the menu finish accepting the selection before restyling it.
             self.ui_switch_timer.start(0)
             return
         self.apply_appearance()
-
-    def switch_ui(self):
-        dock = self.dock
-        generation = self.ui_switch_navigation_generation
-        self.ui_switch_navigation_generation = None
-        reopen_settings = (dock is not None and generation is not None and
-                           dock.navigation_is_current(generation) and dock.panel is not None and
-                           dock.panel.key == 'settings' and dock.panel.content is self.window)
-        owns_transition = bool(reopen_settings and
-                               dock.begin_navigation_transition('settings'))
-        try:
-            if owns_transition:
-                dock.panel.close()
-                self.window.hide()
-            self.apply_appearance()
-            self.show_edge_dock()
-            if (owns_transition and self.dock is dock and
-                    dock.navigation_is_current(generation)):
-                dock._mount_panel_request('settings', lambda: self.window, True, generation)
-        finally:
-            if owns_transition:
-                dock.finish_navigation_transition()
 
     def select_page(self, key):
         index = self.page_ids[key]
@@ -911,7 +951,6 @@ class App:
             self.refresh_status()
 
     def open_page(self, key):
-        self.wheel_filter.remember_foreground()
         self.select_page(key)
         self.show_edge_dock()
         screen = self.dock.current_screen()
@@ -977,15 +1016,11 @@ class App:
             self.dock.reveal()
 
     def restart_edge_dock(self):
-        """Recreate only the sidebar and its native interaction state."""
+        """Reset transient sidebar state before showing the same dock again."""
         dock = self.dock
         if dock is None:
             return
-        dock.shutdown()
-        dock.deleteLater()
-        self.dock = None
-        self.dock_signature = None
-        self.create_edge_dock()
+        dock.reset_for_reopen()
 
     def create_edge_dock(self):
         from edge_dock import EdgeDock
@@ -1006,20 +1041,21 @@ class App:
         self.dock.monochrome = self.window.monochrome
         self.refresh_dock()
         self.dock.set_glass(self.window.glass)
-        self.dock.motion_enabled = bool(self.cfg['dock_motion'])
+        self.dock.set_motion_enabled(self.cfg['dock_motion'])
         self.dock.transparency = self.window.transparency
         self.dock.show()
         self.dock.raise_()
         self.dock.prime_initial_capture()
 
     def toggle_settings_panel(self):
-        self.wheel_filter.remember_foreground()
         def settings():
             self.select_page('general')
             return self.window
         self.dock.toggle_panel('settings', settings, persistent=True)
 
     def refresh_dock(self):
+        from app_identity import BIRTHDAY_PACKAGE
+
         if self.dock is None:
             return
         dock_apps = [item for item in self.library_apps()
@@ -1030,11 +1066,11 @@ class App:
         entries = [
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
-            ('Efectos de escritorio', 'lens', lambda: self.open_tool('effects')),
+            ('Gadgets', 'lens', lambda: self.open_tool('effects')),
         ]
         for entry in dock_apps:
             wheel = entry['package']['dock']['wheel'] if entry.get('package') else 'passthrough'
-            icon = ('gift' if entry.get('package', {}).get('id') == 'emilioreato.happy-birthday'
+            icon = ('gift' if entry.get('package', {}).get('id') == BIRTHDAY_PACKAGE
                     else self.app_icon(entry))
             entries.append((entry['name'], icon,
                             lambda checked=False, item=entry: self.launch(item), wheel))
@@ -1042,7 +1078,6 @@ class App:
         self.dock_signature = signature
 
     def open_tool(self, key, *, from_start=False):
-        self.wheel_filter.remember_foreground()
         factories = {
             'clock': lambda: self.goal_dialog(attached=True),
             'browser': lambda: BrowserDialog(self.window, attached=True),
@@ -1112,7 +1147,7 @@ class App:
                 matches.append((item, tags))
         if not matches and (not query or not builtin_matches):
             message = 'No hay aplicaciones que coincidan con la búsqueda.' if query else (
-                'Importa un .ciceron, un EXE o un acceso directo.')
+                'Importa una app desde un archivo .ciceron o .zip.')
             hint = caption(message, 'muted')
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hint.setContentsMargins(6, 3, 6, 3)
@@ -1128,8 +1163,9 @@ class App:
             spec = item.get('package')
             if spec:
                 if spec['settings']:
-                    menu.addAction('Configurar', lambda checked=False, i=item: edit_settings(self.window, self.packages, i))
-                menu.addAction('Abrir datos', lambda checked=False, s=spec: self.open_package_data(s))
+                    menu.addAction('Ajustes de la app', lambda checked=False, i=item: edit_settings(self.window, self.packages, i))
+                menu.addAction('Exportar app…', lambda checked=False, s=spec: export_package(self.window, self.packages, s))
+                menu.addAction('Abrir carpeta de datos', lambda checked=False, s=spec: self.open_package_data(s))
             else:
                 menu.addAction('Cambiar nombre', lambda checked=False, i=item: self.rename_app(i))
                 menu.addAction('Cambiar archivo vinculado', lambda checked=False, i=item: self.relink_app(i))
@@ -1140,19 +1176,22 @@ class App:
             add_shortcut.setEnabled(exists)
             if not spec:
                 start.addAction('Quitar acceso', lambda checked=False, i=item: self.remove_start_shortcut(i))
-            folder = menu.addAction('Abrir carpeta', lambda checked=False, p=path.parent: self.open_location(p))
-            folder.setEnabled(path.parent.is_dir())
+            if not spec:
+                folder = menu.addAction('Abrir carpeta', lambda checked=False, p=path.parent: self.open_location(p))
+                folder.setEnabled(path.parent.is_dir())
             menu.addSeparator()
-            menu.addAction('Desinstalar paquete' if spec else 'Quitar de Cicerón',
+            menu.addAction('Desinstalar app…' if spec else 'Quitar de Cicerón',
                            lambda checked=False, i=item: self.remove(i))
             more.setMenu(menu)
-            description = (spec['description'] or f"Versión {spec['version']}") if spec else 'Acceso vinculado'
+            description = self.app_description(item) if spec else 'Acceso vinculado'
             if not exists:
                 description = 'Archivo no encontrado'
             detail = self.card(self.library_rows, item['name'], description,
                                [('Abrir', lambda checked=False, i=item: self.launch(i))] if exists else (),
                                control=more, image=self.app_icon(item), style='appCard')
             tooltip = self.app_description(item)
+            if spec:
+                tooltip += '\n' + spec['id']
             if tags:
                 tooltip += '\nEtiquetas: ' + ', '.join(tags)
             detail.parentWidget().parentWidget().setToolTip(tooltip)
@@ -1181,7 +1220,7 @@ class App:
         except (OSError, ValueError) as error:
             QMessageBox.warning(self.window, 'No se pudieron guardar las etiquetas', str(error))
 
-    def reload_packages(self):
+    def reload_packages(self, *, repaired=()):
         previous = {item['package']['id']: item for item in self.managed_apps}
         try:
             self.managed_apps = self.packages.entries()
@@ -1191,7 +1230,7 @@ class App:
             self.package_error = str(error)
         for item in self.managed_apps:
             old = previous.get(item['package']['id'])
-            if old != item and self.start_menu.ciceron.is_file():
+            if (old != item or item['package']['id'] in repaired) and self.start_menu.ciceron.is_file():
                 self.add_start_shortcut(item, report_error=False)
         if hasattr(self, 'tray'):
             self.prepare_birthday()
@@ -1216,7 +1255,7 @@ class App:
         path = AppIdentity.from_entry(item).icon
         if path:
             bundled = QIcon(str(path))
-            if not bundled.isNull():
+            if not bundled.pixmap(40, 40).isNull():
                 return bundled
         reference = file_icon_reference(Path(item['path']))
         if reference:
@@ -1387,9 +1426,9 @@ class App:
         dialog=BrowserDialog(self.window)
         dialog.exec()
     def prepare_birthday(self):
-        from birthday_host import APP_ID, BirthdayHost, remove_legacy_startup
+        from birthday_host import BirthdayHost, remove_legacy_startup, supports_integrated_panel
 
-        item = next((entry for entry in self.managed_apps if entry['package']['id'] == APP_ID), None)
+        item = next((entry for entry in self.managed_apps if supports_integrated_panel(entry['package'])), None)
         if item is None:
             if self.birthday_host is not None:
                 self.birthday_host.close()
@@ -1414,8 +1453,8 @@ class App:
     def launch(self,item):
         try:
             if item.get('package'):
-                from birthday_host import APP_ID, agenda_module
-                if item['package']['id'] == APP_ID and agenda_module() is not None:
+                from birthday_host import APP_ID, supports_integrated_panel
+                if supports_integrated_panel(item['package']):
                     agenda = self.prepare_birthday()
                     if agenda is None:
                         raise ValueError('Cierra la agenda anterior o revisa su archivo de datos antes de abrir Happy Birthday.')
@@ -1453,8 +1492,10 @@ class App:
                 self.launch(item)
 
     def add_app(self):
+        linked_filter = 'Vincular programa o acceso directo (*.exe *.lnk *.bat *.cmd *.pyw)'
         selected, _ = QFileDialog.getOpenFileNames(
-            self.window, 'Importar aplicaciones', '', 'Aplicaciones (*.ciceron *.exe *.lnk *.bat *.cmd *.pyw);;Paquetes (*.ciceron);;Todos los archivos (*)')
+            self.window, 'Importar app', '',
+            f'Apps para instalar (*.ciceron *.zip);;{linked_filter}')
         if not selected:
             return
         known = {Path(item['path']) for item in self.apps}
@@ -1462,8 +1503,12 @@ class App:
         results = []
         packages = []
         for path in dict.fromkeys(map(Path, selected)):
-            if path.suffix.lower() == PACKAGE_EXT:
+            suffix = path.suffix.lower()
+            if suffix in PACKAGE_EXTENSIONS:
                 packages.append(path)
+                continue
+            if suffix not in ('.exe', '.lnk', '.bat', '.cmd', '.pyw'):
+                results.append(f'{path.name} · Elige un archivo .ciceron o .zip, o vincula un programa.')
                 continue
             if self.bad_apps:
                 results.append(f'{path.name} · Revisa la lista de archivos vinculados en Estado.')
@@ -1472,20 +1517,42 @@ class App:
                 continue
             name = path.stem
             if len(selected) == 1:
-                name, ok = QInputDialog.getText(self.window, 'Importar aplicación', 'Nombre', text=name)
+                name, ok = QInputDialog.getText(self.window, 'Vincular programa', 'Nombre', text=name)
                 if not ok or not name.strip():
                     return
             added.append(dict(name=name.strip(), path=str(path)))
-        if packages:
-            results.extend(install_packages(self.window, self.packages, packages))
         if added:
             self.save_library(self.apps + added)
         if results:
-            self.reload_packages()
+            app_message(self.window, 'Archivos sin importar', '\n'.join(results), warning=True)
+        if packages:
+            self.import_package_files(packages)
+        elif not added and not results:
+            app_message(self.window, 'Importar app', 'La selección no contiene programas nuevos disponibles.')
+
+    def import_package_files(self, paths):
+        results = install_packages(self.window, self.packages, paths)
+        repaired = {spec['id'] for _, spec, status in results if spec and status == 'reparada'}
+        if repaired:
+            self.dock_signature = None
+            self.library_snapshot = None
+        if any(spec for _, spec, _ in results):
+            self.reload_packages(repaired=repaired)
             self.render()
-            QMessageBox.information(self.window, 'Importar aplicaciones', '\n'.join(results))
-        elif not added:
-            QMessageBox.information(self.window, 'Importar aplicaciones', 'La selección no contiene archivos nuevos disponibles.')
+        messages = []
+        for path, spec, status in results:
+            if spec is None:
+                messages.append(f'No se pudo instalar «{path.name}».\n{status}')
+                continue
+            name = f'«{spec["name"]}» (versión {spec["version"]})'
+            if status == 'sin cambios':
+                messages.append(f'{name} ya estaba instalada.')
+            else:
+                verb = {'instalada': 'instaló', 'actualizada': 'actualizó', 'reparada': 'reparó'}[status]
+                messages.append(f'Se {verb} {name}.')
+        failed = any(spec is None for _, spec, _ in results)
+        app_message(self.window, 'Resultado de la importación' if failed else 'Apps listas',
+                    '\n\n'.join(messages), warning=failed)
 
     def save_library(self, entries):
         try:
@@ -1527,9 +1594,7 @@ class App:
     def remove(self,item):
         spec = item.get('package')
         if spec:
-            answer = QMessageBox.question(self.window, 'Desinstalar paquete',
-                                          f"¿Desinstalar «{item['name']}»? Se conservarán sus datos.")
-            if answer == QMessageBox.StandardButton.Yes:
+            if confirm_uninstall(self.window, item['name']):
                 try:
                     cleaned = self.packages.remove(spec['id'])
                 except (OSError, ValueError) as error:
@@ -1539,8 +1604,8 @@ class App:
                 self.reload_packages()
                 self.render()
                 if not cleaned:
-                    QMessageBox.information(self.window, 'Paquete desinstalado',
-                                            'Cierra la aplicación. Cicerón volverá a intentar retirar los archivos al iniciar.')
+                    app_message(self.window, 'App desinstalada',
+                                'Cierra la app si sigue abierta. Cicerón terminará de retirar los archivos al iniciar.')
             return
         question = f"¿Quitar «{item['name']}» de la biblioteca? Se conservará el archivo vinculado."
         answer = QMessageBox.question(self.window, 'Quitar de Cicerón', question,
@@ -1550,13 +1615,24 @@ class App:
             self.remove_start_shortcut(item)
 
     def goal_dialog(self, attached=False):
-        d=TimerDialog(self.window, attached=attached); d.setWindowTitle('Timer')
+        d = ExpandableDialog(self.window, attached=attached)
+        d.setWindowTitle('Timer')
+        d.setProperty('timerForm', True)
         d.setProperty('frostControls', True)
         d.setProperty('expandDown', True)
-        box=QVBoxLayout(d); box.setContentsMargins(12,9,12,11); box.setSpacing(8)
-        box.addWidget(caption('Timer', 'title'))
-        name=QLineEdit(str(self.cfg['title'])); name.setAccessibleName('Nombre del objetivo'); box.addWidget(name)
+        box = d.primary_layout(10)
+        title = static_panel_title('Timer')
+        box.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
+        saved_name = self.cfg['title']
+        name = QLineEdit('' if saved_name == DEFAULT['title'] else saved_name)
+        name.setPlaceholderText('Nombre del objetivo')
+        name.setAccessibleName('Nombre del objetivo')
+        box.addWidget(name)
+        name.setFixedHeight(36)
         guard = ClearCheckBox('Avisos de distracción')
+        guard.setProperty('plainMaterial', True)
+        guard.setFixedHeight(30)
+        guard.setContentsMargins(4, 0, 6, 0)
         guard.setChecked(bool(self.cfg['guardian']))
         box.addWidget(guard)
         t=target(self.cfg); date=QDateEdit(); date.setAccessibleName('Fecha'); date.setDisplayFormat('dd-MM-yyyy'); date.setDate(QDate(t.year,t.month,t.day) if t else QDate.currentDate())
@@ -1571,52 +1647,29 @@ class App:
         date_row.addWidget(date, 1)
         calendar_popup = None
 
-        def build_calendar():
-            picker = QDialog(d, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-            picker.setWindowTitle('Elegir fecha')
-            picker_layout = QVBoxLayout(picker)
-            picker_layout.setContentsMargins(7, 6, 7, 6)
-            picker_layout.setSpacing(4)
-            calendar = QCalendarWidget(picker)
-            calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
-            for control_name, arrow in (('qt_calendar_prevmonth', '‹'), ('qt_calendar_nextmonth', '›')):
-                control = calendar.findChild(QToolButton, control_name)
-                if control is not None:
-                    control.setIcon(QIcon())
-                    control.setText(arrow)
-                    control.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-            picker_layout.addWidget(calendar)
-            picker_layout.addWidget(button('Cerrar', picker.reject), alignment=Qt.AlignmentFlag.AlignRight)
-
-            def selected(value):
-                date.setDate(value)
-                picker.accept()
-
-            calendar.clicked.connect(selected)
-            calendar.activated.connect(selected)
-            return picker, calendar
-
         def choose_date():
             nonlocal calendar_popup
-            if calendar_popup is None:
-                calendar_popup = build_calendar()
-            picker, calendar = calendar_popup
-            if picker.isVisible():
-                picker.reject()
+            if calendar_popup is not None and calendar_popup.isVisible():
+                calendar_popup.reject()
                 return
-            owner = d.window()
-            picker.setStyleSheet(stylesheet(getattr(owner, 'dark', d.dark), False,
-                                            monochrome=self.window.monochrome))
-            calendar.setSelectedDate(date.date())
-            picker.adjustSize()
-            point = date_field.mapToGlobal(QPoint(0, date_field.height() + 4))
-            area = date_field.screen().availableGeometry()
-            if point.y() + picker.height() > area.bottom():
-                point.setY(date_field.mapToGlobal(QPoint()).y() - picker.height() - 4)
-            point.setY(max(area.top(), point.y()))
-            point.setX(max(area.left(), min(point.x(), area.right() + 1 - picker.width())))
-            picker.move(point)
-            picker.show()
+            from birthday_host import agenda_module
+            selected = date.date().toPython()
+            if calendar_popup is None:
+                module = agenda_module()
+                if module is None:
+                    QMessageBox.warning(d, 'Almanaque', 'No se encontró el almanaque de Cicerón.')
+                    return
+
+                def apply_date(value):
+                    date.setDate(QDate(value.year, value.month, value.day))
+
+                calendar_popup = module.Year(d, selected, select_date=apply_date)
+            else:
+                calendar_popup.show_date(selected)
+            calendar_popup.place_by(calendar_button)
+            calendar_popup.show()
+            calendar_popup.raise_()
+            calendar_popup.activateWindow()
 
         calendar_button = button('Calendario', choose_date)
         calendar_button.setObjectName('calendarButton')
@@ -1624,9 +1677,15 @@ class App:
         calendar_button.setFixedHeight(36)
         date_row.addWidget(calendar_button)
         box.addWidget(date_field)
-        time_row=QHBoxLayout(); use_time=ClearCheckBox('Elegir una hora'); use_time.setChecked(bool(t and (t.hour,t.minute)!=(0,0)))
+        use_time = ClearCheckBox('Elegir una hora')
+        use_time.setChecked(bool(self.cfg['time_enabled']))
+        use_time.setFixedHeight(32)
         clock=QTimeEdit(); clock.setDisplayFormat('HH:mm'); clock.setTime(QTime(t.hour,t.minute) if t else QTime(0,0)); clock.setEnabled(use_time.isChecked()); clock.setMaximumWidth(108)
         clock.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        clock.setFixedHeight(32)
+        field_width = max(104, calendar_button.sizeHint().width())
+        calendar_button.setFixedWidth(field_width)
+        clock.setFixedWidth(field_width)
         clock.lineEdit().setStyleSheet(editor_style)
         clock.setAccessibleName('Hora')
         use_time.setToolTip('Si dejas la hora desactivada, la fecha vence a las 00:00.')
@@ -1635,47 +1694,43 @@ class App:
             if enabled: clock.setTime(chosen_time[0])
             else: chosen_time[0]=QTime(clock.time()); clock.setTime(QTime(0,0))
             clock.setEnabled(enabled)
-        use_time.toggled.connect(change_time); time_row.addWidget(use_time); time_row.addStretch(); time_row.addWidget(clock)
-        box.addLayout(time_row)
-        box.addStretch()
-        row=QHBoxLayout(); stop=button('Detener',lambda: d.done(2)); stop.setObjectName('destructive'); stop.setEnabled(bool(self.cfg['show_timer'] and t)); row.addWidget(stop)
-        row.addStretch()
+        use_time.toggled.connect(change_time)
+        box.addWidget(OptionalTimeField(use_time, clock))
+        row = QHBoxLayout()
+        stop = button('Detener', lambda: d.done(2))
+        stop.setObjectName('destructive')
+        stop.setEnabled(bool(self.cfg['show_timer'] and t))
         if not attached:
             row.addWidget(button('Cancelar', d.reject))
-        row.addWidget(button('Guardar y empezar',d.accept,True)); box.addLayout(row)
+        row.addStretch()
+        row.addWidget(stop)
+        row.addWidget(button('Empezar', d.accept, True))
+        box.addLayout(row)
+        row.setSpacing(8)
+        for index in range(row.count()):
+            action = row.itemAt(index).widget()
+            if action is not None:
+                action.setFixedHeight(36)
 
         options_panel = None
-        collapsed_height = None
-
-        def resize_options():
-            box.invalidate()
-            box.activate()
-            if attached:
-                d.preferred_size_changed.emit()
-            else:
-                height = d.sizeHint().height() if options_panel is not None else collapsed_height
-                d.resize(d.width(), height)
 
         def close_options():
             nonlocal options_panel
             options_panel.hide()
-            box.removeWidget(options_panel)
+            d.layout().removeWidget(options_panel)
             options_panel.deleteLater()
             options_panel = None
             more.setText('Opciones')
             more.setFocus()
-            resize_options()
+            d.resize_to_contents(expanded=False)
 
         def toggle_options():
-            nonlocal options_panel, collapsed_height
+            nonlocal options_panel
             if options_panel is not None:
                 close_options()
                 return
-            section = QWidget(d)
-            section.setObjectName('timerOptions')
-            fields = QVBoxLayout(section)
-            fields.setContentsMargins(0, 4, 0, 0)
-            fields.setSpacing(8)
+            section = InlineOptions(d, 'timerOptions')
+            fields = section.fields
             apply = self.build_options_fields(d, fields)
             if apply is None:
                 section.deleteLater()
@@ -1690,12 +1745,11 @@ class App:
             actions.addWidget(button('Cancelar', close_options))
             actions.addWidget(button('Guardar opciones', save_options, True))
             fields.addLayout(actions)
-            collapsed_height = d.height()
             options_panel = section
-            box.addWidget(section)
+            d.layout().addWidget(section)
             section.show()
             more.setText('Ocultar opciones')
-            resize_options()
+            d.resize_to_contents(expanded=True)
 
         more = button('Opciones', toggle_options)
         more.setObjectName('quiet')
@@ -1710,7 +1764,7 @@ class App:
                 self._hide_count(); self.tick(); self.render(); return
             if result!=QDialog.DialogCode.Accepted: return
             day=date.date(); tm=clock.time() if use_time.isChecked() else QTime(0,0)
-            old=self.cfg.copy(); self.cfg.update(title=name.text().strip() or 'Mi objetivo', target=dt.datetime(day.year(),day.month(),day.day(),tm.hour(),tm.minute()).isoformat(timespec='minutes'), show_timer=True,guardian=guard.isChecked())
+            old=self.cfg.copy(); self.cfg.update(title=name.text().strip() or 'Mi objetivo', target=dt.datetime(day.year(),day.month(),day.day(),tm.hour(),tm.minute()).isoformat(timespec='minutes'), show_timer=True,guardian=guard.isChecked(),time_enabled=use_time.isChecked())
             if not self.save(): self.cfg=old; return
             if old['target']!=self.cfg['target'] or (not old['guardian'] and self.cfg['guardian']): self.last_alert=float('-inf')
             self.last_poll=0

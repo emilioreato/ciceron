@@ -189,6 +189,8 @@ foreground_window = bind(user, 'GetForegroundWindow', W.HWND)
 root_window = bind(user, 'GetAncestor', W.HWND, W.HWND, W.UINT)
 window_thread = bind(user, 'GetWindowThreadProcessId', W.DWORD, W.HWND, C.POINTER(W.DWORD))
 window_at = bind(user, 'WindowFromPoint', W.HWND, W.POINT)
+monitor_at = bind(user, 'MonitorFromPoint', W.HMONITOR, W.POINT, W.DWORD)
+monitor_from_window = bind(user, 'MonitorFromWindow', W.HMONITOR, W.HWND, W.DWORD)
 set_window_pos = bind(user, 'SetWindowPos', W.BOOL, W.HWND, W.HWND,
                       C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
 mouse_hook_proc = C.WINFUNCTYPE(C.c_ssize_t, C.c_int, W.WPARAM, W.LPARAM)
@@ -198,6 +200,26 @@ next_mouse_hook = bind(user, 'CallNextHookEx', C.c_ssize_t, W.HANDLE, C.c_int, W
 module_handle = bind(kernel, 'GetModuleHandleW', W.HMODULE, W.LPCWSTR)
 dwm = C.WinDLL('dwmapi')
 get_dwm_attribute = bind(dwm, 'DwmGetWindowAttribute', W.LONG, W.HWND, W.DWORD, C.c_void_p, W.DWORD)
+
+
+class MonitorWorkArea(C.Structure):
+    _fields_ = [('size', W.DWORD), ('monitor', W.RECT), ('work', W.RECT), ('flags', W.DWORD)]
+
+
+get_monitor_info = bind(user, 'GetMonitorInfoW', W.BOOL, W.HMONITOR, C.POINTER(MonitorWorkArea))
+
+
+def align_to_work_area_right(hwnd, tolerance):
+    """Correct the physical pixel rounding after Qt lays out the dock."""
+    bounds = client_bounds(hwnd)
+    monitor = monitor_from_window(hwnd, 0)  # MONITOR_DEFAULTTONULL
+    info = MonitorWorkArea(size=C.sizeof(MonitorWorkArea))
+    if bounds is None or not monitor or not get_monitor_info(monitor, C.byref(info)):
+        return
+    x, y, width, _ = bounds
+    gap = info.work.right - (x + width)
+    if 0 < abs(gap) <= tolerance:
+        set_window_pos(hwnd, None, x + gap, y, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
 
 
 def restore_above_taskbar(hwnd):
@@ -257,10 +279,10 @@ def window_below(hwnd, point):
     rect = W.RECT()
     while candidate and candidate not in seen:
         seen.add(candidate)
-        cloaked = W.DWORD()
-        if (is_external_window(candidate) and not get_style(candidate, -20) & 0x20
-                and window_rect(candidate, C.byref(rect))
-                and rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom):
+        if (window_rect(candidate, C.byref(rect))
+                and rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom
+                and is_external_window(candidate) and not get_style(candidate, -20) & 0x20):
+            cloaked = W.DWORD()
             get_dwm_attribute(candidate, 14, C.byref(cloaked), C.sizeof(cloaked))
             if not cloaked.value:
                 while True:
@@ -289,43 +311,37 @@ def is_external_window(hwnd):
                               'Progman', 'WorkerW')
 
 
-def wheel_point(active, overlay, point):
-    bounds = client_bounds(active)
-    if bounds is None:
-        return None
-    left, top, width, height = bounds
-    if width <= 0 or height <= 0:
-        return None
+def chromium_wheel_point(window, overlay, point):
     surface = client_bounds(overlay)
-    xs = [point.x]
-    if surface is not None:
-        xs.extend((surface[0] - 2, surface[0] + surface[2] + 2))
-    xs.extend(left + width * n // 4 for n in (2, 1, 3))
-    ys = (point.y, top + height // 2, top + height * 3 // 4)
-    # Chromium checks the real window at the supplied screen coordinates.
-    for y in ys:
-        for x in xs:
-            if left <= x < left + width and top <= y < top + height:
-                hit = window_at(W.POINT(x, y))
-                if hit and (hit == active or root_window(hit, 2) == active):
-                    target = active if get_style(hit, -20) & 0x20 else hit
-                    return target, (x & 0xffff) | ((y & 0xffff) << 16)
-    return None
+    if surface is None:
+        return point
+    left, top, width, height = surface
+    edges = [(left - 1, point.y), (left + width, point.y),
+             (point.x, top - 1), (point.x, top + height)]
+    # Chromium hit-tests the message coordinates. Use the closest exposed
+    # edge only when it still hits the same underlying window and monitor.
+    monitor = monitor_at(point, 0)
+    for x, y in sorted(edges, key=lambda edge: abs(edge[0] - point.x) + abs(edge[1] - point.y)):
+        edge = W.POINT(x, y)
+        if monitor_at(edge, 0) == monitor and root_window(window_at(edge), 2) == window:
+            return edge
+    return point
 
 
-def forward_wheel(hwnd, message, previous_app):
-    """Redirect the wheel from a Cicerón surface to the user's other app."""
+def forward_wheel(message):
+    """Forward the wheel to the external window directly under Cicerón."""
     point = W.POINT(C.c_short(message.lParam & 0xffff).value,
                     C.c_short((message.lParam >> 16) & 0xffff).value)
-    below = window_below(hwnd, point)
-    active = foreground_window()
-    if not is_external_window(active):
-        active = previous_app if is_external_window(previous_app) else None
-    for candidate in dict.fromkeys((active, root_window(below, 2) if below else None)):
-        if candidate:
-            result = wheel_point(candidate, hwnd, point)
-            if result is not None:
-                target, position = result
-                if post_message(target, message.message, message.wParam, position):
-                    return True
-    return False
+    overlay = root_window(window_at(point), 2)
+    pid = W.DWORD()
+    if not overlay or not window_thread(overlay, C.byref(pid)) or pid.value != os.getpid():
+        return False
+    target = window_below(overlay, point)
+    if not target:
+        return False
+    window = root_window(target, 2) or target
+    name = C.create_unicode_buffer(64)
+    if window_class(window, name, len(name)) and name.value.startswith('Chrome_WidgetWin_'):
+        point = chromium_wheel_point(window, overlay, point)
+    position = (point.x & 0xffff) | ((point.y & 0xffff) << 16)
+    return bool(post_message(target, message.message, message.wParam, C.c_int32(position).value))

@@ -113,20 +113,22 @@ class AppIdentity:
     def windows_icon(self, cache):
         if self.icon is None or not self.icon.is_file():
             return None
-        if self.icon.suffix.lower() in ('.ico', '.exe'):
+        if self.icon.suffix.lower() == '.exe':
             return self.icon
-        if self.icon.suffix.lower() != '.png':
+        if self.icon.suffix.lower() not in ('.ico', '.png'):
             return None
+        from PySide6.QtCore import QSize, Qt
+        from PySide6.QtGui import QImageReader
+
+        reader = QImageReader(str(self.icon))
+        if self.icon.suffix.lower() == '.ico':
+            return self.icon if not reader.read().isNull() else None
         with self.icon.open('rb') as source:
             fingerprint = file_digest(source, 'sha256').hexdigest()
         target = cache / (fingerprint + '.ico')
         if target.is_file():
             return target
 
-        from PySide6.QtCore import QSize, Qt
-        from PySide6.QtGui import QImageReader
-
-        reader = QImageReader(str(self.icon))
         size = reader.size()
         if not size.isValid():
             return None

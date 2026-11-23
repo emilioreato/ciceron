@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date
 from pathlib import Path
 import calendar
+from contextlib import contextmanager
 import csv
 import io
 import json
@@ -16,6 +17,7 @@ STYLES = ("V1", "V2", "V3")
 MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 DATE_INPUT = re.compile(r"\s*([0-9]{1,2})[\s./-]+([0-9]{1,2})(?:[\s./-]+([0-9]{4}))?\s*")
 LEGACY_HEADER = ("dd-mm,nombres*", "dd-mm,nombres", "dd-mm,nombres(optional)")
+CSV_HEADER = ("fecha", "nombre")
 NAME_LIMIT = 100
 
 
@@ -96,7 +98,7 @@ def same_person(left, right):
             and (left.year == right.year or None in (left.year, right.year)))
 
 
-def legacy_entries(path):
+def read_csv(path):
     if path.stat().st_size > 5 * 1024 * 1024:
         raise ValueError("El CSV supera los 5 MB.")
     raw = path.read_bytes()
@@ -105,24 +107,43 @@ def legacy_entries(path):
     except UnicodeDecodeError:
         contents = raw.decode("cp1252")
     found = []
+    portable = None
     seen_valid_date = False
     for number, row in enumerate(csv.reader(io.StringIO(contents, newline=""), strict=True), 1):
         if not row or not any(cell.strip() for cell in row):
             continue
-        if not seen_valid_date and (row[0].strip().casefold() in LEGACY_HEADER
+        if portable is None:
+            portable = tuple(cell.strip().casefold() for cell in row) == CSV_HEADER
+            if portable:
+                continue
+        if not portable and not seen_valid_date and (row[0].strip().casefold() in LEGACY_HEADER
                 or (row[0].strip().casefold() == "dd-mm" and len(row) > 1)):
             continue
         try:
             parts = parse_date(row[0])
-            if parts[2] is not None:
-                raise ValueError("El archivo original guarda solo día y mes.")
-            found.extend(Birthday.new(name, parts) for name in row[1:] if name.strip())
+            if portable:
+                if len(row) != 2:
+                    raise ValueError("Se esperaban dos columnas: fecha y nombre.")
+                found.append(Birthday.new(row[1], parts))
+            else:
+                if parts[2] is not None:
+                    raise ValueError("El archivo original guarda solo día y mes.")
+                found.extend(Birthday.new(name, parts) for name in row[1:] if name.strip())
         except ValueError as error:
             raise ValueError(f"Fila {number} del CSV. {error}") from None
         seen_valid_date = True
-    if not seen_valid_date:
+    if not portable and not seen_valid_date:
         raise ValueError("No encontré fechas en el formato de Happy Birthday.")
     return found
+
+
+def write_csv(path, entries):
+    if path.suffix.casefold() != ".csv":
+        raise ValueError("Elegí un archivo con extensión .csv.")
+    with atomic_output(path, encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(CSV_HEADER)
+        writer.writerows((item.input_date, item.name) for item in entries)
 
 
 def merge_legacy(current, incoming):
@@ -204,13 +225,19 @@ def save(path, state):
                    unnamed_ids=[item.id for item in state.entries if not item.name],
                    notified_day=state.notified_day, notified_ids=state.notified_ids,
                    notification_history=dict(state.history))
+    with atomic_output(path, encoding="utf-8") as stream:
+        json.dump(content, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+
+
+@contextmanager
+def atomic_output(path, *, encoding, newline=None):
     temporary = None
     try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".cumples-",
-                                suffix=".tmp", delete=False) as stream:
+        with NamedTemporaryFile(mode="w", encoding=encoding, newline=newline, dir=path.parent,
+                                prefix=".cumples-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(content, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
+            yield stream
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

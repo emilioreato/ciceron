@@ -1,6 +1,6 @@
 # Instalar Cicerón en Windows
 
-La versión desde fuentes usa Python 3.12 para Windows con el lanzador `py`. Si falta y WinGet está disponible, el instalador te ofrece instalarlo.
+La instalación desde fuentes acepta CPython estable de 64 bits, versiones 3.12 a 3.14. Busca los intérpretes disponibles en el sistema y prefiere la versión compatible más reciente; crea el entorno de Cicerón dentro de `Aplicacion\.entornos\` sin instalar paquetes globales. Python 3.15 aún no se usa porque `dxcam` no publica una rueda para esa versión. Si no hay un Python compatible o no se puede crear el entorno, instala Python 3.14.10, con la huella oficial verificada, en `Aplicacion\.runtime\` y lo usa solo para esta copia. El intérprete local no se añade al `PATH`.
 
 | Quiero… | Qué ejecutar |
 | --- | --- |
@@ -11,7 +11,7 @@ La versión desde fuentes usa Python 3.12 para Windows con el lanzador `py`. Si 
 | Recuperar la revisión anterior | `Aplicacion\Recuperar version anterior.bat` |
 | Desinstalar | `Desinstalar.bat` o su copia dentro de `Aplicacion\` |
 
-La primera instalación prepara las dependencias de `requirements-runtime.txt` en un entorno de Python dentro de `Aplicacion\.entornos\`. Puede necesitar Internet en ese momento. El pequeño lanzador de Windows se genera con .NET Framework la primera vez y se reutiliza entre revisiones. Ejecuta el centro con Python desde `Aplicacion\_internal\src\ciceron.pyw`. Al abrir Cicerón se usa el entorno ya preparado. Puedes seguir usando una distribución autocontenida con `Instalar.bat -Empaquetado` desde un paquete preparado.
+La primera instalación prepara las dependencias fijadas en `requirements-runtime.txt` en un entorno de Python dentro de `Aplicacion\.entornos\`. Puede necesitar Internet para descargar dependencias. El pequeño lanzador de Windows se genera con .NET Framework la primera vez y se reutiliza entre revisiones. Ejecuta el centro con Python desde `Aplicacion\_internal\src\ciceron.pyw`. Al abrir Cicerón se usa el entorno ya preparado. Puedes seguir usando una distribución autocontenida con `Instalar.bat -Empaquetado` desde un paquete preparado.
 
 ## Actualizar, mover y recuperar
 

@@ -1,11 +1,16 @@
-"""Cicerón renders the settings declared by an installed package."""
-from concurrent.futures import ThreadPoolExecutor
+"""Import, export and settings for installed Cicerón apps."""
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit,
-                               QMessageBox, QProgressDialog, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
-from app_packages import text_setting_limit
+                               QFileDialog, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+from app_packages import PACKAGE_EXT, PACKAGE_EXTENSIONS, text_setting_limit
 from center_ui import GlassDialog, PreferenceBox, panel
+from data_ui import run_io
+
+
+ZIP_FILTER = 'Archivo ZIP (*.zip)'
+APP_ARCHIVE_FILTERS = f'App de Cicerón (*.ciceron);;{ZIP_FILTER}'
 
 
 def install_packages(parent, store, paths):
@@ -14,28 +19,63 @@ def install_packages(parent, store, paths):
         for path in paths:
             try:
                 status, spec = store.install(path)
-                results.append(f"{spec['name']} {spec['version']} · {status}")
             except (OSError, ValueError) as error:
-                results.append(f"{path.name} · {error}")
+                results.append((path, None, str(error)))
+            else:
+                results.append((path, spec, status))
         return results
 
-    progress = QProgressDialog(parent)
-    progress.setWindowTitle('Importar aplicaciones')
-    progress.setLabelText('Validando e instalando paquetes…')
-    progress.setRange(0, 0)
-    progress.setCancelButton(None)
-    progress.setMinimumDuration(0)
-    timer = QTimer(progress)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        job = executor.submit(install)
-        timer.timeout.connect(lambda: progress.accept() if job.done() else None)
-        timer.start(40)
-        if not job.done():
-            progress.exec()
-        timer.stop()
-        result = job.result()
-    progress.deleteLater()
-    return result
+    return run_io(parent, 'Verificando e instalando las apps…', install)
+
+
+def app_message(parent, title, text, *, warning=False):
+    icon = QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information
+    dialog = QMessageBox(icon, title, '', QMessageBox.StandardButton.Ok, parent)
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    dialog.setText(text)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def export_package(parent, store, spec):
+    filename, selected_filter = QFileDialog.getSaveFileName(
+        parent, f'Exportar {spec["name"]}', f'{spec["id"]}-{spec["version"]}', APP_ARCHIVE_FILTERS)
+    if not filename:
+        return
+    output = Path(filename)
+    if output.suffix.lower() not in PACKAGE_EXTENSIONS:
+        suffix = '.zip' if selected_filter == ZIP_FILTER else PACKAGE_EXT
+        output = output.with_name(output.name + suffix)
+        if output.exists():
+            answer = QMessageBox.question(parent, 'Reemplazar archivo', f'¿Reemplazar «{output.name}»?',
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+    try:
+        run_io(parent, 'Preparando la app para exportar…', lambda: store.export_app(spec['id'], output))
+    except (OSError, ValueError) as error:
+        app_message(parent, 'No se pudo exportar la app', str(error), warning=True)
+    else:
+        app_message(parent, 'App exportada', f'Se guardó «{output.name}». Los datos y ajustes personales '
+                    'se pueden trasladar desde Ajustes → Datos.')
+
+
+def confirm_uninstall(parent, name):
+    dialog = QMessageBox(parent)
+    dialog.setWindowTitle('Desinstalar app')
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    dialog.setText(f'¿Desinstalar «{name}»?')
+    dialog.setInformativeText('La app se quitará de Cicerón. Tus datos y ajustes quedarán guardados '
+                              'para cuando vuelvas a instalarla.')
+    remove = dialog.addButton('Desinstalar', QMessageBox.ButtonRole.DestructiveRole)
+    cancel = dialog.addButton('Cancelar', QMessageBox.ButtonRole.RejectRole)
+    dialog.setDefaultButton(cancel)
+    dialog.setEscapeButton(cancel)
+    dialog.exec()
+    confirmed = dialog.clickedButton() is remove
+    dialog.deleteLater()
+    return confirmed
 
 
 def edit_settings(parent, store, app):

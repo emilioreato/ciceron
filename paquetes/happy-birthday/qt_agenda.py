@@ -9,12 +9,12 @@ import time
 import traceback
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QLocale, QPoint,
-                            QPropertyAnimation, QRect, QSize, Qt, QTimer)
+                            QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer)
 from PySide6.QtGui import QBrush, QColor, QIcon, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHeaderView,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QPushButton, QTableWidget,
-                               QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
+                               QScrollArea, QStyle, QStyledItemDelegate, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 from miniapp_ui import MiniappDialog, panel, stylesheet
 if __package__:
@@ -25,12 +25,24 @@ else:
     import windows_tray
 
 Birthday, clean_name, days_in_year, fold = model.Birthday, model.clean_name, model.days_in_year, model.fold
-legacy_entries, load, merge_legacy, parse_date = model.legacy_entries, model.load, model.merge_legacy, model.parse_date
+load, merge_legacy, parse_date = model.load, model.merge_legacy, model.parse_date
 pending_today, record_notifications = model.pending_today, model.record_notifications
 same_person, save, upcoming = model.same_person, model.save, model.upcoming
 Tray, activate_existing, bring_to_front = windows_tray.Tray, windows_tray.activate_existing, windows_tray.bring_to_front
 
 HERE = Path(__file__).resolve().parent
+FORM_EXAMPLES = (
+    ('8-9-2004', 'Gabriel Jiménez'),
+    ('14-2-1998', 'Lucía Morales'),
+    ('22-7-1995', 'Martín Vega'),
+    ('5-12', 'Sofía Herrera'),
+    ('29-2-2000', 'Diego Navarro'),
+    ('17-4', 'Valentina Ruiz'),
+    ('3-10-1992', 'Tomás Romero'),
+    ('26-6-2001', 'Camila Torres'),
+    ('11-1', 'Nicolás Castro'),
+    ('19-11-1997', 'Elena Flores'),
+)
 
 
 def action(layout, text, callback, role=''):
@@ -41,9 +53,16 @@ def action(layout, text, callback, role=''):
     return button
 
 
+def agenda_heading(role, text):
+    heading = panel(role, text)
+    heading.setProperty('plainMaterial', True)
+    return heading
+
+
 class BirthdayList(QListWidget):
     def __init__(self):
         super().__init__()
+        self.setProperty('controlMaterial', True)
         self.setViewMode(QListView.ViewMode.ListMode)
         self.setFlow(QListView.Flow.TopToBottom)
         self.setWrapping(False)
@@ -63,6 +82,31 @@ class BirthdayList(QListWidget):
 class MonthTable(QTableWidget):
     def wheelEvent(self, event):
         event.ignore()
+
+
+TODAY_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class CalendarDayDelegate(QStyledItemDelegate):
+    def __init__(self, parent, accent):
+        super().__init__(parent)
+        self.accent = accent
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.data(TODAY_ROLE):
+            # The regular selection color would cover today's highlight on open.
+            option.state &= ~QStyle.StateFlag.State_Selected
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if index.data(TODAY_ROLE):
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(self.accent)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(option.rect).adjusted(3, 1, -3, -1), 4, 4)
+            painter.restore()
 
 
 class BirthdayRow(QWidget):
@@ -125,12 +169,15 @@ class Agenda(MiniappDialog):
         self.resize(510, 355)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 20)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(8)
         header = QHBoxLayout()
-        header.addWidget(panel('title', 'Happy Birthday'))
+        header.setSpacing(8)
+        header.addWidget(agenda_heading('title', 'Happy Birthday'))
         header.addStretch()
-        action(header, 'Almanaque', self.open_year)
+        action(header, 'Almanaque', self.open_year).setFixedHeight(34)
         more = action(header, 'Más', lambda: None, 'quiet')
+        more.setFixedHeight(34)
         more.setStyleSheet("""
             QPushButton { padding-right: 23px; }
             QPushButton::menu-indicator {
@@ -140,6 +187,7 @@ class Agenda(MiniappDialog):
         """)
         menu = QMenu(more)
         menu.addAction('Importar CSV…', self.import_csv)
+        menu.addAction('Exportar CSV…', self.export_csv)
         if host is None:
             self.autostart = menu.addAction('Iniciar con Windows')
             self.autostart.setCheckable(True)
@@ -152,7 +200,7 @@ class Agenda(MiniappDialog):
         layout.addLayout(header)
 
         form_heading = QHBoxLayout()
-        form_heading.addWidget(panel('heading', 'Nuevo cumpleaños'))
+        form_heading.addWidget(agenda_heading('heading', 'Nuevo cumpleaños'))
         form_heading.addStretch()
         self.feedback = panel('muted', '')
         self.feedback.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -163,11 +211,16 @@ class Agenda(MiniappDialog):
         form_heading.addWidget(self.feedback)
         layout.addLayout(form_heading)
         form = QHBoxLayout()
-        self.day = QLineEdit(placeholderText='Ej. 8-9-2004')
+        form.setSpacing(8)
+        self.day = QLineEdit()
         self.day.setAccessibleName('Fecha de cumpleaños')
         self.day.setToolTip('Día-mes-año o día-mes. También acepta barras, puntos o espacios.')
-        self.name = QLineEdit(placeholderText='Ej. Gabriel')
+        self.name = QLineEdit()
         self.name.setAccessibleName('Nombre')
+        self.example_index = 0
+        self.set_example()
+        self.example_timer = QTimer(self, interval=5_000)
+        self.example_timer.timeout.connect(self.next_example)
         form.addWidget(self.day, 3)
         form.addWidget(self.name, 3)
         self.submit_button = action(form, 'Añadir', self.submit, 'primary')
@@ -176,15 +229,20 @@ class Agenda(MiniappDialog):
         self.feedback_timer = QTimer(self, singleShot=True)
         self.feedback_timer.timeout.connect(lambda: self.set_feedback(''))
 
-        layout.addWidget(panel('heading', 'Próximos cumpleaños'))
+        layout.addWidget(agenda_heading('heading', 'Próximos cumpleaños'), alignment=Qt.AlignmentFlag.AlignLeft)
         self.search = QLineEdit()
         self.search.setAccessibleName('Buscar cumpleaños')
+        self.search.setPlaceholderText('Buscar cumpleaños')
+        for control in (self.day, self.name, self.submit_button, self.search):
+            control.setFixedHeight(34)
         layout.addWidget(self.search)
         self.rows = BirthdayList()
         self.rows.setAccessibleName('Cumpleaños próximos')
         layout.addWidget(self.rows, 1)
-        self.empty = panel('muted', '')
-        layout.addWidget(self.empty)
+        self.empty = agenda_heading('muted', '')
+        self.empty.setMinimumHeight(36)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.empty, 1)
         self.rows.currentItemChanged.connect(lambda *_: self.update_actions())
         self.search.textChanged.connect(self.render)
         self.day.returnPressed.connect(self.submit)
@@ -313,7 +371,8 @@ class Agenda(MiniappDialog):
             )
             self.rows.setItemWidget(row, row_widget)
             rows_rendered += 1
-        self.empty.setText('No hay resultados.' if needle else 'Todavía no hay cumpleaños guardados.')
+        self.search.setVisible(bool(self.records.entries))
+        self.empty.setText('No hay resultados.' if needle and self.records.entries else 'Todavía no hay cumpleaños guardados.')
         self.empty.setVisible(self.rows.count() == 0)
         self.rows.setVisible(self.rows.count() != 0)
         self.update_actions()
@@ -336,12 +395,24 @@ class Agenda(MiniappDialog):
             self.day.setFocus()
         self.set_feedback('')
 
+    def set_example(self):
+        day, name = FORM_EXAMPLES[self.example_index]
+        self.day.setPlaceholderText(f'Ej. {day}')
+        self.name.setPlaceholderText(f'Ej. {name}')
+
+    def next_example(self):
+        if self.editing is None and not self.day.text() and not self.name.text() and not self.isMinimized():
+            self.example_index = (self.example_index + 1) % len(FORM_EXAMPLES)
+            self.set_example()
+
     def showEvent(self, event):
         super().showEvent(event)
         QApplication.instance().installEventFilter(self)
+        self.example_timer.start()
 
     def hideEvent(self, event):
         QApplication.instance().removeEventFilter(self)
+        self.example_timer.stop()
         self.set_feedback('')
         if self.editing is not None or self.selected() is not None:
             self.clear_form(focus=False)
@@ -404,7 +475,7 @@ class Agenda(MiniappDialog):
         if not path:
             return
         try:
-            rows = legacy_entries(Path(path))
+            rows = model.read_csv(Path(path))
         except (OSError, ValueError, csv.Error) as error:
             self.set_feedback(str(error))
             return
@@ -420,6 +491,21 @@ class Agenda(MiniappDialog):
             self.set_feedback(f'Importados: {len(merged)-before} · Duplicados: {skipped}')
             self.render()
             self.check_reminders()
+
+    def export_csv(self):
+        if not self.records.entries:
+            self.set_feedback('Todavía no hay cumpleaños para exportar.')
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Exportar cumpleaños', 'cumpleanos.csv', 'Archivos CSV (*.csv)')
+        if not path:
+            return
+        try:
+            model.write_csv(Path(path), self.records.entries)
+        except (OSError, ValueError, csv.Error) as error:
+            self.set_feedback(f'No se pudo exportar. {error}')
+            return
+        self.set_feedback(f'Exportados: {len(self.records.entries)}', timeout=4500)
 
     def open_year(self, selected=None):
         if getattr(self, 'year_dialog', None) is not None:
@@ -481,6 +567,11 @@ class Agenda(MiniappDialog):
         if self.current_day != today:
             self.current_day = today
             self.render()
+            calendar = getattr(self, 'year_dialog', None)
+            if calendar is not None:
+                selected = calendar.selected
+                calendar.refresh_dates(selected.year)
+                calendar.show_date(selected)
         for day, entries in list(self.receipts.items()):
             if self.commit(record_notifications(self.records, day, entries)):
                 del self.receipts[day]
@@ -534,27 +625,32 @@ class Agenda(MiniappDialog):
 
 
 class Year(QDialog):
-    def __init__(self, agenda, selected):
-        super().__init__(agenda, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+    def __init__(self, parent, selected, *, select_date=None):
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setObjectName('yearOverlay')
-        self.agenda = agenda
+        self.select_date = select_date
+        self.agenda = parent if select_date is None else None
         self.setWindowTitle('Almanaque')
-        screen = agenda.screen()
+        screen = parent.screen()
         self.work = screen.availableGeometry()
         self.setScreen(screen)
         self.setGeometry(self.work)
         self.snapshot = QImage()
-        self.origin = agenda.window().frameGeometry().translated(-self.work.topLeft())
+        self.origin = parent.window().frameGeometry().translated(-self.work.topLeft())
 
         work = self.work
         width = min(work.width() - 24, max(640, round(min(1360, work.width() - 28) * .76)))
         height = min(work.height() - 24, max(360, round(min(880, work.height() - 28) * .78)))
-        dark = agenda.host.center.window.dark if agenda.host else agenda.dark
+        dark = (self.agenda.host.center.window.dark if self.agenda and self.agenda.host else
+                getattr(parent.window(), 'dark', getattr(parent, 'dark', False)))
         self.setStyleSheet(stylesheet(dark, False, neutral=True))
         self.card = QFrame(self)
         self.card.setObjectName('card')
         self.destination = QRect((work.width() - width) // 2, (work.height() - height) // 2, width, height)
+        if self.select_date is not None:
+            self.setGeometry(self.destination.translated(work.topLeft()))
+            self.destination.moveTo(0, 0)
         self.card.setGeometry(self.destination)
         self.content = QWidget(self.card)
         card_layout = QVBoxLayout(self.card)
@@ -573,7 +669,7 @@ class Year(QDialog):
         following = action(header, '+', lambda: self.change(1))
         following.setAccessibleName('Año siguiente')
         today = action(header, 'Hoy', lambda: self.show_date(date.today()))
-        close = action(header, '×', self.accept)
+        close = action(header, '×', self.reject if self.select_date else self.accept)
         close.setAccessibleName('Cerrar almanaque')
         for button, button_width in ((previous, 26), (following, 26), (today, 42), (close, 27)):
             button.setFixedSize(button_width, 26)
@@ -602,11 +698,12 @@ class Year(QDialog):
             tile.setSpacing(5)
             tile.addWidget(panel('heading', spanish.monthName(index + 1).capitalize()))
             table = MonthTable(6, 7)
+            table.setItemDelegate(CalendarDayDelegate(table, self.accent))
             table.setHorizontalHeaderLabels(('Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'))
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             table.horizontalHeader().setMinimumSectionSize(15)
             table.verticalHeader().hide()
-            cell_height = 17
+            cell_height = 22 if self.select_date else 17
             table.verticalHeader().setDefaultSectionSize(cell_height)
             table.verticalHeader().setMinimumSectionSize(cell_height)
             for row in range(6):
@@ -620,13 +717,61 @@ class Year(QDialog):
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             table.itemSelectionChanged.connect(lambda t=table: self.select_item(t))
             table.itemClicked.connect(lambda item, t=table: self.pick_day(t, item))
+            if self.select_date is not None:
+                table.itemActivated.connect(lambda item: self.confirm_date(item.data(Qt.ItemDataRole.UserRole)))
             tile.addWidget(table)
             self.months.append(table)
             months.addLayout(tile, index // columns, index % columns)
-        layout.addWidget(grid, 1)
+        if self.select_date is not None:
+            self.month_scroll = QScrollArea()
+            self.month_scroll.setWidgetResizable(True)
+            self.month_scroll.setWidget(grid)
+            layout.addWidget(self.month_scroll, 1)
+            footer = QHBoxLayout()
+            footer.addStretch()
+            confirm = action(footer, 'Usar fecha', lambda: self.confirm_date(self.selected), 'primary')
+            confirm.setAutoDefault(False)
+            layout.addLayout(footer)
+        else:
+            layout.addWidget(grid, 1)
         self.show_date(selected)
 
+    def place_by(self, anchor):
+        bounds = anchor.screen().availableGeometry().adjusted(12, 12, -12, -12)
+        trigger = QRect(anchor.mapToGlobal(QPoint()), anchor.size()).adjusted(-8, -8, 8, 8)
+        size = self.destination.size()
+        placement = QRect(QPoint(), size)
+        placement.moveCenter(bounds.center())
+        if placement.intersects(trigger):
+            left = trigger.left() - bounds.left()
+            right = bounds.right() - trigger.right()
+            above = trigger.top() - bounds.top()
+            below = bounds.bottom() - trigger.bottom()
+            if max(left, right) >= size.width():
+                if left >= right:
+                    placement.moveRight(trigger.left() - 1)
+                else:
+                    placement.moveLeft(trigger.right() + 1)
+            elif max(above, below) >= 260:
+                placement.setHeight(min(size.height(), max(above, below)))
+                if above >= below:
+                    placement.moveBottom(trigger.top() - 1)
+                else:
+                    placement.moveTop(trigger.bottom() + 1)
+            else:
+                placement.setWidth(min(size.width(), max(left, right)))
+                if left >= right:
+                    placement.moveRight(trigger.left() - 1)
+                else:
+                    placement.moveLeft(trigger.right() + 1)
+        self.setGeometry(placement)
+        self.card.setGeometry(self.rect())
+
     def showEvent(self, event):
+        if self.select_date is not None:
+            super().showEvent(event)
+            self.month_scroll.ensureWidgetVisible(self.months[self.selected.month - 1], 8, 8)
+            return
         preview = animation = None
         try:
             super().showEvent(event)
@@ -701,8 +846,9 @@ class Year(QDialog):
 
     def mousePressEvent(self, event):
         if not self.card.geometry().contains(event.position().toPoint()):
-            self.agenda.trace('calendar-dismiss-outside', card_x=self.card.x(), card_y=self.card.y(),
-                              card_width=self.card.width(), card_height=self.card.height())
+            if self.agenda is not None:
+                self.agenda.trace('calendar-dismiss-outside', card_x=self.card.x(), card_y=self.card.y(),
+                                  card_width=self.card.width(), card_height=self.card.height())
             QToolTip.hideText()
             self.reject()
             event.accept()
@@ -715,7 +861,13 @@ class Year(QDialog):
             if 1 <= year <= 9999:
                 self.show_date(date(year, self.selected.month, 1))
         except Exception:
+            if self.agenda is None:
+                raise
             self.agenda.trace_exception('calendar-year-change-error')
+
+    def confirm_date(self, day):
+        self.select_date(day)
+        self.accept()
 
     def pick_day(self, table, item):
         if item.toolTip():
@@ -732,6 +884,8 @@ class Year(QDialog):
                 if day != self.selected:
                     self.show_date(day)
             except Exception:
+                if self.agenda is None:
+                    raise
                 self.agenda.trace_exception('calendar-day-select-error')
 
     def show_date(self, selected):
@@ -747,7 +901,9 @@ class Year(QDialog):
         self.months[selected.month - 1].setCurrentCell(row, column)
 
     def refresh_dates(self, year):
-        if self.agenda.host is not None:
+        if self.agenda is None:
+            events = {}
+        elif self.agenda.host is not None:
             events = self.agenda.host.calendar_days(year)
         else:
             events = {day: [entry.label for entry in entries]
@@ -764,7 +920,10 @@ class Year(QDialog):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 item.setData(Qt.ItemDataRole.UserRole, value)
                 item.setData(Qt.ItemDataRole.AccessibleTextRole, f'{value:%d-%m-%Y}')
-                if names or column >= 5 or value == today:
+                if value == today:
+                    item.setData(TODAY_ROLE, True)
+                    item.setForeground(QBrush(self.accent))
+                elif names or column >= 5:
                     item.setForeground(QBrush(self.accent))
                 if names or value == today:
                     font = table.font()

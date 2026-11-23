@@ -1,8 +1,10 @@
 """Refract live desktop pixels through the controls of a native Qt window."""
 
+from time import monotonic
+
 from OpenGL import GL
 from OpenGL.GL import shaders
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
@@ -10,8 +12,10 @@ from PySide6.QtWidgets import (
     QPushButton, QStyle, QStyleOptionButton, QWidget
 )
 
-from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADIUS
-from gpu_lens import (CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS, EDGE_OPTICS, VERTEX,
+from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, LibraryBanner, V3_CONTROL_RADIUS
+from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_GAUSSIAN_BACKGROUND,
+                      CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
+                      EDGE_OPTICS, VERTEX,
                       backdrop_is_dark, backdrop_is_light,
                       compile_lens, paint_optic)
 from lens_capture import WindowBackdropCapture
@@ -120,7 +124,6 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
     v4_window = ui_version == 'v4'
     width, height = layer.width(), layer.height()
     sx, sy = physical[0] / rect.width(), physical[1] / rect.height()
-    viewport = GL.glGetIntegerv(GL.GL_VIEWPORT)
 
     def scissor(clip):
         GL.glScissor(round(clip.x()*viewport[2]/width),
@@ -138,12 +141,13 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
         paint_optic(program, uniforms, w*sx, region, QPointF(), 0,
                     ((x,bottom),(right,bottom),(right,y),(x,y)), body_height=h*sy,
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
-                    clear_mode=mode, glass_tone=float(light), glass_opacity=opacity,
-                    glass_mix=glass_mix, provisional=provisional)
-    window_mode = CLEAR_MODE_GAUSSIAN_FROST if v4_window else CLEAR_MODE_LIQUID_GLASS
+                    clear_mode=mode, glass_tone=float(light), glass_opacity=opacity, glass_mix=glass_mix,
+                    provisional=provisional)
+    window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
     draw(rect, radius, window_mode)
     if not controls:
         return
+    viewport = GL.glGetIntegerv(GL.GL_VIEWPORT)
     GL.glEnable(GL.GL_SCISSOR_TEST)
     blend_was_enabled = GL.glIsEnabled(GL.GL_BLEND)
     GL.glEnable(GL.GL_BLEND)
@@ -151,8 +155,11 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
     text_surfaces = []
     try:
         for widget in owner.findChildren(QWidget):
+            if widget.property('materialPart') or widget.property('plainMaterial'):
+                continue
+            material = bool(widget.property('controlMaterial'))
             if not isinstance(widget, (AppCardIdentity, QLabel, QAbstractButton, QLineEdit,
-                                       QComboBox, QAbstractSpinBox, QPlainTextEdit)):
+                                       QComboBox, QAbstractSpinBox, QPlainTextEdit)) and not material:
                 continue
             if widget.window() != owner.window() or not widget.isVisible() or not widget.width() or not widget.height():
                 continue
@@ -160,11 +167,11 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                 continue
             grouped = isinstance(widget, AppCardIdentity)
             is_label = isinstance(widget, (QLabel, QCheckBox))
-            checkbox_control = isinstance(widget, QCheckBox)
             if is_label and isinstance(widget.parentWidget(), AppCardIdentity):
                 continue
-            is_text = grouped or (is_label and not checkbox_control)
-            area = glass_text_rect(widget) if is_label and not checkbox_control else widget.rect()
+            text_label = isinstance(widget, QLabel) and not material
+            is_text = grouped or text_label
+            area = glass_text_rect(widget) if text_label else widget.rect()
             if area.isEmpty():
                 continue
             area.translate(widget.mapTo(owner, QPoint()))
@@ -181,11 +188,11 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                 text_surfaces.append((area, clip, APP_CARD_IDENTITY_RADIUS if grouped else 12))
                 continue
             scissor(clip)
-            control_mode = CLEAR_MODE_GAUSSIAN_FROST if v3_controls else (3 if frost else 2)
-            draw(QRectF(area), V3_CONTROL_RADIUS, control_mode)
+            control_mode = CLEAR_MODE_GAUSSIAN_FROST if v3_controls or v4_window else (3 if frost else 2)
+            draw(QRectF(area), 24 if isinstance(widget, LibraryBanner) else V3_CONTROL_RADIUS, control_mode)
         for area, clip, corner in text_surfaces:
             scissor(clip)
-            draw(QRectF(area), corner, 5 if light else 4)
+            draw(QRectF(area), corner, CLEAR_MODE_GAUSSIAN_FROST)
     finally:
         if not blend_was_enabled:
             GL.glDisable(GL.GL_BLEND)
@@ -214,6 +221,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.capture_source = None
         self.dark = False
         self.light = None
+        self.pending_tone_since = None
         self.floating_panel = False
         self.transparency = 0.0
         self.timer = QTimer(self)
@@ -222,6 +230,12 @@ class GlassBackdrop(QOpenGLWidget):
         self.capture_hwnd = None
         self.ready = False
         self.hide()
+        window.installEventFilter(self)
+
+    def eventFilter(self, owner, event):
+        if event.type() == QEvent.Type.Resize and self.isVisible():
+            self.setGeometry(owner.rect())
+        return super().eventFilter(owner, event)
 
     def initializeGL(self):
         try:
@@ -258,7 +272,11 @@ class GlassBackdrop(QOpenGLWidget):
         if self.error or not self.isValid():
             self.stop()
             return
-        self.capture_source = WindowBackdropCapture()
+        try:
+            self.capture_source = WindowBackdropCapture()
+        except (OSError, RuntimeError):
+            self.stop()
+            return
         self.ready = False
         self.timer.start(self.capture_interval())
         self.refresh()
@@ -277,6 +295,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.hide()
         self.frame = None
         self.light = None
+        self.pending_tone_since = None
         source, self.capture_source = self.capture_source, None
         if source is not None:
             source.close()
@@ -289,7 +308,6 @@ class GlassBackdrop(QOpenGLWidget):
         if owner.isMinimized() or not owner.isVisible():
             self.stop()
             return
-        self.setGeometry(owner.rect())
         interval = self.capture_interval()
         if self.timer.interval() != interval:
             self.timer.setInterval(interval)
@@ -307,17 +325,26 @@ class GlassBackdrop(QOpenGLWidget):
         if hwnd != self.capture_hwnd or bounds != client_bounds(hwnd):
             return
         if frame is not self.frame:
-            changed = self.set_frame(frame)
+            changed = self.set_frame(frame, stabilize=True)
+            if changed is None:
+                return
             if not self.ready or changed:
                 self.ready = True
                 self.on_ready(True)
             self.update()
 
-    def set_frame(self, frame):
+    def set_frame(self, frame, *, stabilize=False):
         # Keep the visual treatment in step with this captured frame. A stale
         # tone briefly makes dark captures look washed out.
         light = backdrop_is_light(frame, self.light)
         changed = light != self.light
+        if stabilize and self.light is not None and changed:
+            now = monotonic()
+            if self.pending_tone_since is None:
+                self.pending_tone_since = now
+            if now - self.pending_tone_since < BACKDROP_TONE_SETTLE_SECONDS:
+                return None
+        self.pending_tone_since = None
         self.frame = frame
         self.texture_dirty = True
         self.light = light
@@ -337,7 +364,7 @@ class GlassBackdrop(QOpenGLWidget):
                 items.append((widget, .86 if active else .72))
         for kind in (QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit):
             for widget in owner.findChildren(kind):
-                if widget.window() is owner and widget.isVisible():
+                if widget.window() is owner and widget.isVisible() and not widget.property('materialPart'):
                     items.append((widget, .68))
         for widget, material in items:
             area = QRect(widget.mapTo(owner, QPoint()), widget.size())
@@ -362,8 +389,9 @@ class GlassBackdrop(QOpenGLWidget):
     def paintGL(self):
         pure = getattr(self, 'pure', False)
         dark = backdrop_is_dark(self.dark, self.light)
-        base = 0.0 if pure else (0.14 if dark else 0.94)
-        GL.glClearColor(base, base, base, float(not pure and not self.floating_panel))
+        opaque = self.frame is not None and not pure and not self.floating_panel
+        base = (0.14 if dark else 0.94) if opaque else 0.0
+        GL.glClearColor(base, base, base, float(opaque))
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         if self.frame is None or self.program is None:
             return
