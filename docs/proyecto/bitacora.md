@@ -13,6 +13,10 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 24 de noviembre de 2026 · Base local del asistente
+
+Se habilitó una prueba opcional para separar consulta, nota y contexto elegido antes de integrar audio o IA remota. El cuaderno conserva las entradas locales y permite exportar una selección para continuar en otra aplicación. [Alcance implementado y fases de la propuesta](asistente-ia.md#base-experimental--24-de-noviembre-de-2026)
+
 ### 23 de noviembre de 2026 · Asistente IA
 
 El asistente se plantea como acceso rápido para preguntar por voz y reunir ideas y hallazgos. La escucha se activa por acción del usuario. El material reunido se puede llevar a ChatGPT para continuar el trabajo. La implementación y la elección del proveedor quedan para evaluación después de la actualización en curso. [Visión, investigación y fases propuestas](asistente-ia.md)

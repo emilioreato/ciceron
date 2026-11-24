@@ -661,7 +661,7 @@ class CalendarBackdrop(QWidget):
 
 
 class Year(QDialog):
-    def __init__(self, parent, selected, *, select_date=None):
+    def __init__(self, parent, selected, *, select_date=None, events_for_year=None, reserve_right=0, motion=True):
         flags = Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
         if select_date is None:
             flags |= Qt.WindowType.WindowStaysOnTopHint
@@ -669,7 +669,9 @@ class Year(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setObjectName('yearOverlay')
         self.select_date = select_date
-        self.agenda = parent if select_date is None else None
+        self.agenda = parent if select_date is None and events_for_year is None else None
+        self.events_for_year = events_for_year
+        self.motion = motion
         self.setWindowTitle('Almanaque')
         screen = parent.screen()
         self.work = screen.availableGeometry()
@@ -677,10 +679,17 @@ class Year(QDialog):
         self.glass_snapshot = QImage()
         self.companions = []
         self.watched_screens = []
+        if self.agenda is not None and self.agenda.host is not None:
+            dock = getattr(self.agenda.host.center, 'dock', None)
+            if dock is not None and dock.isVisible() and dock.current_screen() is screen:
+                reserve_right = dock.width()
+        self.reserve_right = reserve_right
         self.setScreen(screen)
         self.setGeometry(self.work)
 
-        work = self.work
+        work = QRect(self.work)
+        if reserve_right and work.width() - reserve_right >= 260:
+            work.adjust(0, 0, -reserve_right, 0)
         width = min(work.width() - 24, max(640, round(min(1360, work.width() - 28) * .76)))
         height = min(work.height() - 24, max(360, round(min(880, work.height() - 28) * .78)))
         dark = self.agenda is not None or getattr(parent.window(), 'dark', getattr(parent, 'dark', False))
@@ -783,6 +792,8 @@ class Year(QDialog):
 
     def place_by(self, anchor):
         bounds = anchor.screen().availableGeometry().adjusted(12, 12, -12, -12)
+        if self.reserve_right and bounds.width() - self.reserve_right >= 240:
+            bounds.adjust(0, 0, -self.reserve_right, 0)
         trigger = QRect(anchor.mapToGlobal(QPoint()), anchor.size()).adjusted(-8, -8, 8, 8)
         size = self.destination.size()
         placement = QRect(QPoint(), size)
@@ -819,8 +830,9 @@ class Year(QDialog):
             return
         for companion in self.companions:
             companion.show()
-        motion = (self.agenda.host is None or
-                  getattr(self.agenda.host.center, 'cfg', {}).get('dock_motion', True))
+        motion = self.motion
+        if self.agenda is not None and self.agenda.host is not None:
+            motion = getattr(self.agenda.host.center, 'cfg', {}).get('dock_motion', motion)
         if motion:
             start = self.destination.translated(0, 12)
             self.reveal_animation.setStartValue(start)
@@ -973,7 +985,9 @@ class Year(QDialog):
         self.months[selected.month - 1].setCurrentCell(row, column)
 
     def refresh_dates(self, year):
-        if self.agenda is None:
+        if self.events_for_year is not None:
+            events = self.events_for_year(year)
+        elif self.agenda is None:
             events = {}
         elif self.agenda.host is not None:
             events = self.agenda.host.calendar_days(year)

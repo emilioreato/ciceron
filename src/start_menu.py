@@ -15,7 +15,7 @@ from app_paths import application_root, development_mode
 
 
 MARKER = 'Ciceron.Library:'
-BUILTIN_TOOLS = frozenset(('clock', 'browser', 'effects'))
+BUILTIN_TOOLS = frozenset(('clock', 'browser', 'effects', 'calendar'))
 
 
 @cache

@@ -49,11 +49,12 @@ class BridgeTests(unittest.TestCase):
     m.send_message(p.stdin,{'type':'hello','browser':'Brave'})
     first=m.read_message(p.stdout); self.assertEqual(first,{'type':'policy','policy':m.DEFAULT})
     data=Path(folder)/'Aplicacion'/'datos'; data.mkdir(parents=True,exist_ok=True)
-    (data/'navegador.json').write_text(json.dumps({'enabled':False,'x_selectors':['aside']}),encoding='utf-8')
+    with patch.object(m, 'DATA', data), patch.object(m, 'POLICY', data/'navegador.json'):
+     m.save_policy({'enabled':False,'x_selectors':['aside']})
     second=m.read_message(p.stdout); self.assertFalse(second['policy']['enabled']); self.assertEqual(second['policy']['x_selectors'],['aside'])
     p.stdin.close(); self.assertEqual(p.wait(timeout=8),0)
    finally:
     if p.poll() is None: p.kill(); p.wait()
-    p.stdout.close(); p.stderr.close()
+    p.stdin.close(); p.stdout.close(); p.stderr.close()
 
 if __name__=='__main__': unittest.main()

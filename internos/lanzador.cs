@@ -41,15 +41,35 @@ internal static class CiceronLauncher
             if (!ready) throw new InvalidOperationException("Hay una instalación de Cicerón en curso.");
             try
             {
-                var process = Process.Start(configure());
-                if (sessionFile != null)
+                var info = configure();
+                bool existingSession = sessionFile != null && SessionRegistered(sessionFile);
+                string startupEvent = existingSession ? @"Local\Ciceron_Arranque_" + Guid.NewGuid().ToString("N") : null;
+                using (var startup = existingSession
+                    ? new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, startupEvent)
+                    : null)
                 {
-                    // Wait for Python to register the session before allowing an update.
-                    var wait = Stopwatch.StartNew();
-                    while (wait.ElapsedMilliseconds < 4000 && !process.HasExited && !SessionRegistered(sessionFile))
-                        System.Threading.Thread.Sleep(25);
+                    if (startup != null) info.EnvironmentVariables["CICERON_START_READY"] = startupEvent;
+                    var process = Process.Start(info);
+                    if (sessionFile != null)
+                    {
+                        // An older session cannot acknowledge this new launch.
+                        // Hold maintenance until this process registers, activates the owner or exits.
+                        var wait = Stopwatch.StartNew();
+                        while (wait.ElapsedMilliseconds < 4000 && !process.HasExited)
+                        {
+                            if (startup != null)
+                            {
+                                if (startup.WaitOne(25)) break;
+                            }
+                            else
+                            {
+                                if (SessionRegistered(sessionFile)) break;
+                                System.Threading.Thread.Sleep(25);
+                            }
+                        }
+                    }
+                    return process;
                 }
-                return process;
             }
             finally { maintenance.ReleaseMutex(); }
         }

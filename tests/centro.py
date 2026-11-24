@@ -197,6 +197,8 @@ with TemporaryDirectory() as temporary:
     assert 'Se instaló «Happy Birthday»' in imported.call_args.args[2]
     item = center.managed_apps[0]
     assert item['name'] == 'Happy Birthday' and center.birthday_host.agenda is not None
+    birthday_icon = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Happy Birthday')
+    assert birthday_icon.light_icon is None and not birthday_icon.icon().isNull()
     assert not center.app_icon(item).pixmap(40, 40).isNull()
     old_item = dict(item, package=dict(item['package'], version='1.1.9'))
     with patch.object(center, 'managed_apps', [old_item]), patch.object(center.packages, 'launch') as external:
@@ -519,7 +521,26 @@ with TemporaryDirectory() as temporary:
     assert center.theme_control.isEnabled()
     assert center.dock.geometry().right() == center.dock.screen.availableGeometry().right()
     assert [entry.accessibleName() for entry in center.dock.entries] == [
-        'Timer', 'Navegador', 'Gadgets', 'Editor']
+        'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Editor']
+    dock = center.dock
+    assert dock.apps_toggle in dock.rows and dock.entries[-1] not in dock.rows
+    original_height = dock.height()
+    dock.apps_toggle.click()
+    assert dock.height() > original_height and dock.entries[-1] in dock.rows
+    dock.apps_toggle.click()
+    assert dock.height() == original_height and dock.entries[-1] not in dock.rows
+    key = center.dock_app_key(center.apps[0])
+    center.set_dock_pin(key, True)
+    assert dock.entries[-1] in dock.rows and dock.apps_toggle not in dock.rows
+    assert key in module.read(module.CONFIG, {})[0]['dock_pins']
+    center.set_dock_pin(key, False)
+    assert dock.entries[-1] not in dock.rows
+    arrangement = center.arrangement_control
+    arrangement.setCurrentIndex(arrangement.findData(False))
+    assert dock.entries[-1] in dock.rows and dock.apps_toggle not in dock.rows
+    arrangement.setCurrentIndex(arrangement.findData(True))
+    limited = dock.visible_rows(5, expanded=True)
+    assert len(limited) == 5 and dock.apps_library in limited and dock.gear in limited
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v2'
     center.select_page('general')
     app.processEvents()
@@ -892,6 +913,8 @@ with TemporaryDirectory() as temporary:
     assert panel.height() < initial_height
     with patch.object(dock, 'current_screen', return_value=wide_screen):
         dock.position_panel(panel)
+    assert panel.geometry() == restored
+    dock.position_panel(panel)
     assert panel.size() == original_geometry.size()
     panel.move(panel.x(), 1030)
     with patch.object(dock, 'current_screen', return_value=wide_screen):
@@ -1275,6 +1298,57 @@ with TemporaryDirectory() as temporary:
     assert center.dock.panel is not None and center.dock.panel.key == 'clock'
     center.dock.panel.close()
     center.dock.reset_to_handle()
+
+    # The new agenda edits local events and sends the selected date to the Timer
+    # without starting it or replacing the saved objective.
+    from calendar_data import PERSONAL_SOURCE
+    today = module.dt.date.today()
+    due = today + module.dt.timedelta(days=2)
+    previous_target = center.cfg['target']
+    center.cfg.update(target=f'{due.isoformat()}T14:25', time_enabled=True, show_timer=True)
+    module.write(module.DATA / 'calendario' / 'ejemplo.proyecto.json', {
+        'schema': 1, 'events': [{'id': 'entrega', 'date': due.isoformat(), 'title': 'Entregar proyecto'}]})
+    with patch.dict(center.cfg, {'dock_motion': False}):
+        center.open_tool('calendar')
+        agenda = dock.panel.content
+        assert dock.panel.key == 'calendar'
+        assert any('14:25' in agenda.items.item(i).text() for i in range(agenda.items.count()))
+        assert any('Entregar proyecto' in agenda.items.item(i).text() for i in range(agenda.items.count()))
+        agenda.title.setText('Revisar planos')
+        agenda.save.click()
+        assert 'Revisar planos' in center.calendar_days(today.year)[today]
+        row = next(agenda.items.item(i) for i in range(agenda.items.count())
+                   if agenda.items.item(i).data(module.Qt.ItemDataRole.UserRole).source == PERSONAL_SOURCE)
+        agenda.items.setCurrentItem(row)
+        assert agenda.title.text() == 'Revisar planos' and agenda.remove.isEnabled()
+        agenda.title.setText('Revisar planos y mediciones')
+        agenda.save.click()
+        agenda.annual.click()
+        assert agenda.year is not None and agenda.year.isVisible()
+        agenda.year.confirm_date(today)
+        assert agenda.year is None and agenda.range.currentData() == 0
+        assert agenda.items.count() == 1
+        agenda.items.setCurrentRow(0)
+        target_field = next(button for button in agenda.findChildren(module.QPushButton)
+                            if button.text() == 'Usar en Timer')
+        target_field.click()
+        assert dock.panel.key == 'clock'
+        assert dock.panel.content.findChild(module.QDateEdit).date().toPython() == today
+        assert dock.panel.content.findChild(module.QLineEdit).text() == 'Revisar planos y mediciones'
+        assert center.cfg['target'] == f'{due.isoformat()}T14:25'
+        dock.panel.close()
+        center.open_tool('calendar')
+        agenda = dock.panel.content
+        saved = next(agenda.items.item(i) for i in range(agenda.items.count())
+                     if agenda.items.item(i).data(module.Qt.ItemDataRole.UserRole).source == PERSONAL_SOURCE)
+        agenda.items.setCurrentItem(saved)
+        with patch.object(module.QMessageBox, 'question', return_value=module.QMessageBox.StandardButton.Yes):
+            agenda.remove.click()
+        assert all(event.source != PERSONAL_SOURCE for event in center.calendar_events(today.year))
+        assert 'Entregar proyecto' in center.calendar_days(due.year)[due]
+        dock.panel.close()
+    center.cfg['target'] = previous_target
+    dock.reset_to_handle()
 
     center.update_tray_actions()
     assert center.dock_visibility_action.text() == 'Ocultar barra lateral'

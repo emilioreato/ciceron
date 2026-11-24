@@ -1,5 +1,4 @@
 """Host the project-owned Happy Birthday panel without importing installed packages."""
-from collections import defaultdict
 from functools import lru_cache
 import importlib
 import sys
@@ -8,7 +7,7 @@ import winreg
 
 from app_identity import AppIdentity, BIRTHDAY_PACKAGE
 from app_packages import BUNDLED_PACKAGES, folder_manifest
-from calendar_data import CalendarEvent, read_events
+from calendar_data import CalendarEvent
 
 
 APP_ID = BIRTHDAY_PACKAGE
@@ -90,14 +89,13 @@ class BirthdayHost:
             self.center.launch(self.item)
 
     def calendar_days(self, year):
-        data = self.center.packages.data.parent
-        events = read_events(data / 'calendario', year)
-        events.extend(CalendarEvent(APP_ID, birthday.id, birthday.anniversary(year), birthday.label)
-                      for birthday in self.agenda.records.entries)
-        days = defaultdict(list)
-        for event in sorted(events, key=lambda item: (item.day, item.title.casefold(), item.source, item.uid)):
-            days[event.day].append(event.title)
-        return days
+        return self.center.calendar_days(year)
+
+    def birthday_events(self, year):
+        if self.agenda is None:
+            return []
+        return [CalendarEvent(APP_ID, birthday.id, birthday.anniversary(year), birthday.label)
+                for birthday in self.agenda.records.entries]
 
     def close_notification(self):
         self.center.clear_app_notification(self.open_panel)

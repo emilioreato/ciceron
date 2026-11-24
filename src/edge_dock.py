@@ -60,6 +60,29 @@ def tool_icon(name, *, light_background=False):
         path.moveTo(16, 10)
         path.lineTo(16, 16)
         path.lineTo(21, 18)
+    elif name == 'calendar':
+        path.addRoundedRect(QRectF(5.5, 8, 21, 18.5), 3, 3)
+        for x in (11, 21):
+            path.moveTo(x, 5.5)
+            path.lineTo(x, 11)
+        path.moveTo(6, 14)
+        path.lineTo(26, 14)
+        path.addEllipse(QRectF(14.5, 18, 3, 3))
+    elif name == 'assistant':
+        path.addRoundedRect(QRectF(5.5, 6, 21, 16), 4, 4)
+        path.moveTo(11, 22)
+        path.lineTo(11, 26.5)
+        path.lineTo(17, 22)
+        for x in (11, 16, 21):
+            path.addEllipse(QRectF(x - .4, 13.6, .8, .8))
+    elif name in ('apps', 'less'):
+        if name == 'less':
+            path.moveTo(10, 17)
+            path.lineTo(22, 17)
+        else:
+            for x in (9, 19):
+                for y in (9, 19):
+                    path.addRoundedRect(QRectF(x, y, 5, 5), 1, 1)
     elif name == 'gift':
         path.moveTo(6, 12)
         path.lineTo(26, 12)
@@ -984,8 +1007,17 @@ class EdgeDock(QWidget):
         self.layer.setVisible(QApplication.platformName() == 'windows')
         self.open_settings = open_settings
         self.entries = []
+        self.primary_count = 0
+        self.group_apps = False
+        self.apps_expanded = False
+        self.rows = []
+        self.open_library = open_settings
         self.gear = DockIcon(self, 'Ajustes de Cicerón', 'settings', open_settings)
         self.gear.hide()
+        self.apps_toggle = DockIcon(self, 'Mostrar aplicaciones', 'apps', self.toggle_apps)
+        self.apps_library = DockIcon(self, 'Todas las aplicaciones', 'apps', lambda: self.open_library())
+        self.apps_toggle.hide()
+        self.apps_library.hide()
         self.handle = DockHandle(self)
         self.handle.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.handle.setStyleSheet('QToolButton { background: transparent; border: none; }')
@@ -1082,14 +1114,57 @@ class EdgeDock(QWidget):
             self.set_screen(screen)
         return screen
 
-    def set_entries(self, entries):
+    def set_entries(self, entries, *, primary_count=None, group_apps=False, open_library=None):
+        self.rows = []
         for button in self.entries:
             button.hide()
             button.deleteLater()
         self.entries = [DockIcon(self, *entry) for entry in entries]
+        self.primary_count = len(self.entries) if primary_count is None else primary_count
+        self.group_apps = group_apps
+        if not group_apps or self.primary_count >= len(self.entries):
+            self.set_apps_expanded(False)
+        if open_library is not None:
+            self.open_library = open_library
         for button in self.entries:
             button.hide()
         self.position_on_edge()
+
+    def toggle_apps(self):
+        if not self.group_apps or self.primary_count >= len(self.entries):
+            return
+        self.set_apps_expanded(not self.apps_expanded)
+        self.position_on_edge()
+        self.reveal()
+
+    def set_apps_expanded(self, expanded):
+        if self.apps_expanded == expanded:
+            return False
+        self.apps_expanded = expanded
+        label = 'Ocultar aplicaciones' if self.apps_expanded else 'Mostrar aplicaciones'
+        symbol = 'less' if self.apps_expanded else 'apps'
+        self.apps_toggle.setAccessibleName(label)
+        self.apps_toggle.setToolTip(label)
+        self.apps_toggle.light_icon = tool_icon(symbol, light_background=True)
+        self.apps_toggle.setIcon(tool_icon(symbol))
+        return True
+
+    def visible_rows(self, slots, *, expanded):
+        if slots <= 1:
+            return [self.gear]
+        if self.group_apps and self.primary_count < len(self.entries):
+            primary = self.entries[:self.primary_count]
+            if len(primary) + 2 >= slots:
+                return primary[:slots - 2] + [self.apps_library, self.gear]
+            rows = primary + [self.apps_toggle, self.gear]
+            if not expanded:
+                return rows
+            secondary = self.entries[self.primary_count:]
+            remaining = slots - len(rows)
+            return rows + (secondary if len(secondary) <= remaining else secondary[:remaining - 1] + [self.apps_library])
+        if len(self.entries) >= slots:
+            return self.entries[:slots - 2] + [self.apps_library, self.gear]
+        return self.entries + [self.gear]
 
     def position_on_edge(self, *_):
         if self._shutting_down:
@@ -1100,11 +1175,15 @@ class EdgeDock(QWidget):
         area = screen.availableGeometry()
         if area.isEmpty():
             return
-        self.capacity = max(0, min(len(self.entries), (area.height() - 24) // self.STEP - 1))
+        slots = max(1, (area.height() - 16) // self.STEP)
+        self.rows = self.visible_rows(slots, expanded=self.apps_expanded)
+        collapsed = self.visible_rows(slots, expanded=False)
         width = min(self.WIDTH, area.width())
         handle_height = DockHandle.height_for_work_area(area.height())
-        height = min(max(handle_height, (max(1, self.capacity) + 1) * self.STEP + 16), area.height())
-        self.setGeometry(area.right() + 1 - width, area.top() + (area.height() - height) // 2, width, height)
+        height = min(max(handle_height, len(self.rows) * self.STEP + 16), area.height())
+        collapsed_height = min(max(handle_height, len(collapsed) * self.STEP + 16), area.height())
+        top = min(area.top() + (area.height() - collapsed_height) // 2, area.bottom() + 1 - height)
+        self.setGeometry(area.right() + 1 - width, top, width, height)
         self.align_native_edge()
         self.layer.setGeometry(self.rect())
         self.layer.lower()
@@ -1127,7 +1206,7 @@ class EdgeDock(QWidget):
 
     def apply_glass_tone(self, _light):
         self.handle.update()
-        for button in (*self.entries, self.gear):
+        for button in (*self.entries, self.gear, self.apps_toggle, self.apps_library):
             button.update()
 
     def is_light(self):
@@ -1355,6 +1434,8 @@ class EdgeDock(QWidget):
             self.glass_idle_timer.start(1200)
         self.cancel_pending_panel()
         self.leave_at = self.transition_to = self.progress = 0.0
+        if self.set_apps_expanded(False):
+            self.position_on_edge()
         self.hover_blocked = self.pointer_over_dock()
         if self.isVisible():
             self.hover_probe.start()
@@ -1497,6 +1578,8 @@ class EdgeDock(QWidget):
                 # Let the final frame of the reveal paint before resuming capture.
                 self.glass_timer.start(24)
         if self.progress == 0.0 and not target:
+            if self.set_apps_expanded(False):
+                self.position_on_edge()
             self.animation.stop()
             self.animation_pacing.reset()
             if not self.hover_probe.isActive():
@@ -1603,7 +1686,7 @@ class EdgeDock(QWidget):
     def layout_icons(self):
         folded = self.progress < self.HANDLE_FADE_END
         self.set_capture_folded(self.progress < 1.0)
-        rows = self.entries[:self.capacity] + [self.gear]
+        rows = self.rows
         icons_visible = self.progress > .76
         self.handle.setVisible(folded)
         self.handle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, icons_visible)
@@ -1613,8 +1696,9 @@ class EdgeDock(QWidget):
         if folded:
             self.handle.raise_()
         self.handle.update()
-        for button in self.entries[self.capacity:]:
-            button.hide()
+        for button in (*self.entries, self.apps_toggle, self.apps_library, self.gear):
+            if button not in rows:
+                button.hide()
         outline = QPainterPath()
         rect = self.optic_rect()
         radius = min(self.CORNER_RADIUS, rect.width() / 2) + 1
@@ -1831,7 +1915,7 @@ class EdgeDock(QWidget):
         painter.setPen(QPen(QColor(243, 246, 250, 158), 1))
         painter.drawPath(outline)
         painter.setOpacity(1)
-        widgets = [*self.entries, self.gear, self.handle] if window is self else [window.scroll]
+        widgets = [*self.rows, self.handle] if window is self else [window.scroll]
         for widget in widgets:
             if widget.isVisible() and widget.geometry().translated(offset).intersects(QRect(QPoint(), area.size())):
                 widget.render(painter, offset + widget.pos(), QRegion(), QWidget.RenderFlag.DrawChildren)
@@ -2050,7 +2134,9 @@ class EdgeDock(QWidget):
         area = screen.availableGeometry()
         if area.isEmpty():
             return panel.geometry()
-        anchors = dict(zip(('clock', 'browser', 'effects'), self.entries))
+        anchors = dict(zip(('clock', 'browser', 'effects', 'calendar'), self.entries))
+        if panel.key == 'assistant':
+            anchors['assistant'] = next((button for button in self.entries if button.accessibleName() == 'Asistente'), self.gear)
         anchor = anchors.get(panel.key, self.gear)
         seam = self.x() + round(self.optic_rect().left()) + panel.INSET - self.PANEL_GAP
         seam = max(area.left() + 1, min(seam, area.right() + 1))

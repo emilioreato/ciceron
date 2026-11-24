@@ -265,6 +265,9 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
         rule('QFrame#clockCard QLabel, QFrame#browserCard QLabel, QFrame#effectsCard QLabel, QFrame#appCard QLabel',
              f'color: {label_color};'),
         rule('QFrame#appCard QPushButton#more', f'color: {control_ink};'),
+        rule('QTabWidget#assistantTabs QTabBar::tab',
+             f'background: {control_surface}; color: {control_ink}; border-color: {control_border};'),
+        rule('QTabWidget#assistantTabs QTabBar::tab:selected', f'background: {selected}; color: {control_ink};'),
         rule('QPushButton#primary, QFrame#centerTabs QPushButton#nav:checked', f'background: {selected};'),
         rule('QPushButton:hover, QPushButton#quiet:hover, QPushButton#primary:hover',
              f'background: {control_hover}; border-color: {control_border};'),
@@ -417,6 +420,12 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     }}
     QTimeEdit:disabled {{ color: {muted}; background: {base}; }}
     QComboBox QAbstractItemView, QListWidget {{ color: {ink}; background: {field}; selection-background-color: {pressed}; selection-color: {ink}; }}
+    QTabWidget#assistantTabs::pane {{ border: none; }}
+    QTabWidget#assistantTabs QTabBar::tab {{
+        background: {button_fill}; color: {button_ink}; border: 1px solid {stroke};
+        border-radius: 9px; margin-right: 5px; padding: 5px 12px; font-weight: 550;
+    }}
+    QTabWidget#assistantTabs QTabBar::tab:selected {{ background: {primary}; color: {primary_ink}; }}
     QPushButton#effectSwitch {{ text-align: left; padding-left: 12px; padding-right: 56px; }}
     QComboBox#preference {{ padding: 5px 27px 5px 9px; }}
     QComboBox#preference::drop-down {{ width: 25px; border: 0; background: transparent; }}
