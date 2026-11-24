@@ -131,7 +131,7 @@ Una miniapp Python con ventanas Qt puede usar el material compartido cuando el c
 
 ## Ejemplo reproducible
 
-[Notas de ejemplo](../paquetes/ejemplo/) incluye `notas.pyw`, un icono y su manifiesto. Guarda una nota en la carpeta de datos y lee los ajustes al abrir. El empaquetador crea el ZIP directamente desde estos archivos.
+[Notas de ejemplo](../paquetes/ejemplo/) guarda una nota en la carpeta de datos y lee sus ajustes al abrir. `qt_notes.py` usa el vidrio compartido de Cicerón. `notas.pyw` conserva un editor básico para entornos sin el runtime Qt. El empaquetador incluye ambas interfaces.
 
 ```powershell
 & .venv/Scripts/python.exe paquetes/ejemplo/crear.py

@@ -99,13 +99,17 @@ with TemporaryDirectory() as temporary:
         app.processEvents()
         assert (controller.count.isVisible() and controller.count._stacking_check.isActive()
                 and controller.count._stacking_monitor.isActive())
+        # Verify the one-shot and periodic checks separately. Native startup can
+        # spend enough time mounting the dock for both timers to become due.
+        controller.count._stacking_monitor.stop()
         timer_geometry = controller.count.geometry()
         controller.tray_clicked(module.QSystemTrayIcon.ActivationReason.Trigger)
         assert controller.count._stacking_check.isActive()
         QTest.qWait(220)
         assert not controller.count._stacking_check.isActive()
         assert restore_stacking.call_count == 1
-        QTest.qWait(controller.count.STACKING_RECHECK_MS - 220 + 40)
+        controller.count._stacking_monitor.start()
+        QTest.qWait(controller.count.STACKING_RECHECK_MS + 80)
         assert restore_stacking.call_count >= 2
         for _ in range(30):
             app.processEvents()
@@ -210,7 +214,10 @@ with TemporaryDirectory() as temporary:
     assert controller.dock.panel is not None
     assert controller.dock.panel.key == 'settings'
 
-    from focus_alert import FocusAlert
+    from focus_alert import FocusAlert, MonitorInfo, get_monitor_info_ex
+    assert get_monitor_info_ex is not windows_glass.get_monitor_info
+    assert get_monitor_info_ex.argtypes[1]._type_ is MonitorInfo
+    assert windows_glass.get_monitor_info.argtypes[1]._type_ is windows_glass.MonitorWorkArea
     snapshot = QImage(650, 400, QImage.Format.Format_RGBX8888)
     snapshot.fill(0xff181921)
     for x in range(300, 350):
@@ -232,8 +239,9 @@ with TemporaryDirectory() as temporary:
         corner = card.topLeft() + QPoint(2, 2)
         outside = corner - QPoint(0, 4)
         inside = corner + QPoint(34, 8)
-        assert rendered.pixelColor(corner) == rendered.pixelColor(outside)
-        assert rendered.pixelColor(inside).red() > rendered.pixelColor(outside).red() + 60
+        scale = rendered.devicePixelRatio()
+        assert rendered.pixelColor(corner * scale) == rendered.pixelColor(outside * scale)
+        assert rendered.pixelColor(inside * scale).red() > rendered.pixelColor(outside * scale).red() + 60
         light, heavy = alert.backdrop, alert.card_backdrop
         assert light.pixelColor(light.width() // 2, 1).red() > heavy.pixelColor(heavy.width() // 2, 1).red()
 
@@ -255,6 +263,13 @@ with TemporaryDirectory() as temporary:
         controller.cfg['guardian'] = False
         controller.tick()
         assert controller.alert is None and not controller.cfg['guardian']
+    with patch('focus_alert.capture_screen', side_effect=OSError('Pantalla desconectada')):
+        fallback_alert = FocusAlert(controller.window, lambda: '00:01:00')
+        fallback_alert.present()
+        assert fallback_alert.isVisible() and fallback_alert.backdrop.isNull()
+        assert fallback_alert.refresh_timer.isActive()
+        fallback_alert.reject()
+        assert not fallback_alert.refresh_timer.isActive()
     controller.cfg['show_timer'] = False
     controller.tick()
     close_controller(controller)

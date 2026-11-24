@@ -1,16 +1,22 @@
 """Check that desktop pixels for Liquid Glass are read off the Qt thread."""
 import sys
+import os
 import threading
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PySide6.QtGui import QImage
+from OpenGL.error import GLError
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QColor, QIcon, QImage
 from PySide6.QtWidgets import QApplication, QWidget
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from lens_capture import DockBackdropCapture, WindowBackdropCapture
+from edge_dock import EdgeDock
+from miniapp_ui import MiniappDialog
 from window_glass import GlassBackdrop
 
 
@@ -50,6 +56,18 @@ with patch('lens_capture.client_bounds', return_value=captured_bounds), \
     worker.thread.join(1)
     assert not worker.thread.is_alive()
 
+with patch('lens_capture.BackdropCapture', side_effect=OSError('Captura no disponible')):
+    for worker in (WindowBackdropCapture(), DockBackdropCapture()):
+        worker.thread.join(1)
+        assert not worker.thread.is_alive() and worker.error == 'Captura no disponible'
+
+first_capture = Mock()
+with patch('lens_capture.BackdropCapture', side_effect=[first_capture, OSError('Falla parcial')]):
+    worker = DockBackdropCapture()
+    worker.thread.join(1)
+    assert worker.error == 'Falla parcial' and worker.closed.is_set()
+    first_capture.close.assert_called_once()
+
 # Repeated DXGI frames must retain their texture identity, even at high refresh.
 source = np.zeros((8, 10, 4), dtype=np.uint8)
 camera = Mock()
@@ -67,7 +85,40 @@ new_frames, _ = dock_capture.capture_native(camera, desktop, 'test', bounds, Non
 assert new_frames[0][1] is not frames[0][1]
 assert new_frames[0][1].pixelColor(0, 0).red() == 255
 
+# Opening samples at identical coordinates must each read the current desktop.
+with patch('lens_capture.comtypes', None), patch('lens_capture.BackdropCapture') as source:
+    light = QImage(5, 4, QImage.Format.Format_RGB32)
+    dark = QImage(light.size(), light.format())
+    light.fill(QColor('white'))
+    dark.fill(QColor('black'))
+    source.return_value.capture_reduced.side_effect = [light, dark]
+    worker = DockBackdropCapture()
+    try:
+        for image in (light, dark):
+            marker = object()
+            worker.submit(bounds, opening=marker)
+            deadline = time.monotonic() + 2
+            while ((worker.opening_latest is None or worker.opening_latest[0] is not marker) and
+                   time.monotonic() < deadline):
+                time.sleep(.005)
+            assert worker.opening_latest == (marker, ((bounds[0], image), (None, None)))
+    finally:
+        worker.close()
+        worker.thread.join(2)
+
 app = QApplication([])
+with TemporaryDirectory() as temporary:
+    config = Path(temporary) / 'config.json'
+    config.write_text('{"clarity": [], "ui_version": {}, "glass": "no"}', encoding='utf-8')
+    with patch.dict(os.environ, {'CICERON_UI_CONFIG': str(config)}):
+        miniapp = MiniappDialog()
+        assert miniapp.appearance[0] == 'v2' and miniapp.transparency == 0
+        config.write_text('{', encoding='utf-8')
+        previous = miniapp.appearance
+        miniapp.apply_preferences()
+        assert miniapp.appearance == previous
+        miniapp.close()
+        miniapp.deleteLater()
 window = QWidget()
 layer = GlassBackdrop(window, lambda _: None)
 window.show()
@@ -80,6 +131,132 @@ with patch('window_glass.get_style', return_value=0x00080000), \
     affinity.assert_any_call(window, live=False)
     assert layer.capture_hwnd is None and layer.capture_source is None
     assert layer.isHidden() and not layer.timer.isActive()
+with (
+    patch('window_glass.get_style', return_value=0x00080000),
+    patch('window_glass.apply_capture_affinity', return_value=True),
+    patch('window_glass.client_bounds', return_value=captured_bounds),
+    patch('window_glass.WindowBackdropCapture') as start,
+    patch.object(layer, 'isValid', return_value=True),
+):
+    source = start.return_value
+    source.error = source.latest = None
+    presented = []
+    layer.on_ready = lambda ready: presented.append((ready, window.windowOpacity()))
+    layer.start(opening=True)
+    assert window.windowOpacity() == 0 and not layer.ready
+    layer.refresh()
+    assert window.windowOpacity() == 0
+    source.latest = (int(window.winId()), captured_bounds, dark)
+    layer.refresh()
+    assert presented == [(True, 0)]
+    assert layer.ready and layer.light is False and window.windowOpacity() == 1
+    layer.stop()
+    source.latest = None
+    layer.start(opening=True)
+    assert window.windowOpacity() == 0
+    layer.stop()
+    assert window.windowOpacity() == 1 and not layer.opening_timer.isActive()
 window.close()
+
+# The first displayed frame must ignore both the old texture and its tone,
+# even if the monitor and physical bounds have not changed.
+dock = EdgeDock(QIcon(), lambda: None)
+dock.motion_enabled = False
+dock.show()
+worker = Mock(error=None, latest=None, opening_latest=None, backend='dxgi', lens=None)
+dock.backdrop = worker
+opening_source = Mock(error=None, opening_latest=None)
+dock.opening_source = opening_source
+panel_area = (-330, 0, 320, 280)
+with (
+    patch.object(dock, 'can_capture_opening', return_value=True),
+    patch.object(dock.layer, 'isValid', return_value=True),
+    patch('edge_dock.apply_capture_affinity', return_value=True),
+    patch('edge_dock.QCursor') as cursor,
+    patch('edge_dock.client_bounds',
+          side_effect=lambda hwnd: bounds[0] if hwnd == int(dock.winId()) else panel_area),
+):
+    cursor.pos.return_value = dock.mapToGlobal(QPoint(dock.width() - 2, dock.height() // 2))
+    for previous, actual in ((light, dark), (dark, light)):
+        dock.reset_to_handle()
+        dock.hover_blocked = False
+        dock.layer.set_frame(previous, bounds[0])
+        worker.latest = ((bounds[0], previous), (None, None))
+        worker.opening_latest = object(), worker.latest
+        opening_source.opening_latest = object(), (int(dock.winId()), bounds[0], previous)
+        dock.probe_hover()
+        marker = opening_source.submit.call_args.kwargs['opening']
+        dock.confirm_hover()
+        dock.capture()
+        assert dock.progress == dock.transition_to == dock.glass_opacity() == 0
+        opening_source.opening_latest = marker, (int(dock.winId()), bounds[0], actual)
+        dock.capture()
+        assert dock.progress == 1 and dock.using_glass and dock.layer.frame is actual
+        assert dock.is_light() == (actual is light) and dock.layer.glass_mix == 1
+
+    panel = dock.panel_shell()
+    with (
+        patch.object(panel, 'prepare_layer', side_effect=lambda enabled: enabled),
+        patch.object(panel, 'show_panel', wraps=panel.show_panel) as show,
+    ):
+        dock.toggle_panel('clock', QWidget)
+        old = opening_source.submit.call_args.kwargs['opening']
+        assert dock.panel is panel and panel.windowOpacity() == 0
+        show.assert_not_called()
+        dock.toggle_panel('browser', QWidget)
+        marker = opening_source.submit.call_args.kwargs['opening']
+        assert old is not marker and panel.key == 'browser'
+        opening_source.opening_latest = old, (int(panel.winId()), panel_area, light)
+        dock.capture()
+        show.assert_not_called()
+        assert panel.windowOpacity() == 0
+        opening_source.opening_latest = marker, (int(panel.winId()), panel_area, dark)
+        dock.capture()
+        show.assert_called_once()
+        assert panel.windowOpacity() == 1 and panel.dark and panel.layer.frame is dark
+        assert panel.layer.glass_mix == 1
+        panel.close()
+
+    # Leaving before the sample arrives must not reopen the bar.
+    dock.reset_to_handle()
+    dock.hover_blocked = False
+    dock.probe_hover()
+    old = opening_source.submit.call_args.kwargs['opening']
+    cursor.pos.return_value = dock.mapToGlobal(QPoint(-20, -20))
+    dock.probe_hover()
+    opening_source.opening_latest = old, (int(dock.winId()), bounds[0], light)
+    dock.capture()
+    assert dock.progress == 0 and dock.opening_glass is None
+
+    # A slow worker cannot block the UI or sneak its previous frame in after timeout.
+    dock.theme_dark = True
+    dock.layer.set_frame(light, bounds[0])
+    with patch('edge_dock.time.monotonic', return_value=20.0) as clock:
+        dock.reveal()
+        assert dock.transition_to == 0
+        clock.return_value += dock.OPENING_CAPTURE_SECONDS + .01
+        dock.capture()
+        dock.capture()
+        assert dock.progress == 1 and dock.layer.frame is None and not dock.is_light()
+dock.backdrop = None
+dock.opening_source = None
+dock.shutdown()
+
+dock = EdgeDock(QIcon(), lambda: None)
+dock.show()
+dock.progress = 1.0
+dock.using_glass = True
+failed = Mock(error='Se desconectó el monitor')
+dock.backdrop = failed
+dock.capture()
+failed.close.assert_called_once()
+assert dock.backdrop is None and not dock.using_glass and dock.glass_timer.isActive()
+with patch.object(dock.layer, 'render_glass', side_effect=GLError('Se perdió OpenGL')):
+    dock.layer.paintGL()
+    assert dock.layer.error
+    app.processEvents()
+    assert dock.layer.isHidden()
+dock.shutdown()
+assert not dock.glass_timer.isActive()
 
 print('Liquid Glass: captura de ventana fuera del hilo de interfaz verificada.')

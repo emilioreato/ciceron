@@ -1,5 +1,4 @@
 """Capture desktop regions for the lens and dock, off the Qt thread."""
-import gc
 import threading
 import time
 
@@ -15,6 +14,16 @@ except (ImportError, OSError):
 
 
 capture_lock = threading.Lock()
+dock_native_lock = threading.Lock()
+
+
+def release_camera(camera):
+    if camera is not None:
+        try:
+            camera.release()
+        except Exception:
+            # A reset or unplugged adapter can also fail while tearing down DXGI.
+            pass
 
 
 class SharedLensCapture:
@@ -38,8 +47,8 @@ class SharedLensCapture:
 class DockBackdropCapture:
     """Capture the two glass surfaces with one desktop-duplication read."""
     def __init__(self):
-        self.request = None
-        self.latest = None
+        self.request = self.latest = self.error = None
+        self.opening_latest = None
         self.backend = 'gdi'
         self.lens = None
         self.wake = threading.Event()
@@ -48,9 +57,10 @@ class DockBackdropCapture:
         self.thread = threading.Thread(target=self.run, name='Ciceron-Dock', daemon=True)
         self.thread.start()
 
-    def submit(self, bounds):
-        self.request = bounds
-        self.wake.set()
+    def submit(self, bounds, *, opening=None):
+        if not self.closed.is_set():
+            self.request = bounds, opening
+            self.wake.set()
 
     def close(self):
         self.closed.set()
@@ -76,7 +86,7 @@ class DockBackdropCapture:
                     return camera, (rect.left, rect.top, rect.right, rect.bottom), output_name
         return None, None, None
 
-    def capture_native(self, camera, output_rect, output_name, bounds, lens_request):
+    def capture_native(self, camera, output_rect, output_name, bounds, lens_request, *, fresh=False):
         areas = [area for area in bounds if area is not None]
         left, top, output_right, output_bottom = output_rect
         lens_area = None
@@ -95,7 +105,7 @@ class DockBackdropCapture:
         if x < left or y < top or right > output_right or bottom > output_bottom:
             return None, None
         source = camera.grab(region=(x-left, y-top, right-left, bottom-top),
-                             copy=False, new_frame_only=False)
+                             copy=False, new_frame_only=fresh)
         if source is None:
             return (), None
         frames = []
@@ -131,25 +141,18 @@ class DockBackdropCapture:
         return tuple(frames), lens_frame
 
     def run(self):
-        sources = (BackdropCapture(), BackdropCapture())
-        lens_gdi = BackdropCapture()
+        sources = []
+        lens_gdi = None
         camera = output_rect = output_name = None
         secondary = secondary_rect = secondary_name = None
-        last_bounds = None
+        last_request = None
+        fresh_native = False
         retry = 0.0
-        initialized = False
+        owns_native = attempted_native = initialized = False
         try:
-            try:
-                import numpy
-                self.numpy = numpy
-                if comtypes is not None:
-                    import dxcam
-                    self.com = comtypes
-                    self.factory = getattr(dxcam, '__factory')
-                    self.com.CoInitialize()
-                    initialized = True
-            except (ImportError, OSError, RuntimeError, AttributeError):
-                pass
+            for _ in range(2):
+                sources.append(BackdropCapture())
+            lens_gdi = BackdropCapture()
             while not self.closed.is_set():
                 lens = self.lens
                 lens_request = lens.request if lens is not None else None
@@ -157,34 +160,59 @@ class DockBackdropCapture:
                 self.wake.clear()
                 if self.closed.is_set():
                     break
-                bounds = self.request or (None, None)
-                dock_due = bounds is not last_bounds
-                last_bounds = bounds
+                request = self.request
+                bounds, opening = request or ((None, None), None)
+                dock_due = request is not last_request
+                last_request = request
+                if dock_due and opening is not None:
+                    # Read the current pixels before initializing DXGI or reusing
+                    # any cached image from the previous opening.
+                    self.latest = tuple((rect, source.capture_reduced(rect)) if rect else (None, None)
+                                        for rect, source in zip(bounds, sources))
+                    self.backend = 'gdi'
+                    self.opening_latest = opening, self.latest
+                    fresh_native = True
+                    continue
+                if not attempted_native and dock_native_lock.acquire(blocking=False):
+                    owns_native = True
+                    attempted_native = True
+                    try:
+                        import numpy
+                        self.numpy = numpy
+                        if comtypes is not None:
+                            self.com = comtypes
+                            self.com.CoInitialize()
+                            initialized = True
+                            import dxcam
+                            self.factory = getattr(dxcam, '__factory')
+                    except (ImportError, OSError, RuntimeError, AttributeError):
+                        pass
                 lens = self.lens
                 lens_request = lens.request if lens is not None else None
                 frames, lens_frame = (), None
-                if initialized and time.perf_counter() >= retry and (
+                if self.factory is not None and time.perf_counter() >= retry and (
                         dock_due or lens_request is not None) and bounds[0] is not None:
                     try:
                         x, y = bounds[0][:2]
                         if camera is None or not (output_rect[0] <= x < output_rect[2] and
                                                   output_rect[1] <= y < output_rect[3]):
                             if camera is not None:
-                                camera.release()
+                                release_camera(camera)
                             if secondary is not None:
-                                secondary.release()
+                                release_camera(secondary)
                                 secondary = secondary_name = None
                             camera, output_rect, output_name = self.create_camera(x, y)
                         if camera is not None:
                             frames, lens_frame = self.capture_native(camera, output_rect, output_name,
-                                                                     bounds if dock_due else (None, None), lens_request)
+                                                                     bounds if dock_due else (None, None), lens_request,
+                                                                     fresh=fresh_native)
                         if lens_frame is None and lens_request is not None and len(lens_request[3]) == 1:
                             name = lens_request[3][0][0]
                             if name != output_name:
                                 try:
                                     if name != secondary_name:
                                         if secondary is not None:
-                                            secondary.release()
+                                            release_camera(secondary)
                                             secondary = None
                                         secondary, secondary_rect, _ = self.create_camera(name=name)
                                         secondary_name = name
@@ -193,22 +221,22 @@ class DockBackdropCapture:
                                                                             (None, None), lens_request)
                                 except (OSError, RuntimeError, ValueError, self.com.COMError):
                                     if secondary is not None:
-                                        secondary.release()
+                                        release_camera(secondary)
                                         secondary = None
                                     secondary_name = name
                     except (ImportError, OSError, RuntimeError, ValueError, self.com.COMError):
                         if camera is not None:
-                            camera.release()
+                            release_camera(camera)
                             camera = None
                         if retry == 0.0:
                             retry = time.perf_counter() + .35
                         else:
                             if secondary is not None:
-                                secondary.release()
+                                release_camera(secondary)
                                 secondary = None
-                            gc.collect()
                             self.com.CoUninitialize()
                             initialized = False
+                            self.factory = None
                 if dock_due and frames:
                     self.latest, self.backend = frames, 'dxgi'
                 elif dock_due and (frames is None or camera is None or self.latest is None or
@@ -233,36 +261,44 @@ class DockBackdropCapture:
                             pixels = self.numpy.frombuffer(raw, dtype=self.numpy.uint8).reshape(size, size, 4).copy()
                             pixels[:, :, 3] = 255
                             lens.latest, lens.backend = (origin, size, pixels, time.perf_counter()), 'gdi'
+        except Exception as error:
+            if not self.closed.is_set():
+                self.error = str(error) or type(error).__name__
+                if self.lens is not None:
+                    self.lens.error = self.error
         finally:
-            if camera is not None:
-                camera.release()
-                camera = None
-            if secondary is not None:
-                secondary.release()
-                secondary = None
-            if initialized:
-                # DXcam's recovery callbacks keep the camera in a reference cycle.
-                gc.collect()
-                self.com.CoUninitialize()
+            self.closed.set()
+            release_camera(camera)
+            release_camera(secondary)
+            camera = secondary = None
+            try:
+                if initialized:
+                    self.com.CoUninitialize()
+            finally:
+                if owns_native:
+                    dock_native_lock.release()
             for source in sources:
                 source.close()
-            lens_gdi.close()
+            if lens_gdi is not None:
+                lens_gdi.close()
 
 
 class WindowBackdropCapture:
     """Capture a live glass window away from Qt's UI thread."""
-    def __init__(self):
+    def __init__(self, *, reduced=False):
         self.request = None
         self.latest = None
+        self.opening_latest = None
         self.error = None
+        self.reduced = reduced
         self.wake = threading.Event()
         self.closed = threading.Event()
         self.thread = threading.Thread(target=self.run, name='Ciceron-Ventana', daemon=True)
         self.thread.start()
 
-    def submit(self, hwnd):
+    def submit(self, hwnd, *, opening=None):
         if not self.closed.is_set():
-            self.request = int(hwnd)
+            self.request = int(hwnd), opening
             self.wake.set()
 
     def close(self):
@@ -270,27 +306,32 @@ class WindowBackdropCapture:
         self.wake.set()
 
     def run(self):
-        capture = BackdropCapture()
+        capture = None
         try:
+            capture = BackdropCapture()
             while not self.closed.is_set():
                 self.wake.wait()
                 self.wake.clear()
                 if self.closed.is_set():
                     break
-                hwnd = self.request
-                if hwnd is None:
+                request = self.request
+                if request is None:
                     continue
+                hwnd, opening = request
                 bounds = client_bounds(hwnd)
                 if bounds is None:
                     continue
-                frame = capture.capture_region(bounds)
-                if (not self.closed.is_set() and hwnd == self.request and
-                        frame is not None and not frame.isNull()):
-                    self.latest = (hwnd, bounds, frame)
+                frame = capture.capture_reduced(bounds) if self.reduced else capture.capture_region(bounds)
+                if self.closed.is_set() or request != self.request or frame is None or frame.isNull():
+                    continue
+                self.latest = (hwnd, bounds, frame)
+                if opening is not None:
+                    self.opening_latest = opening, self.latest
         except Exception as error:
             self.error = str(error) or type(error).__name__
         finally:
-            capture.close()
+            if capture is not None:
+                capture.close()
 
 
 class LensCapture:
@@ -319,9 +360,10 @@ class LensCapture:
 
     def capture(self):
         cameras = {}
-        gdi = BackdropCapture()
+        gdi = None
         initialized = False
         try:
+            gdi = BackdropCapture()
             import numpy as np
             try:
                 if comtypes is None:
@@ -395,8 +437,9 @@ class LensCapture:
         except Exception as error:
             self.error = str(error) or type(error).__name__
         finally:
-            gdi.close()
+            if gdi is not None:
+                gdi.close()
             for camera in cameras.values():
-                camera.release()
+                release_camera(camera)
             if initialized:
                 comtypes.CoUninitialize()

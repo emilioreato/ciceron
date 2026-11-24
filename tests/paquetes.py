@@ -114,7 +114,17 @@ with TemporaryDirectory() as temporary:
             assert store.entries() == [initial] and Path(initial['path']).is_file()
         else:
             raise AssertionError('Se activó una versión con un fallo de escritura.')
-    assert store.install(updated)[0] == 'actualizada'
+    # A different center process can leave a child running across an update.
+    with PackageStore(store.root, store.data).data_lease(spec['id'], exclusive=False):
+        assert store.install(updated)[0] == 'actualizada'
+        assert Path(initial['path']).is_file()
+        with patch('app_packages.subprocess.Popen') as spawn:
+            spawn.return_value.poll.return_value = 0
+            store.launch(initial)
+            assert Path(spawn.call_args.args[0][0]) == Path(store.entries()[0]['path'])
+        store.sweep()
+        assert Path(initial['path']).is_file()
+    store.sweep()
     assert store.entries()[0]['package']['version'] == '1.1.0'
     assert store.entries()[0]['name'] == 'Prueba renovada'
     assert store.settings(spec) == {'opcion': True, 'notas': 5}

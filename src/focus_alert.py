@@ -2,11 +2,12 @@
 import ctypes
 from ctypes import wintypes
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout, QWidget
+from shiboken6 import isValid
 
-from windows_glass import apply_capture_affinity, bind, set_affinity, user
+from windows_glass import apply_capture_affinity, bind, foreground_window, monitor_from_window, set_affinity, user
 
 
 class MonitorInfo(ctypes.Structure):
@@ -14,14 +15,14 @@ class MonitorInfo(ctypes.Structure):
                 ('flags', wintypes.DWORD), ('device', wintypes.WCHAR * 32)]
 
 
+get_monitor_info_ex = bind(user, 'GetMonitorInfoW', wintypes.BOOL, wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+
+
 def active_screen():
     if QApplication.platformName() == 'windows':
-        foreground = bind(user, 'GetForegroundWindow', wintypes.HWND)
-        monitor_from_window = bind(user, 'MonitorFromWindow', wintypes.HANDLE, wintypes.HWND, wintypes.DWORD)
-        monitor_info = bind(user, 'GetMonitorInfoW', wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
-        monitor = monitor_from_window(foreground(), 0)
+        monitor = monitor_from_window(foreground_window(), 0)
         info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
-        if monitor and monitor_info(monitor, ctypes.byref(info)):
+        if monitor and get_monitor_info_ex(monitor, ctypes.byref(info)):
             for screen in QApplication.screens():
                 if screen.name().casefold() == info.device.casefold():
                     return screen
@@ -73,7 +74,7 @@ class FocusAlert(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle('Cicerón · enfoque')
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.screen_to_cover = screen or active_screen()
+        self.screen_to_cover = screen if screen is not None and isValid(screen) else active_screen()
         self.countdown_text = countdown
         self.backdrop = QImage()
         self.card_backdrop = QImage()
@@ -81,7 +82,8 @@ class FocusAlert(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.card = QWidget(self)
-        self.card.setFixedWidth(min(488, max(1, self.screen_to_cover.geometry().width() - 32)))
+        width = self.screen_to_cover.geometry().width() if self.screen_to_cover is not None else 800
+        self.card.setFixedWidth(min(488, max(1, width - 32)))
         layout.addWidget(self.card, alignment=Qt.AlignmentFlag.AlignCenter)
         box = QVBoxLayout(self.card)
         box.setContentsMargins(36, 32, 36, 28)
@@ -125,16 +127,32 @@ class FocusAlert(QDialog):
             self.countdown.setText(text)
 
     def present(self):
-        snapshot = capture_screen(self.screen_to_cover)
-        density = self.screen_to_cover.devicePixelRatio()
-        self.backdrop = gaussian_backdrop(snapshot, max(1, round(8 * density)))
-        self.card_backdrop = gaussian_backdrop(snapshot, max(1, round(22 * density)))
-        self.setScreen(self.screen_to_cover)
-        self.setGeometry(self.screen_to_cover.geometry())
+        screen = self.screen_to_cover
+        if screen is None or not isValid(screen):
+            screen = active_screen()
+        if screen is not None:
+            try:
+                snapshot = capture_screen(screen)
+                density = screen.devicePixelRatio()
+                self.backdrop = gaussian_backdrop(snapshot, max(1, round(8 * density)))
+                self.card_backdrop = gaussian_backdrop(snapshot, max(1, round(22 * density)))
+            except (ImportError, OSError, RuntimeError, MemoryError):
+                # The focus reminder remains usable on the solid background.
+                pass
+        if screen is not None and isValid(screen):
+            self.setScreen(screen)
+            self.setGeometry(screen.geometry())
+        else:
+            self.setGeometry(QRect(0, 0, 800, 600))
         self.refresh_countdown()
         self.show()
         self.activateWindow()
-        self.refresh_timer.start()
+        if self.isVisible():
+            self.refresh_timer.start()
+
+    def hideEvent(self, event):
+        self.refresh_timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         with QPainter(self) as painter:

@@ -26,9 +26,17 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
                          interval='inválido', theme='dark', target='2027-11-12T13:45')
     legacy_config.pop('time_enabled')
     module.write(module.CONFIG, legacy_config)
+    links = [{'name': 'Editor válido', 'path': 'editor.exe'},
+             {'name': 'Entrada inválida', 'path': 'otro.exe', 'package': 'incorrecto'},
+             {'name': 10, 'path': 'malformado.exe'}]
+    module.write(module.APPS, links)
     app = module.QApplication([])
     app.setQuitOnLastWindowClosed(False)
     center = module.App()
+    assert center.bad_apps and [item['name'] for item in center.apps] == ['Editor válido']
+    with patch.object(module.QMessageBox, 'warning'):
+        assert not center.save_library([])
+    assert module.read(module.APPS, []) == (links, False)
     assert center.cfg['target'] == '2027-11-12T13:45' and center.cfg['time_enabled'] is True
     center.cfg['target'] = ''
     center.cfg['time_enabled'] = False

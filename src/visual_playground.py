@@ -35,17 +35,18 @@ class VisualDialog(GlassDialog):
             dismiss.clicked.connect(self.reject)
             header.addWidget(dismiss, alignment=Qt.AlignmentFlag.AlignVCenter)
         box.addLayout(header)
-        self.bubble = EffectSwitch('Burbuja', self.toggle_bubble)
+        self.bubble = EffectSwitch('Burbuja', lambda enabled: self.toggle_lens('Burbuja', enabled))
         self.particles = EffectSwitch('Partículas', self.toggle_particles)
-        self.ripples = EffectSwitch('Ondas', self.toggle_ripples)
+        self.gel = EffectSwitch('Gelatina', lambda enabled: self.toggle_lens('Gelatina', enabled),
+                                'Sigue el cursor y se aplasta en los bordes de las ventanas.')
         box.addWidget(self.bubble)
         box.addWidget(self.particles)
-        box.addWidget(self.ripples)
+        box.addWidget(self.gel)
         self.resize(232 if attached else 248, self.sizeHint().height())
         if self.floating:
             self.setTabOrder(self.bubble, self.particles)
-            self.setTabOrder(self.particles, self.ripples)
-            self.setTabOrder(self.ripples, dismiss)
+            self.setTabOrder(self.particles, self.gel)
+            self.setTabOrder(self.gel, dismiss)
             self.bubble.setFocus()
         self.sync()
 
@@ -67,28 +68,31 @@ class VisualDialog(GlassDialog):
 
     def sync(self):
         app = QApplication.instance()
-        bubble = getattr(app, '_ciceron_overlay', None)
-        self.bubble.update_state(bubble is not None and bubble.isVisible())
+        lens = getattr(app, '_ciceron_overlay', None)
+        name = lens.effect_name if lens is not None and lens.isVisible() else None
+        self.bubble.update_state(name == self.bubble.text())
+        self.gel.update_state(name == self.gel.text())
         self.particles.update_state(bool(getattr(app, '_ciceron_particles', [])))
-        self.ripples.update_state(getattr(app, '_ciceron_ripples', None) is not None)
 
-    def toggle_bubble(self, enabled):
+    def toggle_lens(self, name, enabled):
         app = QApplication.instance()
-        if not enabled:
-            current = getattr(app, '_ciceron_overlay', None)
-            if current is not None:
-                current.close()
+        current = getattr(app, '_ciceron_overlay', None)
+        if current is not None and (enabled or current.effect_name == name):
+            current.close()
             app._ciceron_overlay = None
-        else:
+        if enabled:
             try:
-                from gpu_lens import DesktopBubble
-                bubble = DesktopBubble(dock_provider=self.dock_provider)
-                bubble.start()
-                app._ciceron_overlay = bubble
+                if name == 'Gelatina':
+                    from desktop_gel import DesktopGel as Lens
+                else:
+                    from gpu_lens import DesktopBubble as Lens
+                lens = Lens(dock_provider=self.dock_provider)
+                lens.effect_name = name
+                lens.start()
+                app._ciceron_overlay = lens
             except (ImportError, OSError, RuntimeError) as error:
-                QMessageBox.warning(self, 'Burbuja no disponible', str(error))
+                QMessageBox.warning(self, f'{name} no disponible', str(error))
         self.sync()
-
 
     def toggle_particles(self, enabled):
         from desktop_bubble import DesktopParticles
@@ -103,31 +107,21 @@ class VisualDialog(GlassDialog):
             app._ciceron_particles = []
         self.sync()
 
-    def toggle_ripples(self, enabled):
-        from desktop_bubble import DesktopRipples
-        app = QApplication.instance()
-        if enabled:
-            app._ciceron_ripples = DesktopRipples()
-            app._ciceron_ripples.show()
-        elif getattr(app, '_ciceron_ripples', None) is not None:
-            app._ciceron_ripples.close()
-            app._ciceron_ripples = None
-        self.sync()
-
 
 class EffectSwitch(QPushButton):
-    def __init__(self, text, command):
+    def __init__(self, text, command, description=''):
         super().__init__(text)
         self.setObjectName('effectSwitch')
         self.setFixedHeight(34)
         self.setCheckable(True)
+        self.description = description
         self.clicked.connect(command)
 
     def update_state(self, active):
         self.setChecked(active)
         state = 'Activado' if active else 'Desactivado'
         self.setAccessibleDescription(state)
-        self.setToolTip(state)
+        self.setToolTip(f'{state}. {self.description}' if self.description else state)
 
     def paintEvent(self, event):
         super().paintEvent(event)

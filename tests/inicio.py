@@ -3,10 +3,12 @@ import importlib.machinery, importlib.util, os, sys, tempfile
 from pathlib import Path
 import sys
 from unittest.mock import Mock, patch
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtTest import QTest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from app_identity import AppIdentity, BIRTHDAY_PACKAGE, file_icon_reference, resource_icon
 from birthday_host import BirthdayHost
-from start_menu import StartMenuApps
+from start_menu import StartMenuApps, pending_launches
 
 with tempfile.TemporaryDirectory() as tmp:
     os.environ['APPDATA'] = tmp
@@ -20,6 +22,28 @@ with tempfile.TemporaryDirectory() as tmp:
     app = module.QApplication([]); app.setQuitOnLastWindowClosed(False)
     with patch.object(module.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
         controller = module.App()
+
+    queue = Path(tmp) / 'cola'
+    queue.mkdir()
+    first = queue / ('f' * 32 + '.json')
+    second = queue / ('0' * 32 + '.json')
+    module.write(first, {'tool': 'clock'})
+    module.write(second, {'tool': 'effects'})
+    os.utime(first, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(second, ns=(2_000_000_000, 2_000_000_000))
+    assert list(pending_launches(queue)) == [('tool', 'clock'), ('tool', 'effects')]
+    assert not list(pending_launches(queue))
+    recovered = []
+    spy = module.watch_launch_requests(app, queue, lambda: recovered.extend(pending_launches(queue)))
+    QTest.qWait(30)
+    with QSignalBlocker(spy):
+        module.request_launch(queue, 'clock', builtin=True)
+        for _ in range(120):
+            if recovered:
+                break
+            QTest.qWait(20)
+    assert recovered == [('tool', 'clock')]
+    spy.deleteLater()
 
     class Key:
         def __enter__(self): return self

@@ -4,11 +4,13 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEasingCurve, QPoint, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QStyleOptionButton, QVBoxLayout, QWidget)
 
@@ -802,5 +804,71 @@ assert dock.backdrop is None and not panel.capture_enabled
 count.close()
 dock.shutdown()
 assert dock.panel_mouse_press.hook is None
+
+
+class OpeningDesktop(QWidget):
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.panel_color)
+        painter.fillRect(self.width() - dock.width() - 2, 0, dock.width() + 2, self.height(), self.dock_color)
+
+
+def wait_for_opening(condition):
+    deadline = time.monotonic() + .75
+    while not condition() and time.monotonic() < deadline:
+        QTest.qWait(4)
+    assert condition(), 'La apertura no llegó a presentar su primera imagen.'
+
+
+# Put real Windows pixels behind the widgets and check the first visible frame,
+# including when the panel and the dock sit over opposite tones.
+dock = EdgeDock(QIcon(), lambda: None)
+dock.pure = True
+desktop = OpeningDesktop(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
+                         Qt.WindowType.WindowStaysOnTopHint)
+desktop.dock_color = desktop.panel_color = QColor('white')
+desktop.setGeometry(dock.current_screen().availableGeometry())
+desktop.show()
+with (
+    patch('edge_dock.energy_saver_active', return_value=False),
+    patch('edge_dock.QCursor') as cursor,
+):
+    dock.show()
+    dock.raise_()
+    cursor.pos.return_value = dock.mapToGlobal(QPoint(dock.width() - 2, dock.height() // 2))
+    QTest.qWait(50)
+    try:
+        for pure, light in ((True, False), (True, True), (False, False), (False, True)):
+            dock.reset_to_handle()
+            dock.release_idle_capture()
+            dock.pure = pure
+            dock.hover_blocked = False
+            dock.layer.light = not light
+            desktop.dock_color = QColor('white' if light else 'black')
+            desktop.panel_color = QColor('black' if light else 'white')
+            desktop.repaint()
+            QTest.qWait(35)
+            dock.probe_hover()
+            assert dock.progress == 0 and dock.opening_glass is not None
+            wait_for_opening(lambda: dock.glass_opacity() > 0)
+            assert dock.layer.frame is not None and dock.is_light() == light, (
+                light, dock.is_light(), dock.layer.frame, dock.backdrop.error if dock.backdrop else None)
+            assert dock.layer.glass_mix == 1
+            wait_for_opening(lambda: dock.progress == 1)
+
+            dock.toggle_panel('clock', QWidget)
+            panel = dock.panel
+            assert panel is not None and panel.windowOpacity() == 0
+            wait_for_opening(lambda: panel.windowOpacity() > 0)
+            assert panel.layer.frame is not None and panel.dark == light, (
+                light, panel.dark, panel.layer.frame, dock.backdrop.error if dock.backdrop else None)
+            assert panel.layer.glass_mix == 1
+            assert not panel.layer.grabFramebuffer().isNull()
+            panel.close()
+    finally:
+        dock.shutdown()
+        desktop.close()
+print('Apertura en Win32: primer fotograma de barra y panel sobre fondos blancos y negros.')
+
 print('Captura: exclusión de flecha, visibilidad de barra y panel, y preferencia de Timer verificadas en Win32.')
 print(f'Vidrio: contraste mínimo {minimum:.2f}:1 en claro y oscuro contra blanco y negro.')

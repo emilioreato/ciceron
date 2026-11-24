@@ -186,9 +186,15 @@ def request_launch(folder, app_id, *, builtin=False):
 
 
 def pending_launches(folder):
+    pending = []
     for path in folder.glob('*.json'):
         if not re.fullmatch(r'[a-f0-9]{32}', path.stem):
             continue
+        try:
+            pending.append((path.stat().st_mtime_ns, path.name, path))
+        except OSError:
+            continue
+    for _, _, path in sorted(pending):
         try:
             request = json_object(path)
         except ValueError:
@@ -205,5 +211,5 @@ def pending_launches(folder):
             yield 'control', 'quit'
         elif isinstance(tool, str) and tool in BUILTIN_TOOLS:
             yield 'tool', tool
-        elif isinstance(app_id, str) and APP_ID.fullmatch(app_id):
+        elif isinstance(app_id, str) and len(app_id) <= 80 and APP_ID.fullmatch(app_id):
             yield 'package', app_id

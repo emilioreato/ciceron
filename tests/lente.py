@@ -8,9 +8,56 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from PySide6.QtCore import QPoint,QPointF,Qt,QTimer
 from PySide6.QtGui import QColor,QImage,QLinearGradient,QPainter,QPen
 from PySide6.QtWidgets import QApplication
+from desktop_gel import DesktopGel, window_pressure
 from gpu_lens import DesktopBubble
+from windows_glass import W, client_bounds
 
 app=QApplication([])
+
+
+def check_gel(center, texture):
+    gel = DesktopGel()
+    try:
+        with patch('desktop_gel.QCursor') as cursor:
+            cursor.pos.return_value = center
+            gel.start()
+        gel.timer.stop()
+        gel.stop_capture_worker()
+        gel.frame, gel.frame_dirty = texture, True
+        gel.deformation, gel.velocity, gel.contact = QPointF(), QPointF(), QPointF()
+        with patch('desktop_gel.window_pressure', return_value=QPointF()):
+            gel.follow_cursor(center)
+        rest = gel.grabFramebuffer()
+        left, top, width, height = client_bounds(int(gel.winId()))
+        point = W.POINT(left + width // 2, top + height // 2)
+        edge = point.x + 6
+        pressure = window_pressure(point, 44, lambda p: p.x < edge)
+        assert pressure.x() > .8 and pressure.y() == 0
+        assert window_pressure(point, 44, lambda p: True).isNull()
+
+        now = gel.last_step
+        with patch('desktop_gel.window_pressure', return_value=pressure) as contact:
+            for frame in range(1, 50):
+                if frame == 25:
+                    pressed = gel.grabFramebuffer()
+                    assert gel.geometry().center().x() < center.x() - 12
+                    contact.return_value = QPointF()
+                with patch('desktop_gel.perf_counter', return_value=now + frame / 60):
+                    gel.follow_cursor(center)
+        x, y = rest.width() // 2, rest.height() // 2
+        dx, dy = round(x * .53), round(y * .75)
+        assert rest.pixelColor(x + dx, y).alpha() > 240
+        assert pressed.pixelColor(x + dx, y).alpha() < 10
+        assert rest.pixelColor(x, y + dy).alpha() < 10
+        assert pressed.pixelColor(x, y + dy).alpha() > 240
+        assert pressed.pixelColor(x, y).alpha() > 240
+        assert abs(gel.geometry().center().x() - center.x()) <= 2, (
+            gel.geometry(), center, gel.center, gel.contact, gel.deformation, gel.velocity)
+        assert abs(gel.lens_shape[0] - .70) < .01
+    finally:
+        gel.close()
+
+
 def run():
     bubble=None
     try:
@@ -145,12 +192,16 @@ def run():
         bubble.update_capture_mode()
         assert not bubble.timer.isActive() and bubble.worker is None and worker.closed.is_set()
         app.setProperty('captureMode', False)
-        bubble.update_capture_mode()
+        with patch('gpu_lens.QCursor') as cursor:
+            cursor.pos.return_value = center
+            bubble.update_capture_mode()
         assert bubble.timer.isActive()
         resumed_worker = bubble.worker
         bubble.close()
         assert not bubble.timer.isActive() and resumed_worker.closed.is_set()
+        check_gel(center, gradient)
         print('GPU: renderizado, bordes, gris neutro, seguimiento y cierre: correctos.')
+        print('Gelatina: detección de borde, deformación y recuperación verificadas.')
         app.quit()
     except Exception:
         traceback.print_exc()

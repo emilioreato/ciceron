@@ -10,7 +10,9 @@ from power_state import PowerStatus, get_power
 
 
 def bind(library, name, result, *args):
-    call = getattr(library, name)
+    # ctypes caches attribute lookups. A typed binding must not mutate the
+    # same Windows function already used with a different structure elsewhere.
+    call = library[name]
     call.argtypes = args
     call.restype = result
     return call
@@ -189,6 +191,7 @@ foreground_window = bind(user, 'GetForegroundWindow', W.HWND)
 root_window = bind(user, 'GetAncestor', W.HWND, W.HWND, W.UINT)
 window_thread = bind(user, 'GetWindowThreadProcessId', W.DWORD, W.HWND, C.POINTER(W.DWORD))
 window_at = bind(user, 'WindowFromPoint', W.HWND, W.POINT)
+get_cursor_pos = bind(user, 'GetCursorPos', W.BOOL, C.POINTER(W.POINT))
 monitor_at = bind(user, 'MonitorFromPoint', W.HMONITOR, W.POINT, W.DWORD)
 monitor_from_window = bind(user, 'MonitorFromWindow', W.HMONITOR, W.HWND, W.DWORD)
 set_window_pos = bind(user, 'SetWindowPos', W.BOOL, W.HWND, W.HWND,

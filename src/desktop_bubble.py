@@ -1,8 +1,6 @@
 """Small click-through particle layer and lifecycle of the desktop effects."""
-from math import atan2, degrees
-
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QCursor, QPainter, QPen, QRadialGradient
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QPainter, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
 
@@ -20,7 +18,6 @@ class DesktopParticles(QWidget):
         self.setFixedSize(self.SIZE, self.SIZE)
         self.pointer = QPoint(-10000, -10000)
         self.rest = 0
-        self.direction = 0.0
         self.glow = QRadialGradient(QPointF(), 5.0)
         self.glow.setColorAt(0, QColor(164, 217, 242, 145))
         self.glow.setColorAt(.45, QColor(164, 217, 242, 70))
@@ -47,8 +44,6 @@ class DesktopParticles(QWidget):
         if self.timer.interval() != interval:
             self.timer.setInterval(interval)
         self.rest = 0
-        delta = position - self.pointer
-        self.direction = degrees(atan2(-delta.y(), delta.x()))
         self.pointer = position
         self.move(position - QPoint(self.SIZE // 2, self.SIZE // 2))
         self.update()
@@ -90,39 +85,12 @@ class DesktopParticles(QWidget):
         super().closeEvent(event)
 
 
-class DesktopRipples(DesktopParticles):
-    SIZE = 150
-
-    def paintEvent(self, event):
-        center = self.SIZE / 2
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            light = QConicalGradient(center, center, self.direction)
-            light.setColorAt(0, QColor(242, 253, 255, 226))
-            light.setColorAt(.25, QColor(139, 193, 220, 56))
-            light.setColorAt(.5, QColor(230, 243, 255, 157))
-            light.setColorAt(.75, QColor(108, 153, 203, 45))
-            light.setColorAt(1, QColor(242, 253, 255, 226))
-            for radius, opacity in ((28, .94), (43, .67), (57, .35)):
-                painter.setOpacity(opacity)
-                painter.setPen(QPen(QColor(31, 51, 66, 105), 2.5))
-                circle = QRectF(center - radius, center - radius, 2 * radius, 2 * radius)
-                painter.drawEllipse(circle)
-                painter.setPen(QPen(QBrush(light), 1.25))
-                painter.drawEllipse(circle.adjusted(-1, -1, 1, 1))
-
-
 def stop_desktop_effects():
     app = QApplication.instance()
-    bubble = getattr(app, '_ciceron_overlay', None)
-    if bubble is not None:
-        bubble.close()
+    lens = getattr(app, '_ciceron_overlay', None)
+    if lens is not None:
+        lens.close()
     app._ciceron_overlay = None
     for window in getattr(app, '_ciceron_particles', []):
         window.close()
     app._ciceron_particles = []
-    ripples = getattr(app, '_ciceron_ripples', None)
-    if ripples is not None:
-        ripples.close()
-    app._ciceron_ripples = None

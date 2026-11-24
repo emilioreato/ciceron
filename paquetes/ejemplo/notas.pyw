@@ -2,16 +2,35 @@
 import json
 import os
 from pathlib import Path
-import tkinter as tk
-from tkinter import messagebox, ttk
+import sys
 
 
 def main():
-    ui = tk.Tk()
     data = Path(os.environ.get('CICERON_APP_DATA', Path.home() / '.notas-ciceron'))
     settings_path = Path(os.environ.get('CICERON_APP_SETTINGS', data / 'settings.json'))
-    settings = json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.is_file() else {}
+    try:
+        settings = json.loads(settings_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        settings = {}
+    if not isinstance(settings, dict):
+        settings = {}
     note = data / 'nota.txt'
+    if ui_root := os.environ.get('CICERON_UI_ROOT'):
+        sys.path.append(ui_root)
+        try:
+            from qt_notes import run
+        except ImportError:
+            pass
+        else:
+            return run(note, settings)
+    run_classic(note, settings)
+
+
+def run_classic(note, settings):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    ui = tk.Tk()
     ui.title(settings.get('titulo', 'Notas de ejemplo'))
     ui.geometry('510x320')
     ui.attributes('-topmost', settings.get('encima', False))
@@ -26,7 +45,7 @@ def main():
 
     def save():
         try:
-            data.mkdir(parents=True, exist_ok=True)
+            note.parent.mkdir(parents=True, exist_ok=True)
             temporary = note.with_suffix('.tmp')
             temporary.write_text(editor.get('1.0', 'end-1c'), encoding='utf-8')
             temporary.replace(note)

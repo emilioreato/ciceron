@@ -5,11 +5,11 @@ from _ctypes import COMError
 from app_identity import AppIdentity, file_icon_reference, resource_icon
 from app_paths import (application_root, data_root, development_mode, instance_suffix,
                        resolve_app_path, source_installation_root, stored_app_path, windows_appdata_root)
-from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, bundled_apps, fold_search
+from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, atomic_json, bundled_apps, fold_search
 from browser_ui import BrowserDialog
 from center_ui import (UI_VERSIONS, AppCardIdentity, ClearCheckBox, clear_styles, CenterWindow,
                        ExpandableDialog, GlassDialog, InlineOptions, OptionalTimeField,
-                       LibraryBanner, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
+                       LibraryBanner, LibrarySearch, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
 from visual_playground import VisualDialog
 from pathlib import Path
 from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, Qt,
@@ -62,10 +62,7 @@ def read(path, default):
     except (OSError, ValueError): return default, True
 
 def write(path, value):
-    DATA.mkdir(parents=True, exist_ok=True); tmp=path.with_suffix('.tmp')
-    with tmp.open('w',encoding='utf-8') as f:
-        json.dump(value,f,ensure_ascii=False,indent=2); f.flush(); os.fsync(f.fileno())
-    os.replace(tmp,path)
+    atomic_json(path, value)
 
 def icon():
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
@@ -192,8 +189,9 @@ def watch_launch_requests(app, directory, callback):
             except OSError:
                 pass
         callback()
-        if not watcher.directories():
-            scan.start(1000)
+        # A missed Windows directory notification must not strand a launch
+        # or maintenance request. Notifications still take the fast path.
+        scan.start(2000 if watcher.directories() else 1000)
 
     # The sender writes a temporary file and then publishes it by renaming it.
     watcher.directoryChanged.connect(lambda _: scan.start(40))
@@ -382,13 +380,23 @@ class App:
         ratio = self.cfg['count_x_ratio']
         if type(ratio) not in (float, int) or not 0 <= ratio <= 1:
             self.cfg['count_x_ratio'] = None
-        self.apps, self.bad_apps=read(APPS,[])
-        if not isinstance(self.apps,list) or any(not isinstance(i,dict) or not isinstance(i.get('name'),str) or not isinstance(i.get('path'),str) for i in self.apps): self.apps=[]; self.bad_apps=True
-        else:
+        links, self.bad_apps = read(APPS, [])
+        self.apps = []
+        if not isinstance(links, list):
+            links, self.bad_apps = [], True
+        for item in links:
+            if not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key].strip()
+                                                     for key in ('name', 'path')) or 'package' in item:
+                self.bad_apps = True
+                continue
             try:
-                self.apps = [dict(item, path=str(resolve_app_path(item['path']))) for item in self.apps]
-            except (OSError, ValueError):
-                self.apps=[]; self.bad_apps=True
+                link = dict(item, path=str(resolve_app_path(item['path'])))
+                if link.get('icon') is not None and not isinstance(link['icon'], str):
+                    link.pop('icon')
+                    self.bad_apps = True
+                self.apps.append(link)
+            except (OSError, ValueError, RuntimeError):
+                self.bad_apps = True
         self.package_tags, self.bad_package_tags = read(PACKAGE_TAGS, {})
         if not isinstance(self.package_tags, dict):
             self.package_tags, self.bad_package_tags = {}, True
@@ -397,6 +405,7 @@ class App:
                                         self.install_dir() / 'Ciceron.exe')
         self.managed_apps = []
         self.birthday_host = None
+        self.notes_dialog = None
         self._app_notification_callback = None
         self.package_error = None
         try:
@@ -670,19 +679,27 @@ class App:
         layout = QVBoxLayout(self.banner)
         layout.setContentsMargins(14, 9, 14, 10)
         layout.setSpacing(2)
-        layout.addWidget(caption('Mis aplicaciones', 'heroTitle'))
+        title = caption('Mis aplicaciones', 'heroTitle')
+        title.setProperty('plainMaterial', True)
+        layout.addWidget(title)
         self.library_summary = caption('', 'heroDetail')
+        self.library_summary.setProperty('plainMaterial', True)
         self.library_summary.setFixedHeight(self.library_summary.fontMetrics().height())
         layout.addWidget(self.library_summary)
         layout.addStretch()
         self.import_button = button('Importar app', self.add_app)
         self.import_button.setObjectName('heroAction')
-        actions = QHBoxLayout()
+        search = LibrarySearch(tool_icon('search', light_background=True))
+        self.app_search = search.editor
+        self.search_button = search.toggle
+        actions = search.buttons
+        self.import_button.setProperty('materialPart', True)
         actions.addWidget(self.import_button)
         bundled = bundled_apps()
         if bundled:
             included = QPushButton('Apps incluidas')
             included.setObjectName('heroAction')
+            included.setProperty('materialPart', True)
             menu = QMenu(included)
             for folder, spec in bundled:
                 title = spec['name'].replace('&', '&&')
@@ -691,23 +708,14 @@ class App:
             included.setMenu(menu)
             actions.addWidget(included)
         actions.addStretch(1)
-        self.search_button = QPushButton()
-        self.search_button.setObjectName('heroAction')
-        # The search control sits over the banner's bright right-side glass
-        # highlight; use a dark glyph here without changing other dock icons.
-        self.search_button.setIcon(tool_icon('search', light_background=True))
-        self.search_button.setAccessibleName('Buscar aplicaciones')
-        self.search_button.setToolTip('Buscar aplicaciones')
-        self.search_button.setCheckable(True)
-        actions.addWidget(self.search_button)
-        layout.addLayout(actions)
+        layout.addWidget(search)
         content.addWidget(self.banner)
         self.build_library(content)
         self.builtin_cards = []
         for key, title, description, tags in (
             ('clock', 'Timer y enfoque', '', ('temporizador', 'cuenta atrás', 'exámenes', 'productividad')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
-            ('effects', 'Gadgets', 'Burbuja, partículas y ondas', ('Liquid Glass', 'lente', 'animación')),
+            ('effects', 'Gadgets', 'Burbuja, partículas y gelatina', ('Liquid Glass', 'lente', 'animación')),
         ):
             detail = self.card(content, title, description,
                                [('Abrir', lambda checked=False, tool=key: self.open_tool(tool))],
@@ -719,25 +727,11 @@ class App:
                 self.goal_detail = detail
 
     def build_library(self, content):
-        self.app_search = QLineEdit()
-        self.app_search.setAccessibleName('Buscar aplicaciones')
-        self.app_search.setClearButtonEnabled(True)
-        content.addWidget(self.app_search)
-        self.app_search.hide()
-        self.search_button.toggled.connect(self.toggle_app_search)
         self.library_rows = QVBoxLayout()
         self.library_rows.setSpacing(8)
         content.addLayout(self.library_rows)
         self.file_icons = QFileIconProvider()
         self.app_search.textChanged.connect(self.render_library)
-
-    def toggle_app_search(self, opened):
-        self.app_search.setVisible(opened)
-        if opened:
-            self.app_search.setFocus()
-            self.pages.currentWidget().ensureWidgetVisible(self.app_search)
-        else:
-            self.app_search.clear()
 
     def build_settings(self, content):
         def row(title, detail='', actions=(), control=None):
@@ -979,8 +973,7 @@ class App:
                 dock.reset_to_handle()
                 return
             if dock.panel is not None and dock.panel.key == 'settings':
-                dock.panel.close()
-                dock.reset_to_handle()
+                dock.close_panel_and_fold()
                 return
         if self.window.isVisible():
             self.window.hide()
@@ -1398,9 +1391,9 @@ class App:
             return
         app = QApplication.instance()
         app.setProperty('captureMode', mode)
-        bubble = getattr(app, '_ciceron_overlay', None)
-        if mode and bubble is not None:
-            bubble.update_capture_mode()
+        lens = getattr(app, '_ciceron_overlay', None)
+        if mode and lens is not None:
+            lens.update_capture_mode()
         if self.dock is not None:
             self.dock.update_capture_mode()
         for widget in app.topLevelWidgets():
@@ -1410,8 +1403,8 @@ class App:
                     material.stop()
                 elif self.window.glass and widget.glass:
                     material.start()
-        if not mode and bubble is not None:
-            bubble.update_capture_mode()
+        if not mode and lens is not None:
+            lens.update_capture_mode()
 
     def visual_playground(self):
         dialog = VisualDialog(self.window, dock_provider=lambda: self.dock)
@@ -1450,10 +1443,53 @@ class App:
         except (OSError, ValueError):
             return None
 
+    def open_notes(self, item):
+        from notes_ui import NotesDialog
+
+        if self.notes_dialog is None:
+            spec = item['package']
+            data = self.packages.data_folder(spec).resolve()
+            if not data.is_relative_to(self.packages.data.resolve()):
+                raise ValueError('La carpeta de Notas apunta fuera de Cicerón.')
+            settings = self.packages.settings(spec)
+            if spec['version'] in ('1.0.0', '1.1.0', '1.2.0') and settings.get('letra') == 14:
+                settings['letra'] = 13
+            lease = self.packages.data_lease(spec['id'], exclusive=False)
+            lease.__enter__()
+            try:
+                dialog = NotesDialog(data / 'nota.txt', settings)
+                dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                screen = (self.dock.current_screen() if self.dock is not None and self.dock.isVisible()
+                          else self.window.screen())
+                if screen is not None:
+                    dialog.setScreen(screen)
+                    dialog.move(screen.availableGeometry().center() - dialog.rect().center())
+            except Exception:
+                lease.__exit__(None, None, None)
+                raise
+
+            def release(_result):
+                self.notes_dialog = None
+                lease.__exit__(None, None, None)
+
+            dialog.finished.connect(release)
+            self.notes_dialog = dialog
+        self.notes_dialog.show()
+        self.notes_dialog.raise_()
+        self.notes_dialog.activateWindow()
+        self.notes_dialog.editor.setFocus()
+
+    def close_notes(self):
+        return self.notes_dialog is None or self.notes_dialog.close()
+
     def launch(self,item):
         try:
             if item.get('package'):
                 from birthday_host import APP_ID, supports_integrated_panel
+                from notes_ui import supports_notes
+                if supports_notes(item['package']):
+                    self.open_notes(item)
+                    return
                 if supports_integrated_panel(item['package']):
                     agenda = self.prepare_birthday()
                     if agenda is None:
@@ -1475,7 +1511,7 @@ class App:
         for kind, app_id in pending_launches(LAUNCH_REQUESTS):
             if kind == 'control':
                 if source_installation_root() is not None:
-                    QApplication.quit()
+                    QApplication.exit(0)
                     return
                 continue
             if kind == 'tool':
@@ -1555,6 +1591,10 @@ class App:
                     '\n\n'.join(messages), warning=failed)
 
     def save_library(self, entries):
+        if self.bad_apps:
+            QMessageBox.warning(self.window, 'Apps vinculadas',
+                                'La lista contiene entradas dañadas. Revisa el archivo desde Estado antes de modificarla.')
+            return False
         try:
             saved = [dict(item, path=stored_app_path(item['path'])) for item in entries]
             write(APPS, saved)
@@ -1595,6 +1635,10 @@ class App:
         spec = item.get('package')
         if spec:
             if confirm_uninstall(self.window, item['name']):
+                from notes_ui import NOTES_ID
+
+                if spec['id'] == NOTES_ID and not self.close_notes():
+                    return
                 try:
                     cleaned = self.packages.remove(spec['id'])
                 except (OSError, ValueError) as error:
@@ -1647,10 +1691,16 @@ class App:
         date_row.addWidget(date, 1)
         calendar_popup = None
 
+        def close_calendar():
+            if calendar_popup is not None and calendar_popup.isVisible():
+                calendar_popup.reject()
+
+        d.finished.connect(close_calendar)
+
         def choose_date():
             nonlocal calendar_popup
             if calendar_popup is not None and calendar_popup.isVisible():
-                calendar_popup.reject()
+                close_calendar()
                 return
             from birthday_host import agenda_module
             selected = date.date().toPython()
@@ -1864,9 +1914,10 @@ class App:
             self.background_low_power = saving
             self.tick()
 
-    def focus_alert_finished(self):
-        self.alert = None
-        self.tick()
+    def focus_alert_finished(self, alert):
+        if self.alert is alert:
+            self.alert = None
+            self.tick()
 
     def tick(self):
         self.timer.stop()
@@ -1909,7 +1960,9 @@ class App:
         if math.isfinite(delay):
             self.timer.start(max(20, min(2147483647, math.ceil(delay * 1000))))
         if not active:
-            if self.alert: self.alert.close(); self.alert=None
+            alert, self.alert = self.alert, None
+            if alert is not None:
+                alert.close()
             return
         if not check_focus:
             return
@@ -1920,9 +1973,10 @@ class App:
             from focus_alert import FocusAlert
 
             self.last_alert = mono
-            self.alert = FocusAlert(self.window, lambda: remaining(t, show_seconds=True))
-            self.alert.finished.connect(self.focus_alert_finished)
-            self.alert.present()
+            alert = FocusAlert(self.window, lambda: remaining(t, show_seconds=True))
+            self.alert = alert
+            alert.finished.connect(lambda _: self.focus_alert_finished(alert))
+            alert.present()
             self.tick()
 def open_source_session(root):
     lock = root / 'centro-fuentes.lock'
@@ -1998,6 +2052,7 @@ def main():
         app.setQuitOnLastWindowClosed(False)
         controller = App()
         app.aboutToQuit.connect(controller.stop_visual_effects)
+        app.aboutToQuit.connect(controller.close_notes)
         app.aboutToQuit.connect(lambda: controller.birthday_host and controller.birthday_host.close())
 
         activation = watch_activation_event(app, kernel, activate, controller.open_center,
