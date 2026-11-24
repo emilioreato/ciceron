@@ -5,16 +5,16 @@ from _ctypes import COMError
 from app_identity import AppIdentity, file_icon_reference, resource_icon
 from app_paths import (application_root, data_root, development_mode, instance_suffix,
                        resolve_app_path, source_installation_root, stored_app_path, windows_appdata_root)
-from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, bundled_apps, fold_search
+from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, atomic_json, bundled_apps, fold_search
 from browser_ui import BrowserDialog
 from center_ui import (UI_VERSIONS, AppCardIdentity, ClearCheckBox, clear_styles, CenterWindow,
                        ExpandableDialog, GlassDialog, InlineOptions, OptionalTimeField,
-                       LibraryBanner, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
+                       LibraryBanner, LibrarySearch, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
 from visual_playground import VisualDialog
 from pathlib import Path
 from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, Qt,
                              QTimer, QDate, QTime, Signal)
-from PySide6.QtGui import QIcon, QPainter, QColor, QPixmap
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QColor, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QBoxLayout, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QDateEdit, QTimeEdit, QCheckBox, QButtonGroup, QComboBox,
     QFrame, QFileDialog, QFileIconProvider, QInputDialog, QMessageBox, QSystemTrayIcon, QMenu,
@@ -35,7 +35,8 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                words='youtube, x.com, twitter, instagram', interval=3, topmost=True, geometry='', count_x_ratio=None,
                time_enabled=False,
                theme='system', glass=True, clarity='balanced',
-               ui_version='v2', dock_motion=True, include_in_captures=True)
+               ui_version='v2', dock_motion=True, include_in_captures=True,
+               dock_group_apps=True, dock_pins=(), assistant_enabled=False)
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE = 'Ciceron'
 STARTUP_ARGUMENT = '--inicio-silencioso'
@@ -62,10 +63,7 @@ def read(path, default):
     except (OSError, ValueError): return default, True
 
 def write(path, value):
-    DATA.mkdir(parents=True, exist_ok=True); tmp=path.with_suffix('.tmp')
-    with tmp.open('w',encoding='utf-8') as f:
-        json.dump(value,f,ensure_ascii=False,indent=2); f.flush(); os.fsync(f.fileno())
-    os.replace(tmp,path)
+    atomic_json(path, value)
 
 def icon():
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
@@ -192,8 +190,9 @@ def watch_launch_requests(app, directory, callback):
             except OSError:
                 pass
         callback()
-        if not watcher.directories():
-            scan.start(1000)
+        # A missed Windows directory notification must not strand a launch
+        # or maintenance request. Notifications still take the fast path.
+        scan.start(2000 if watcher.directories() else 1000)
 
     # The sender writes a temporary file and then publishes it by renaming it.
     watcher.directoryChanged.connect(lambda _: scan.start(40))
@@ -375,6 +374,10 @@ class App:
             self.cfg['clarity'] = DEFAULT['clarity']
         if self.cfg['ui_version'] not in UI_VERSIONS:
             self.cfg['ui_version'] = DEFAULT['ui_version']
+        pins = self.cfg['dock_pins']
+        self.cfg['dock_pins'] = list(dict.fromkeys(pin for pin in pins[:256]
+                                                  if isinstance(pin, str) and 0 < len(pin) <= 4096)
+                                     ) if isinstance(pins, (list, tuple)) else []
         try:
             self.cfg['interval'] = max(1, int(self.cfg['interval']))
         except (ValueError, TypeError, OverflowError):
@@ -382,13 +385,23 @@ class App:
         ratio = self.cfg['count_x_ratio']
         if type(ratio) not in (float, int) or not 0 <= ratio <= 1:
             self.cfg['count_x_ratio'] = None
-        self.apps, self.bad_apps=read(APPS,[])
-        if not isinstance(self.apps,list) or any(not isinstance(i,dict) or not isinstance(i.get('name'),str) or not isinstance(i.get('path'),str) for i in self.apps): self.apps=[]; self.bad_apps=True
-        else:
+        links, self.bad_apps = read(APPS, [])
+        self.apps = []
+        if not isinstance(links, list):
+            links, self.bad_apps = [], True
+        for item in links:
+            if not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key].strip()
+                                                     for key in ('name', 'path')) or 'package' in item:
+                self.bad_apps = True
+                continue
             try:
-                self.apps = [dict(item, path=str(resolve_app_path(item['path']))) for item in self.apps]
-            except (OSError, ValueError):
-                self.apps=[]; self.bad_apps=True
+                link = dict(item, path=str(resolve_app_path(item['path'])))
+                if link.get('icon') is not None and not isinstance(link['icon'], str):
+                    link.pop('icon')
+                    self.bad_apps = True
+                self.apps.append(link)
+            except (OSError, ValueError, RuntimeError):
+                self.bad_apps = True
         self.package_tags, self.bad_package_tags = read(PACKAGE_TAGS, {})
         if not isinstance(self.package_tags, dict):
             self.package_tags, self.bad_package_tags = {}, True
@@ -397,6 +410,7 @@ class App:
                                         self.install_dir() / 'Ciceron.exe')
         self.managed_apps = []
         self.birthday_host = None
+        self.assistant_panel = None
         self._app_notification_callback = None
         self.package_error = None
         try:
@@ -550,6 +564,7 @@ class App:
         self.window.setWindowTitle('Cicerón · desarrollo' if development_mode() else 'Cicerón')
         self.window.resize(418, 400)
         self.window.setMinimumSize(340, 315)
+        QShortcut(QKeySequence('Ctrl+Shift+A'), self.window, activated=lambda: self.open_tool('assistant'))
         outer = QVBoxLayout(self.window)
         outer.setContentsMargins(11, 10, 6, 8)
         outer.setSpacing(10)
@@ -670,19 +685,29 @@ class App:
         layout = QVBoxLayout(self.banner)
         layout.setContentsMargins(14, 9, 14, 10)
         layout.setSpacing(2)
-        layout.addWidget(caption('Mis aplicaciones', 'heroTitle'))
+        title = caption('Mis aplicaciones', 'heroTitle')
+        title.setProperty('plainMaterial', True)
+        layout.addWidget(title)
         self.library_summary = caption('', 'heroDetail')
+        self.library_summary.setProperty('plainMaterial', True)
         self.library_summary.setFixedHeight(self.library_summary.fontMetrics().height())
         layout.addWidget(self.library_summary)
         layout.addStretch()
         self.import_button = button('Importar app', self.add_app)
         self.import_button.setObjectName('heroAction')
-        actions = QHBoxLayout()
+        search = LibrarySearch(tool_icon('search', light_background=True))
+        self.app_search = search.editor
+        self.search_button = search.toggle
+        self.search_button.setToolTip('Buscar aplicaciones (Ctrl+K)')
+        QShortcut(QKeySequence('Ctrl+K'), self.window, activated=self.show_app_search)
+        actions = search.buttons
+        self.import_button.setProperty('materialPart', True)
         actions.addWidget(self.import_button)
         bundled = bundled_apps()
         if bundled:
             included = QPushButton('Apps incluidas')
             included.setObjectName('heroAction')
+            included.setProperty('materialPart', True)
             menu = QMenu(included)
             for folder, spec in bundled:
                 title = spec['name'].replace('&', '&&')
@@ -691,16 +716,7 @@ class App:
             included.setMenu(menu)
             actions.addWidget(included)
         actions.addStretch(1)
-        self.search_button = QPushButton()
-        self.search_button.setObjectName('heroAction')
-        # The search control sits over the banner's bright right-side glass
-        # highlight; use a dark glyph here without changing other dock icons.
-        self.search_button.setIcon(tool_icon('search', light_background=True))
-        self.search_button.setAccessibleName('Buscar aplicaciones')
-        self.search_button.setToolTip('Buscar aplicaciones')
-        self.search_button.setCheckable(True)
-        actions.addWidget(self.search_button)
-        layout.addLayout(actions)
+        layout.addWidget(search)
         content.addWidget(self.banner)
         self.build_library(content)
         self.builtin_cards = []
@@ -708,6 +724,7 @@ class App:
             ('clock', 'Timer y enfoque', '', ('temporizador', 'cuenta atrás', 'exámenes', 'productividad')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
             ('effects', 'Gadgets', 'Burbuja, partículas y ondas', ('Liquid Glass', 'lente', 'animación')),
+            ('calendar', 'Agenda', 'Eventos, cumpleaños y objetivo del Timer', ('almanaque', 'calendario', 'fechas')),
         ):
             detail = self.card(content, title, description,
                                [('Abrir', lambda checked=False, tool=key: self.open_tool(tool))],
@@ -719,25 +736,16 @@ class App:
                 self.goal_detail = detail
 
     def build_library(self, content):
-        self.app_search = QLineEdit()
-        self.app_search.setAccessibleName('Buscar aplicaciones')
-        self.app_search.setClearButtonEnabled(True)
-        content.addWidget(self.app_search)
-        self.app_search.hide()
-        self.search_button.toggled.connect(self.toggle_app_search)
         self.library_rows = QVBoxLayout()
         self.library_rows.setSpacing(8)
         content.addLayout(self.library_rows)
         self.file_icons = QFileIconProvider()
         self.app_search.textChanged.connect(self.render_library)
 
-    def toggle_app_search(self, opened):
-        self.app_search.setVisible(opened)
-        if opened:
-            self.app_search.setFocus()
-            self.pages.currentWidget().ensureWidgetVisible(self.app_search)
-        else:
-            self.app_search.clear()
+    def show_app_search(self):
+        self.select_page('general')
+        self.search_button.setChecked(True)
+        self.app_search.setFocus()
 
     def build_settings(self, content):
         def row(title, detail='', actions=(), control=None):
@@ -781,6 +789,25 @@ class App:
         clarity.currentIndexChanged.connect(
             lambda index: self.change_preference('clarity', clarity.itemData(index), clarity))
         row('Transparencia', control=clarity)
+        content.addSpacing(4)
+        add_section_heading(content, 'Barra lateral')
+        arrangement = PreferenceBox()
+        self.arrangement_control = arrangement
+        arrangement.setAccessibleName('Aplicaciones en la barra')
+        for label, value in (('Al desplegar', True), ('Siempre visibles', False)):
+            arrangement.addItem(label, value)
+        arrangement.setCurrentIndex(arrangement.findData(self.cfg['dock_group_apps']))
+        arrangement.currentIndexChanged.connect(lambda index: self.change_preference(
+            'dock_group_apps', arrangement.itemData(index), arrangement))
+        row('Aplicaciones en la barra', control=arrangement)
+        content.addSpacing(4)
+        add_section_heading(content, 'Experimental')
+        assistant = ClearCheckBox()
+        assistant.setFixedSize(28, 28)
+        assistant.setAccessibleName('Activar el asistente local')
+        assistant.setChecked(self.cfg['assistant_enabled'])
+        assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
+        row('Asistente local', 'Preguntas, notas y cuaderno en este equipo.', control=assistant)
         content.addSpacing(4)
         add_section_heading(content, 'Inicio')
         row('Windows y enfoque', actions=[('Opciones', self.options)])
@@ -935,6 +962,17 @@ class App:
         if key == 'include_in_captures':
             self.update_capture_preference()
             return
+        if key == 'dock_group_apps':
+            self.refresh_dock()
+            return
+        if key == 'assistant_enabled':
+            if not value and self.dock is not None:
+                if self.dock.pending_panel is not None and self.dock.pending_panel[0] == 'assistant':
+                    self.dock.cancel_pending_panel()
+                if self.dock.panel is not None and self.dock.panel.key == 'assistant':
+                    self.dock.panel.close()
+            self.refresh_dock()
+            return
         if key == 'ui_version' and value != previous:
             # Let the menu finish accepting the selection before restyling it.
             self.ui_switch_timer.start(0)
@@ -979,8 +1017,7 @@ class App:
                 dock.reset_to_handle()
                 return
             if dock.panel is not None and dock.panel.key == 'settings':
-                dock.panel.close()
-                dock.reset_to_handle()
+                dock.close_panel_and_fold()
                 return
         if self.window.isVisible():
             self.window.hide()
@@ -1054,34 +1091,60 @@ class App:
         self.dock.toggle_panel('settings', settings, persistent=True)
 
     def refresh_dock(self):
-        from app_identity import BIRTHDAY_PACKAGE
-
         if self.dock is None:
             return
         dock_apps = [item for item in self.library_apps()
                      if not item.get('package') or item['package']['dock']['visible']]
-        signature = tuple((entry['name'], entry['path']) for entry in dock_apps)
+        pins = set(self.cfg['dock_pins'])
+        dock_apps.sort(key=lambda item: self.dock_app_key(item) not in pins)
+        signature = (self.cfg['dock_group_apps'], tuple(self.cfg['dock_pins']), self.cfg['assistant_enabled'],
+                     tuple((entry['name'], entry['path'], entry.get('icon'),
+                            (entry.get('package') or {}).get('dock')) for entry in dock_apps))
         if signature == self.dock_signature:
             return
         entries = [
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
             ('Gadgets', 'lens', lambda: self.open_tool('effects')),
+            ('Agenda', 'calendar', lambda: self.open_tool('calendar')),
         ]
+        if self.cfg['assistant_enabled']:
+            entries.append(('Asistente', 'assistant', lambda: self.open_tool('assistant')))
+        primary_count = len(entries) + sum(self.dock_app_key(item) in pins for item in dock_apps)
         for entry in dock_apps:
             wheel = entry['package']['dock']['wheel'] if entry.get('package') else 'passthrough'
-            icon = ('gift' if entry.get('package', {}).get('id') == BIRTHDAY_PACKAGE
-                    else self.app_icon(entry))
-            entries.append((entry['name'], icon,
+            entries.append((entry['name'], self.app_icon(entry),
                             lambda checked=False, item=entry: self.launch(item), wheel))
-        self.dock.set_entries(entries)
+        self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
+                              open_library=lambda: self.open_page('general'))
         self.dock_signature = signature
 
+    @staticmethod
+    def dock_app_key(item):
+        if spec := item.get('package'):
+            return 'app:' + spec['id']
+        return 'archivo:' + os.path.normcase(stored_app_path(item['path']))
+
+    def set_dock_pin(self, key, enabled):
+        original = self.cfg['dock_pins']
+        pins = [pin for pin in original if pin != key]
+        if enabled:
+            pins.append(key)
+        self.cfg['dock_pins'] = pins
+        if not self.save():
+            self.cfg['dock_pins'] = original
+        self.library_snapshot = None
+        self.render()
+
     def open_tool(self, key, *, from_start=False):
+        if key == 'assistant' and not self.cfg['assistant_enabled']:
+            return
         factories = {
             'clock': lambda: self.goal_dialog(attached=True),
             'browser': lambda: BrowserDialog(self.window, attached=True),
             'effects': lambda: VisualDialog(self.window, attached=True, dock_provider=lambda: self.dock),
+            'calendar': self.calendar_dialog,
+            'assistant': self.assistant_dialog,
         }
         factory = factories.get(key)
         if factory is None:
@@ -1093,9 +1156,50 @@ class App:
             return
         if from_start and self.dock.pending_panel is not None and self.dock.pending_panel[0] == key:
             return
-        self.dock.toggle_panel(key, factory)
+        self.dock.toggle_panel(key, factory, persistent=key == 'assistant')
         if from_start and self.dock.panel is not None:
             self.dock.panel.activateWindow()
+
+    def calendar_events(self, year):
+        from calendar_data import CalendarEvent, read_events
+
+        events = read_events(DATA / 'calendario', year)
+        if self.birthday_host is not None:
+            events.extend(self.birthday_host.birthday_events(year))
+        due = target(self.cfg)
+        if self.cfg['show_timer'] and due is not None and due.year == year:
+            name = self.cfg['title']
+            title = f'{due:%H:%M} · {name}' if self.cfg['time_enabled'] else name
+            events.append(CalendarEvent('ciceron-timer', 'objetivo', due.date(), title))
+        return sorted(events, key=lambda event: (event.day, event.title.casefold(), event.source, event.uid))
+
+    def calendar_days(self, year):
+        days = {}
+        for event in self.calendar_events(year):
+            days.setdefault(event.day, []).append(event.title)
+        return days
+
+    def calendar_dialog(self):
+        from agenda_ui import CalendarDialog
+        from birthday_host import agenda_module
+        from calendar_data import PersonalCalendar
+
+        annual = agenda_module()
+        return CalendarDialog(self.window, PersonalCalendar(DATA / 'calendario'), self.calendar_events,
+                              self.calendar_days, annual.Year if annual else None, self.timer_on_date,
+                              reserve_right=self.dock.width(), motion=self.cfg['dock_motion'])
+
+    def timer_on_date(self, day, title):
+        self.show_edge_dock()
+        self.dock.toggle_panel('clock', lambda: self.goal_dialog(attached=True, initial_date=day, initial_name=title))
+
+    def assistant_dialog(self):
+        if self.assistant_panel is None:
+            from assistant_data import APP_ID, Notebook
+            from assistant_ui import AssistantDialog
+
+            self.assistant_panel = AssistantDialog(self.window, Notebook(DATA / 'datos-apps' / APP_ID / 'cuaderno'))
+        return self.assistant_panel
 
     def render(self):
         t = target(self.cfg)
@@ -1170,6 +1274,13 @@ class App:
                 menu.addAction('Cambiar nombre', lambda checked=False, i=item: self.rename_app(i))
                 menu.addAction('Cambiar archivo vinculado', lambda checked=False, i=item: self.relink_app(i))
             menu.addAction('Editar etiquetas', lambda checked=False, i=item: self.edit_app_tags(i))
+            if not spec or spec['dock']['visible']:
+                pin_key = self.dock_app_key(item)
+                pin_action = menu.addAction('Fijar a la barra principal')
+                pin_action.setCheckable(True)
+                pin_action.setChecked(pin_key in self.cfg['dock_pins'])
+                pin_action.toggled.connect(lambda checked, key=pin_key: QTimer.singleShot(
+                    0, self.window, lambda: self.set_dock_pin(key, checked)))
             start = menu.addMenu('Inicio de Windows')
             start.setEnabled(not development_mode())
             add_shortcut = start.addAction('Añadir acceso', lambda checked=False, i=item: self.add_start_shortcut(i))
@@ -1475,7 +1586,7 @@ class App:
         for kind, app_id in pending_launches(LAUNCH_REQUESTS):
             if kind == 'control':
                 if source_installation_root() is not None:
-                    QApplication.quit()
+                    QApplication.exit(0)
                     return
                 continue
             if kind == 'tool':
@@ -1555,6 +1666,10 @@ class App:
                     '\n\n'.join(messages), warning=failed)
 
     def save_library(self, entries):
+        if self.bad_apps:
+            QMessageBox.warning(self.window, 'Apps vinculadas',
+                                'La lista contiene entradas dañadas. Revisa el archivo desde Estado antes de modificarla.')
+            return False
         try:
             saved = [dict(item, path=stored_app_path(item['path'])) for item in entries]
             write(APPS, saved)
@@ -1614,7 +1729,7 @@ class App:
         if answer == QMessageBox.StandardButton.Yes and self.save_library([entry for entry in self.apps if entry is not item]):
             self.remove_start_shortcut(item)
 
-    def goal_dialog(self, attached=False):
+    def goal_dialog(self, attached=False, *, initial_date=None, initial_name=None):
         d = ExpandableDialog(self.window, attached=attached)
         d.setWindowTitle('Timer')
         d.setProperty('timerForm', True)
@@ -1624,7 +1739,8 @@ class App:
         title = static_panel_title('Timer')
         box.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
         saved_name = self.cfg['title']
-        name = QLineEdit('' if saved_name == DEFAULT['title'] else saved_name)
+        name = QLineEdit(initial_name if initial_name is not None else
+                         ('' if saved_name == DEFAULT['title'] else saved_name))
         name.setPlaceholderText('Nombre del objetivo')
         name.setAccessibleName('Nombre del objetivo')
         box.addWidget(name)
@@ -1636,6 +1752,8 @@ class App:
         guard.setChecked(bool(self.cfg['guardian']))
         box.addWidget(guard)
         t=target(self.cfg); date=QDateEdit(); date.setAccessibleName('Fecha'); date.setDisplayFormat('dd-MM-yyyy'); date.setDate(QDate(t.year,t.month,t.day) if t else QDate.currentDate())
+        if initial_date is not None:
+            date.setDate(QDate(initial_date.year, initial_date.month, initial_date.day))
         date.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         date.setFixedHeight(36)
         editor_style = 'background: transparent; border: 0; padding: 0;'
@@ -1647,10 +1765,16 @@ class App:
         date_row.addWidget(date, 1)
         calendar_popup = None
 
+        def close_calendar():
+            if calendar_popup is not None and calendar_popup.isVisible():
+                calendar_popup.reject()
+
+        d.finished.connect(close_calendar)
+
         def choose_date():
             nonlocal calendar_popup
             if calendar_popup is not None and calendar_popup.isVisible():
-                calendar_popup.reject()
+                close_calendar()
                 return
             from birthday_host import agenda_module
             selected = date.date().toPython()
@@ -1663,7 +1787,7 @@ class App:
                 def apply_date(value):
                     date.setDate(QDate(value.year, value.month, value.day))
 
-                calendar_popup = module.Year(d, selected, select_date=apply_date)
+                calendar_popup = module.Year(d, selected, select_date=apply_date, events_for_year=self.calendar_days)
             else:
                 calendar_popup.show_date(selected)
             calendar_popup.place_by(calendar_button)
@@ -1864,9 +1988,10 @@ class App:
             self.background_low_power = saving
             self.tick()
 
-    def focus_alert_finished(self):
-        self.alert = None
-        self.tick()
+    def focus_alert_finished(self, alert):
+        if self.alert is alert:
+            self.alert = None
+            self.tick()
 
     def tick(self):
         self.timer.stop()
@@ -1909,7 +2034,9 @@ class App:
         if math.isfinite(delay):
             self.timer.start(max(20, min(2147483647, math.ceil(delay * 1000))))
         if not active:
-            if self.alert: self.alert.close(); self.alert=None
+            alert, self.alert = self.alert, None
+            if alert is not None:
+                alert.close()
             return
         if not check_focus:
             return
@@ -1920,9 +2047,10 @@ class App:
             from focus_alert import FocusAlert
 
             self.last_alert = mono
-            self.alert = FocusAlert(self.window, lambda: remaining(t, show_seconds=True))
-            self.alert.finished.connect(self.focus_alert_finished)
-            self.alert.present()
+            alert = FocusAlert(self.window, lambda: remaining(t, show_seconds=True))
+            self.alert = alert
+            alert.finished.connect(lambda _: self.focus_alert_finished(alert))
+            alert.present()
             self.tick()
 def open_source_session(root):
     lock = root / 'centro-fuentes.lock'

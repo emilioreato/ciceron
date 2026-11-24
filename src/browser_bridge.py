@@ -65,19 +65,31 @@ def sessions(now=None):
     for file in files:
         try:
             with file.open(encoding='utf-8') as f: item=json.load(f)
-            if isinstance(item,dict) and isinstance(item.get('time'),(int,float)) and 0 <= now-item['time'] < 35:
-                result.append(item)
+            if isinstance(item, dict):
+                stamp = item.get('time')
+                if type(stamp) in (int, float) and now - 35 < stamp <= now:
+                    result.append(item)
         except (OSError,ValueError,TypeError): continue
     return result
 
 
+def read_exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.read(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
 def read_message(stream):
-    header=stream.read(4)
+    header=read_exact(stream, 4)
     if not header: return None
     if len(header)!=4: raise ValueError('Cabecera incompleta.')
     size=struct.unpack('<I',header)[0]
     if size > LIMIT: raise ValueError('Mensaje demasiado grande.')
-    payload=stream.read(size)
+    payload=read_exact(stream, size)
     if len(payload)!=size: raise ValueError('Mensaje incompleto.')
     result=json.loads(payload.decode('utf-8'))
     if not isinstance(result,dict): raise ValueError('Mensaje inválido.')

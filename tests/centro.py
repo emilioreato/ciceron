@@ -185,7 +185,7 @@ with TemporaryDirectory() as temporary:
         QTest.qWait(40)
     assert center.dock.panel.key == 'settings'
     assert set(center.page_ids) == {'general', 'settings', 'status'}
-    assert center.import_button.parentWidget() is center.banner
+    assert center.banner.isAncestorOf(center.import_button)
     assert center.app_search.isHidden()
 
     # Install an included app, export it from its card, remove it and import the ZIP again.
@@ -197,6 +197,8 @@ with TemporaryDirectory() as temporary:
     assert 'Se instaló «Happy Birthday»' in imported.call_args.args[2]
     item = center.managed_apps[0]
     assert item['name'] == 'Happy Birthday' and center.birthday_host.agenda is not None
+    birthday_icon = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Happy Birthday')
+    assert birthday_icon.light_icon is None and not birthday_icon.icon().isNull()
     assert not center.app_icon(item).pixmap(40, 40).isNull()
     old_item = dict(item, package=dict(item['package'], version='1.1.9'))
     with patch.object(center, 'managed_apps', [old_item]), patch.object(center.packages, 'launch') as external:
@@ -346,12 +348,26 @@ with TemporaryDirectory() as temporary:
     paths = [Path(temporary) / name for name in ('Editor.cmd', 'Notas.cmd', 'Nuevo.cmd')]
     for path in paths:
         path.write_text('@echo off\n', encoding='utf-8')
-    center.select_page('general')
+    center.open_page('general')
+    for _ in range(30):
+        if center.window.isVisible():
+            break
+        QTest.qWait(30)
+    assert center.window.isVisible()
     with patch.object(module.QFileDialog, 'getOpenFileNames', return_value=([str(paths[0]), str(paths[1])], '')):
         center.import_button.click()
     assert [item['name'] for item in center.apps] == ['Editor', 'Notas']
     center.search_button.click()
+    search_row = center.app_search.parentWidget()
+    for _ in range(50):
+        if not search_row.animation.running:
+            break
+        QTest.qWait(20)
     assert not center.app_search.isHidden()
+    assert center.app_search.parentWidget() is center.search_button.parentWidget()
+    assert center.app_search.width() > 100
+    assert center.app_search.geometry().right() < center.search_button.x()
+    assert center.import_button.parentWidget().isHidden()
     with patch.object(module.QInputDialog, 'getText', return_value=('Edición, CLASES', True)):
         center.edit_app_tags(center.apps[1])
     center.app_search.setText('edicion clases')
@@ -361,7 +377,19 @@ with TemporaryDirectory() as temporary:
     assert center.library_rows.count() == 0
     assert not center.builtin_cards[0][0].isHidden()
     center.search_button.click()
+    for _ in range(50):
+        if center.app_search.isHidden():
+            break
+        QTest.qWait(20)
     assert center.app_search.isHidden() and not center.app_search.text()
+    assert not center.import_button.parentWidget().isHidden()
+    center.search_button.click()
+    QTest.mouseClick(center.banner.findChild(module.QLabel, 'heroTitle'), module.Qt.MouseButton.LeftButton)
+    for _ in range(50):
+        if center.app_search.isHidden():
+            break
+        QTest.qWait(20)
+    assert center.app_search.isHidden() and not center.search_button.isChecked()
     center.search_button.click()
     center.app_search.setText('NOTAS')
     assert center.library_rows.count() == 1
@@ -461,11 +489,30 @@ with TemporaryDirectory() as temporary:
     assert center.theme_control.isEnabled()
     assert center.dock.geometry().right() == center.dock.screen.availableGeometry().right()
     assert [entry.accessibleName() for entry in center.dock.entries] == [
-        'Timer', 'Navegador', 'Gadgets', 'Editor']
+        'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Editor']
+    dock = center.dock
+    assert dock.apps_toggle in dock.rows and dock.entries[-1] not in dock.rows
+    original_height = dock.height()
+    dock.apps_toggle.click()
+    assert dock.height() > original_height and dock.entries[-1] in dock.rows
+    dock.apps_toggle.click()
+    assert dock.height() == original_height and dock.entries[-1] not in dock.rows
+    key = center.dock_app_key(center.apps[0])
+    center.set_dock_pin(key, True)
+    assert dock.entries[-1] in dock.rows and dock.apps_toggle not in dock.rows
+    assert key in module.read(module.CONFIG, {})[0]['dock_pins']
+    center.set_dock_pin(key, False)
+    assert dock.entries[-1] not in dock.rows
+    arrangement = center.arrangement_control
+    arrangement.setCurrentIndex(arrangement.findData(False))
+    assert dock.entries[-1] in dock.rows and dock.apps_toggle not in dock.rows
+    arrangement.setCurrentIndex(arrangement.findData(True))
+    limited = dock.visible_rows(5, expanded=True)
+    assert len(limited) == 5 and dock.apps_library in limited and dock.gear in limited
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v2'
     center.select_page('general')
     app.processEvents()
-    assert not center.banner.live and center.library_summary.text() == ''
+    assert not center.banner.property('controlMaterial') and center.library_summary.text() == ''
     v2_banner = center.banner.grab().toImage()
     v2_samples = tuple(v2_banner.pixelColor(v2_banner.width() - 36, y).rgba()
                        for y in (v2_banner.height() // 5, v2_banner.height() // 2))
@@ -487,7 +534,7 @@ with TemporaryDirectory() as temporary:
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v3'
     center.select_page('general')
     app.processEvents()
-    assert not center.banner.live and center.library_summary.text() == ''
+    assert not center.banner.property('controlMaterial') and center.library_summary.text() == ''
     v3_banner = center.banner.grab().toImage()
     v3_samples = tuple(v3_banner.pixelColor(v3_banner.width() - 36, y).rgba()
                        for y in (v3_banner.height() // 5, v3_banner.height() // 2))
@@ -624,9 +671,9 @@ with TemporaryDirectory() as temporary:
     handle = type(dock.handle)
     # 1080p with a 40-logical-pixel taskbar at the two Windows scales.
     heights = [handle.height_for_work_area(round(1080 / factor) - 40) for factor in (1.25, 1.0)]
-    assert dock.HANDLE_HEIGHT <= heights[0] < heights[1] <= dock.HANDLE_HEIGHT + 24
+    assert dock.HANDLE_HEIGHT <= heights[0] < heights[1] <= dock.HANDLE_HEIGHT + 18
     assert handle.height_for_work_area(360) == dock.HANDLE_HEIGHT
-    assert handle.height_for_work_area(3000) == dock.HANDLE_HEIGHT + 24
+    assert handle.height_for_work_area(3000) == dock.HANDLE_HEIGHT + 18
     for height in heights:
         rect = module.QRect(0, 0, dock.HANDLE_WIDTH, height)
         area = handle.edge_path(rect.size())
@@ -647,7 +694,7 @@ with TemporaryDirectory() as temporary:
     assert dock.mask().contains(dock.handle.geometry().center())
     edge = module.QPoint(dock.width() - 1, dock.handle.geometry().center().y())
     assert dock.mask().contains(edge)
-    for offset in (-42, 42):
+    for offset in (-33, 33):
         edge_margin = edge + module.QPoint(0, offset)
         assert dock.mask().contains(edge_margin)
         assert dock.childAt(edge_margin) is dock.handle
@@ -658,13 +705,15 @@ with TemporaryDirectory() as temporary:
     assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
     frame = dock.grab().toImage()
     assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 0
-    handle_images = []
-    for monochrome, pure in ((True, False), (False, False), (False, True)):
-        dock.monochrome, dock.pure, dock.theme_dark = monochrome, pure, False
-        dock.layer.light = None
-        dock.handle.update()
-        handle_images.append(dock.grab().toImage())
-    handle = handle_images[0]
+    handle = dock.grab().toImage()
+    for monochrome, pure, glass in ((True, False, False), (False, False, True), (False, True, True)):
+        dock.monochrome, dock.pure, dock.glass_enabled = monochrome, pure, glass
+        for theme_dark in (False, True):
+            dock.theme_dark = theme_dark
+            for sample in (None, False, True, None):
+                dock.layer.light = sample
+                dock.apply_glass_tone(sample)
+                assert dock.grab().toImage() == handle, 'La flecha plegada no debe destellar al cambiar de tono.'
     ratio = handle.devicePixelRatio()
     handle_rect = dock.handle.geometry()
     left, top = round(handle_rect.left() * ratio), round(handle_rect.top() * ratio)
@@ -674,22 +723,12 @@ with TemporaryDirectory() as temporary:
     assert points
     xs, ys = [point[0] for point in points], [point[1] for point in points]
     assert (max(xs) - min(xs) + 1) / ratio < 8
-    assert (max(ys) - min(ys) + 1) / ratio < 12
-    assert all(image.size() == handle.size() and all(
-        image.pixelColor(left + x, top + y).alpha() == handle.pixelColor(left + x, top + y).alpha()
-        for y in range(height) for x in range(width)) for image in handle_images[1:])
-    arrow_tones = [handle.pixelColor(left + x, top + y).lightness() for x, y in points]
-    assert max(arrow_tones) < 90, 'La flecha clara debe ser un trazo único, sin contorno.'
-    pure_tones = [handle_images[2].pixelColor(left + x, top + y).lightness() for x, y in points]
-    assert pure_tones == arrow_tones, 'V3 debe respetar el tema claro mientras espera la captura.'
-    dock.theme_dark = True
-    dock.glass_enabled = True
-    dark_handle = dock.grab().toImage()
-    assert [dark_handle.pixelColor(left + x, top + y).alpha() for y in range(height)
-            for x in range(width)] == [handle.pixelColor(left + x, top + y).alpha()
-                                       for y in range(height) for x in range(width)]
-    dark_tones = [dark_handle.pixelColor(left + x, top + y).lightness() for x, y in points]
-    assert min(dark_tones) > 220, 'La flecha debe adaptar solo el color, sin añadir un borde.'
+    assert (max(ys) - min(ys) + 1) / ratio <= 12
+    pixels = [handle.pixelColor(left + x, top + y) for x, y in points]
+    over_white = [1 - pixel.alphaF() * (1 - pixel.lightnessF()) for pixel in pixels]
+    over_black = [pixel.alphaF() * pixel.lightnessF() for pixel in pixels]
+    assert min(over_white) < .50, 'El contorno debe distinguir la flecha sobre blanco.'
+    assert max(over_black) > .75, 'El trazo perla debe distinguir la flecha sobre negro.'
     with patch('edge_dock.QCursor') as cursor, patch.object(dock, 'prepare_layer') as start_glass, \
             patch('edge_dock.energy_saver_active', return_value=False), \
             patch('edge_dock.capture_mode', return_value=False):
@@ -722,10 +761,11 @@ with TemporaryDirectory() as temporary:
         dock.theme_dark = True
         dock.pure = False
         dock.glass_enabled = True
-        dock.handle.click()
+        QTest.mousePress(dock.handle, module.Qt.MouseButton.LeftButton, pos=dock.handle.rect().center())
         assert dock.transition_to == 1.0 and dock.progress < 1.0
         assert start_glass.call_count == 3
         assert dock.animation.isActive()
+        QTest.mouseRelease(dock.handle, module.Qt.MouseButton.LeftButton, pos=dock.handle.rect().center())
         dock.reset_to_handle()
         with patch('edge_dock.time.monotonic', return_value=20.0) as now:
             dock.reveal()
@@ -1093,10 +1133,20 @@ with TemporaryDirectory() as temporary:
     app.processEvents()
     calendar = content.year_dialog
     assert calendar is not None and calendar.isVisible()
-    calendar.accept()
+    dock.toggle_panel('calendar-during-navigation', module.QWidget)
+    assert content.year_dialog is None and not calendar.isVisible()
+    assert calendar.reveal_animation.state() == calendar.reveal_animation.State.Stopped
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
-    assert content.year_dialog is None and dock.panel.content is content
+    assert dock.panel.key == 'calendar-during-navigation'
+    dock.toggle_panel('emilioreato.happy-birthday', lambda: content, persistent=True)
+    for _ in range(12):
+        content.open_year()
+        assert content.year_dialog is not None
+        content.open_year()
+        assert content.year_dialog is None
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert dock.panel.content is content
     dock.motion_enabled = True
     dock.animation.start(1000)
     dock.capture_timer.start(1000)
@@ -1171,6 +1221,57 @@ with TemporaryDirectory() as temporary:
     assert center.dock.panel is not None and center.dock.panel.key == 'clock'
     center.dock.panel.close()
     center.dock.reset_to_handle()
+
+    # The new agenda edits local events and sends the selected date to the Timer
+    # without starting it or replacing the saved objective.
+    from calendar_data import PERSONAL_SOURCE
+    today = module.dt.date.today()
+    due = today + module.dt.timedelta(days=2)
+    previous_target = center.cfg['target']
+    center.cfg.update(target=f'{due.isoformat()}T14:25', time_enabled=True, show_timer=True)
+    module.write(module.DATA / 'calendario' / 'ejemplo.proyecto.json', {
+        'schema': 1, 'events': [{'id': 'entrega', 'date': due.isoformat(), 'title': 'Entregar proyecto'}]})
+    with patch.dict(center.cfg, {'dock_motion': False}):
+        center.open_tool('calendar')
+        agenda = dock.panel.content
+        assert dock.panel.key == 'calendar'
+        assert any('14:25' in agenda.items.item(i).text() for i in range(agenda.items.count()))
+        assert any('Entregar proyecto' in agenda.items.item(i).text() for i in range(agenda.items.count()))
+        agenda.title.setText('Revisar planos')
+        agenda.save.click()
+        assert 'Revisar planos' in center.calendar_days(today.year)[today]
+        row = next(agenda.items.item(i) for i in range(agenda.items.count())
+                   if agenda.items.item(i).data(module.Qt.ItemDataRole.UserRole).source == PERSONAL_SOURCE)
+        agenda.items.setCurrentItem(row)
+        assert agenda.title.text() == 'Revisar planos' and agenda.remove.isEnabled()
+        agenda.title.setText('Revisar planos y mediciones')
+        agenda.save.click()
+        agenda.annual.click()
+        assert agenda.year is not None and agenda.year.isVisible()
+        agenda.year.confirm_date(today)
+        assert agenda.year is None and agenda.range.currentData() == 0
+        assert agenda.items.count() == 1
+        agenda.items.setCurrentRow(0)
+        target_field = next(button for button in agenda.findChildren(module.QPushButton)
+                            if button.text() == 'Usar en Timer')
+        target_field.click()
+        assert dock.panel.key == 'clock'
+        assert dock.panel.content.findChild(module.QDateEdit).date().toPython() == today
+        assert dock.panel.content.findChild(module.QLineEdit).text() == 'Revisar planos y mediciones'
+        assert center.cfg['target'] == f'{due.isoformat()}T14:25'
+        dock.panel.close()
+        center.open_tool('calendar')
+        agenda = dock.panel.content
+        saved = next(agenda.items.item(i) for i in range(agenda.items.count())
+                     if agenda.items.item(i).data(module.Qt.ItemDataRole.UserRole).source == PERSONAL_SOURCE)
+        agenda.items.setCurrentItem(saved)
+        with patch.object(module.QMessageBox, 'question', return_value=module.QMessageBox.StandardButton.Yes):
+            agenda.remove.click()
+        assert all(event.source != PERSONAL_SOURCE for event in center.calendar_events(today.year))
+        assert 'Entregar proyecto' in center.calendar_days(due.year)[due]
+        dock.panel.close()
+    center.cfg['target'] = previous_target
+    dock.reset_to_handle()
 
     center.update_tray_actions()
     assert center.dock_visibility_action.text() == 'Ocultar barra lateral'

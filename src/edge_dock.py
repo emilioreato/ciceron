@@ -1,11 +1,13 @@
 """Right-edge application dock with the desktop lens behind each icon."""
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 import math
 import time
 import weakref
 
 from OpenGL import GL
+from OpenGL.error import GLError
 from shiboken6 import isValid as qobject_is_valid
 from PySide6.QtCore import (QAbstractNativeEventFilter, QEasingCurve, QEvent, QPoint, QPointF,
                            QRect, QRectF, Qt, QTimer)
@@ -18,9 +20,8 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QDialog, QMenu
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from animation_timing import DisplayAnimation, FramePacer, display_period, frame_interval
-from center_ui import LibraryBanner
 from gpu_lens import BACKDROP_TONE_SETTLE_SECONDS, backdrop_is_light, compile_lens, make_lens_texture, paint_optic
-from lens_capture import DockBackdropCapture
+from lens_capture import DockBackdropCapture, WindowBackdropCapture
 from windows_glass import (PanelMousePress, align_to_work_area_right, apply_capture_affinity, capture_mode,
                            client_bounds, energy_saver_active, foreground_window, forward_wheel,
                            root_window, window_belongs_to)
@@ -59,6 +60,29 @@ def tool_icon(name, *, light_background=False):
         path.moveTo(16, 10)
         path.lineTo(16, 16)
         path.lineTo(21, 18)
+    elif name == 'calendar':
+        path.addRoundedRect(QRectF(5.5, 8, 21, 18.5), 3, 3)
+        for x in (11, 21):
+            path.moveTo(x, 5.5)
+            path.lineTo(x, 11)
+        path.moveTo(6, 14)
+        path.lineTo(26, 14)
+        path.addEllipse(QRectF(14.5, 18, 3, 3))
+    elif name == 'assistant':
+        path.addRoundedRect(QRectF(5.5, 6, 21, 16), 4, 4)
+        path.moveTo(11, 22)
+        path.lineTo(11, 26.5)
+        path.lineTo(17, 22)
+        for x in (11, 16, 21):
+            path.addEllipse(QRectF(x - .4, 13.6, .8, .8))
+    elif name in ('apps', 'less'):
+        if name == 'less':
+            path.moveTo(10, 17)
+            path.lineTo(22, 17)
+        else:
+            for x in (9, 19):
+                for y in (9, 19):
+                    path.addRoundedRect(QRectF(x, y, 5, 5), 1, 1)
     elif name == 'gift':
         path.moveTo(6, 12)
         path.lineTo(26, 12)
@@ -124,13 +148,13 @@ class DockIcon(QToolButton):
 class DockHandle(QToolButton):
     ARROW_FRAME_INSET = 3
     HIT_WIDTH = 24
-    HIT_HEIGHT = 104
+    HIT_HEIGHT = 94
     VERTICAL_MARGIN = 6
 
     @classmethod
     def height_for_work_area(cls, logical_height):
         # Windows scaling is already reflected in QScreen.availableGeometry().
-        extra = min(24, max(0, round((logical_height - 820) / 24)))
+        extra = min(18, max(0, round((logical_height - 820) / 28)))
         return cls.HIT_HEIGHT + cls.VERTICAL_MARGIN + extra
 
     @classmethod
@@ -163,8 +187,9 @@ class DockHandle(QToolButton):
         dock = self.parentWidget()
         menu = QMenu(self)
         hide_action = menu.addAction('Ocultar barra lateral')
-        if menu.exec(event.globalPos()) is hide_action:
-            dock.hide()
+        hide_action.triggered.connect(dock.hide)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(event.globalPos())
         event.accept()
 
     def paintEvent(self, event):
@@ -175,11 +200,19 @@ class DockHandle(QToolButton):
         if opacity <= 0:
             return
         painter.setOpacity(opacity * opacity * (3 - 2 * opacity))
-        light = dock.is_light()
-        ink = QColor('#343434' if light else '#f0f0f0')
-        painter.setPen(QPen(ink, 1.8, Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPath(self.arrow_path())
+        # The folded handle needs contrast before a desktop sample is available.
+        # Keep a stable two-tone stroke, with a rim under one physical pixel.
+        arrow = self.arrow_path()
+        ink_width = 1.55
+        rim_width = min(.7, .9 / self.devicePixelRatioF())
+        pen = QPen(QColor('#242428'), ink_width + 2 * rim_width, Qt.PenStyle.SolidLine,
+                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawPath(arrow)
+        pen.setColor(QColor('#dfdee2'))
+        pen.setWidthF(ink_width)
+        painter.setPen(pen)
+        painter.drawPath(arrow)
 
 
 class DockOptics(QOpenGLWidget):
@@ -245,6 +278,23 @@ class DockOptics(QOpenGLWidget):
             self.error = str(error)
 
     def paintGL(self):
+        if self.error is not None:
+            return
+        try:
+            self.render_glass()
+        except GLError as error:
+            self.error = str(error)
+            QTimer.singleShot(0, self, self.disable_failed_layer)
+
+    def disable_failed_layer(self):
+        owner = self.parentWidget()
+        if isinstance(owner, EdgeDock):
+            owner.stop_capture(keep_tone=True)
+        elif owner is not None:
+            owner.prepare_layer(False)
+        self.hide()
+
+    def render_glass(self):
         GL.glClearColor(0, 0, 0, 0)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         owner = self.parentWidget()
@@ -345,6 +395,17 @@ class DockOptics(QOpenGLWidget):
         if changed:
             self.update()
         return tone_changed
+
+
+@dataclass
+class OpeningGlass:
+    owner: QWidget
+    deadline: float
+    bounds: tuple | None = None
+    token: object | None = None
+    hover: bool | None = None  # None: prefetch, True: hover, False: explicit reveal
+    ready: bool = False
+
 
 class AttachedPanel(QWidget):
     CORNER_RADIUS = 19
@@ -464,6 +525,7 @@ class AttachedPanel(QWidget):
         # The glass fades in separately without changing the window's opacity.
         start = .20 if self.dock.motion_enabled and not self.dock.glass_enabled else 1.0
         self.setWindowOpacity(start)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
         self.show()
         if not qobject_is_valid(self) or not self.isVisible() or generation != self.content_generation:
             return
@@ -668,9 +730,7 @@ class AttachedPanel(QWidget):
                 checked_fill=button_hover, pressed_fill=button_hover)
         style += timer_button_styles('QWidget#dockPanel', dark=self.dark, monochrome=monochrome,
                                      pure=self.dock.pure, live=self.using_glass)
-        banner = self.content.findChild(LibraryBanner) if self.key == 'settings' and self.content else None
-        changed_banner = banner is not None and banner.set_live(self.dock.pure and self.using_glass)
-        if changed_banner or self.styleSheet() != style:
+        if self.styleSheet() != style:
             self.setStyleSheet(style)
         self.update()
 
@@ -699,8 +759,14 @@ class AttachedPanel(QWidget):
         generation = self.subpanel_generation
         self.subpanel = dialog
         self.embed(dialog)
+        if self.closing or self.subpanel is not dialog or not qobject_is_valid(dialog):
+            self.retire_subpanel(dialog)
+            return
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.stack.setCurrentWidget(dialog)
+        if self.closing or self.subpanel is not dialog or not qobject_is_valid(dialog):
+            self.retire_subpanel(dialog)
+            return
         panel_ref = weakref.ref(self)
 
         def restore(*_):
@@ -757,7 +823,8 @@ class AttachedPanel(QWidget):
 
     def paintEvent(self, event):
         if (not self.using_glass or not self.layer.isVisible() or
-                not self.layer.isValid() or self.layer.program is None or self.layer.frame is None):
+                not self.layer.isValid() or self.layer.error is not None or
+                self.layer.program is None or self.layer.frame is None):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             diffused = self.dock.glass_enabled and not self.dock.pure
@@ -825,9 +892,6 @@ class AttachedPanel(QWidget):
                     content.destroyed.disconnect(destroyed_callback)
                 if self.persistent:
                     parent, flags, name, size = self.original
-                    banner = content.findChild(LibraryBanner) if self.key == 'settings' else None
-                    if banner is not None:
-                        banner.set_live(False)
                     content.hide()
                     self.stack.removeWidget(content)
                     content.setParent(parent, flags)
@@ -900,8 +964,10 @@ class EdgeDock(QWidget):
     CORNER_RADIUS = 16
     STEP = 38
     DIAMETER = 34
-    HOVER_DELAY_MS = 24
+    HOVER_DELAY_MS = 16
     HOVER_PROBE_MS = 40
+    OPENING_POLL_MS = 8
+    OPENING_CAPTURE_SECONDS = .18
     HIDE_DELAY = 0.04
     HANDLE_FADE_END = 0.90
     HANDLE_OPACITY_END = 0.62
@@ -932,20 +998,33 @@ class EdgeDock(QWidget):
         self.pending_open_timer.setSingleShot(True)
         self.pending_open_timer.timeout.connect(self.open_pending_panel)
         self.backdrop = None
+        self.opening_source = None
+        self.opening_glass = None
+        self.opening_sample_token = None
+        self.capture_retry_at = 0.0
         self.initial_capture_attempted = False
         # Establish the GL composition before the native dock is first shown.
         self.layer.setVisible(QApplication.platformName() == 'windows')
         self.open_settings = open_settings
         self.entries = []
+        self.primary_count = 0
+        self.group_apps = False
+        self.apps_expanded = False
+        self.rows = []
+        self.open_library = open_settings
         self.gear = DockIcon(self, 'Ajustes de Cicerón', 'settings', open_settings)
         self.gear.hide()
+        self.apps_toggle = DockIcon(self, 'Mostrar aplicaciones', 'apps', self.toggle_apps)
+        self.apps_library = DockIcon(self, 'Todas las aplicaciones', 'apps', lambda: self.open_library())
+        self.apps_toggle.hide()
+        self.apps_library.hide()
         self.handle = DockHandle(self)
         self.handle.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.handle.setStyleSheet('QToolButton { background: transparent; border: none; }')
         self.handle.setMouseTracking(True)
         self.handle.setAccessibleName('Desplegar Cicerón')
         self.handle.setToolTip('Cicerón')
-        self.handle.clicked.connect(self.reveal)
+        self.handle.pressed.connect(self.reveal)
         self.using_glass = False
         self.glass_enabled = True
         self.theme_dark = False
@@ -1035,14 +1114,57 @@ class EdgeDock(QWidget):
             self.set_screen(screen)
         return screen
 
-    def set_entries(self, entries):
+    def set_entries(self, entries, *, primary_count=None, group_apps=False, open_library=None):
+        self.rows = []
         for button in self.entries:
             button.hide()
             button.deleteLater()
         self.entries = [DockIcon(self, *entry) for entry in entries]
+        self.primary_count = len(self.entries) if primary_count is None else primary_count
+        self.group_apps = group_apps
+        if not group_apps or self.primary_count >= len(self.entries):
+            self.set_apps_expanded(False)
+        if open_library is not None:
+            self.open_library = open_library
         for button in self.entries:
             button.hide()
         self.position_on_edge()
+
+    def toggle_apps(self):
+        if not self.group_apps or self.primary_count >= len(self.entries):
+            return
+        self.set_apps_expanded(not self.apps_expanded)
+        self.position_on_edge()
+        self.reveal()
+
+    def set_apps_expanded(self, expanded):
+        if self.apps_expanded == expanded:
+            return False
+        self.apps_expanded = expanded
+        label = 'Ocultar aplicaciones' if self.apps_expanded else 'Mostrar aplicaciones'
+        symbol = 'less' if self.apps_expanded else 'apps'
+        self.apps_toggle.setAccessibleName(label)
+        self.apps_toggle.setToolTip(label)
+        self.apps_toggle.light_icon = tool_icon(symbol, light_background=True)
+        self.apps_toggle.setIcon(tool_icon(symbol))
+        return True
+
+    def visible_rows(self, slots, *, expanded):
+        if slots <= 1:
+            return [self.gear]
+        if self.group_apps and self.primary_count < len(self.entries):
+            primary = self.entries[:self.primary_count]
+            if len(primary) + 2 >= slots:
+                return primary[:slots - 2] + [self.apps_library, self.gear]
+            rows = primary + [self.apps_toggle, self.gear]
+            if not expanded:
+                return rows
+            secondary = self.entries[self.primary_count:]
+            remaining = slots - len(rows)
+            return rows + (secondary if len(secondary) <= remaining else secondary[:remaining - 1] + [self.apps_library])
+        if len(self.entries) >= slots:
+            return self.entries[:slots - 2] + [self.apps_library, self.gear]
+        return self.entries + [self.gear]
 
     def position_on_edge(self, *_):
         if self._shutting_down:
@@ -1053,11 +1175,15 @@ class EdgeDock(QWidget):
         area = screen.availableGeometry()
         if area.isEmpty():
             return
-        self.capacity = max(0, min(len(self.entries), (area.height() - 24) // self.STEP - 1))
+        slots = max(1, (area.height() - 16) // self.STEP)
+        self.rows = self.visible_rows(slots, expanded=self.apps_expanded)
+        collapsed = self.visible_rows(slots, expanded=False)
         width = min(self.WIDTH, area.width())
         handle_height = DockHandle.height_for_work_area(area.height())
-        height = min(max(handle_height, (max(1, self.capacity) + 1) * self.STEP + 16), area.height())
-        self.setGeometry(area.right() + 1 - width, area.top() + (area.height() - height) // 2, width, height)
+        height = min(max(handle_height, len(self.rows) * self.STEP + 16), area.height())
+        collapsed_height = min(max(handle_height, len(collapsed) * self.STEP + 16), area.height())
+        top = min(area.top() + (area.height() - collapsed_height) // 2, area.bottom() + 1 - height)
+        self.setGeometry(area.right() + 1 - width, top, width, height)
         self.align_native_edge()
         self.layer.setGeometry(self.rect())
         self.layer.lower()
@@ -1080,7 +1206,7 @@ class EdgeDock(QWidget):
 
     def apply_glass_tone(self, _light):
         self.handle.update()
-        for button in (*self.entries, self.gear):
+        for button in (*self.entries, self.gear, self.apps_toggle, self.apps_library):
             button.update()
 
     def is_light(self):
@@ -1093,7 +1219,7 @@ class EdgeDock(QWidget):
         self.glass_enabled = bool(enabled)
         if changed and self.isVisible():
             if self.glass_enabled:
-                if self.panel is not None:
+                if self.panel is not None and self.panel_is_presented(self.panel):
                     self.panel.open_animation.stop()
                     self.panel.setWindowOpacity(1.0)
                 self.prime_initial_capture()
@@ -1113,7 +1239,7 @@ class EdgeDock(QWidget):
         if not enabled:
             self.layer.frame_animation.stop()
             self.layer.set_glass_mix(1.0)
-            if self.panel is not None:
+            if self.panel is not None and self.panel_is_presented(self.panel):
                 self.panel.layer.frame_animation.stop()
                 self.panel.layer.set_glass_mix(1.0)
                 self.panel.open_animation.stop()
@@ -1135,6 +1261,11 @@ class EdgeDock(QWidget):
         self.capture()
 
     def ensure_backdrop(self):
+        retry_in = self.capture_retry_at - time.monotonic()
+        if retry_in > 0:
+            if self.progress > 0 or self.transition_to > 0:
+                self.glass_timer.start(max(20, math.ceil(retry_in * 1000)))
+            return False
         if not apply_capture_affinity(self, live=True):
             if self.backdrop is not None:
                 self.stop_capture()
@@ -1168,10 +1299,17 @@ class EdgeDock(QWidget):
             self.capture()
         self.set_capture_folded(False)
 
+    def panel_is_presented(self, panel):
+        return self.opening_glass is None or self.opening_glass.owner is not panel
+
     def stop_capture(self, *, keep_tone=False):
         self.glass_idle_timer.stop()
         self.capture_timer.stop()
         self.capture_pacing.reset()
+        self.opening_sample_token = None
+        source, self.opening_source = self.opening_source, None
+        if source is not None:
+            source.close()
         if self.backdrop is not None:
             self.backdrop.close()
             self.backdrop = None
@@ -1179,8 +1317,13 @@ class EdgeDock(QWidget):
         self.layer.clear_frame(keep_tone=keep_tone)
         self._capture_folded = self.progress < 1.0
         apply_capture_affinity(self, live=False)
+        if self.panel is not None and (self.panel.capture_enabled or self.panel.using_glass):
+            self.panel.prepare_layer(False)
         self.apply_glass_tone(True)
         self.update()
+        if self.opening_glass is not None:
+            self.reset_opening_tone(self.opening_glass.owner)
+            self.finish_opening_glass()
 
     def release_idle_capture(self):
         if (self.progress == 0 and self.backdrop is not None and getattr(self.backdrop, 'lens', None) is None):
@@ -1259,6 +1402,7 @@ class EdgeDock(QWidget):
         self._shutting_down = True
         self.navigation_generation += 1
         capture = self.backdrop
+        opening_capture = self.opening_source
         self.close()
         for timer in (self.animation, self.hover_timer, self.hover_probe, self.pending_open_timer,
                       self.capture_timer, self.glass_timer, self.glass_idle_timer):
@@ -1271,12 +1415,15 @@ class EdgeDock(QWidget):
         self.layer.hide()
         if capture is not None:
             capture.thread.join(timeout=2)
+        if opening_capture is not None:
+            opening_capture.thread.join(timeout=2)
         if self.panel_window is not None:
             self.panel_window.deleteLater()
             self.panel_window = None
             self.panel_window_token = None
 
     def reset_to_handle(self):
+        self.opening_glass = None
         self.animation.stop()
         self.animation_pacing.reset()
         self.hover_timer.stop()
@@ -1287,6 +1434,8 @@ class EdgeDock(QWidget):
             self.glass_idle_timer.start(1200)
         self.cancel_pending_panel()
         self.leave_at = self.transition_to = self.progress = 0.0
+        if self.set_apps_expanded(False):
+            self.position_on_edge()
         self.hover_blocked = self.pointer_over_dock()
         if self.isVisible():
             self.hover_probe.start()
@@ -1302,9 +1451,11 @@ class EdgeDock(QWidget):
             return
         if not self.pointer_over_dock():
             self.hover_blocked = False
-            self.hover_timer.stop()
-        elif not self.hover_blocked and not self.hover_timer.isActive():
+            self.cancel_hover_opening()
+        elif (not self.hover_blocked and not self.hover_timer.isActive() and
+              self.opening_glass is None):
             self.hover_timer.start(self.HOVER_DELAY_MS)
+            self.prefetch_dock_glass()
 
     def pointer_over_dock(self):
         point = self.mapFromGlobal(QCursor.pos())
@@ -1312,14 +1463,22 @@ class EdgeDock(QWidget):
 
     def confirm_hover(self):
         if self.isVisible() and not self.hover_blocked and self.pointer_over_dock():
-            self.reveal()
+            self.reveal(hover=True)
+
+    def cancel_hover_opening(self):
+        self.hover_timer.stop()
+        opening = self.opening_glass
+        if opening is not None and opening.owner is self and opening.hover is not False:
+            self.opening_glass = None
+            self.capture_timer.stop()
+            self.glass_idle_timer.start(1200)
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
         if self.pointer_over_dock():
             return
         self.hover_blocked = False
-        self.hover_timer.stop()
+        self.cancel_hover_opening()
         self.leave_at = time.monotonic() + self.HIDE_DELAY
         interval = frame_interval(display_period(self.current_screen()))
         if self.animation.isActive():
@@ -1329,10 +1488,49 @@ class EdgeDock(QWidget):
               self.pending_panel is not None):
             self.animation.start(interval)
 
-    def reveal(self):
+    def can_capture_opening(self):
+        return (QApplication.platformName() == 'windows' and self.glass_enabled and
+                not capture_mode() and not energy_saver_active())
+
+    def prefetch_dock_glass(self):
+        if not self.can_capture_opening() or not self.layer.isValid() or self.layer.error:
+            return
+        if self.ensure_backdrop():
+            self.begin_opening_glass(self)
+
+    def begin_opening_glass(self, owner):
+        self.glass_idle_timer.stop()
+        self.opening_glass = OpeningGlass(owner, time.monotonic() + self.OPENING_CAPTURE_SECONDS)
+        if self.opening_source is None:
+            try:
+                self.opening_source = WindowBackdropCapture(reduced=True)
+            except (OSError, RuntimeError):
+                self.reset_opening_tone(owner)
+                self.opening_glass.ready = True
+                if owner is not self:
+                    self.finish_opening_glass()
+                return
+        self.capture_timer.start(self.OPENING_POLL_MS)
+        self.capture()
+
+    def reveal(self, *, hover=False):
         if self._shutting_down or not self.isVisible():
             return
         self.hover_timer.stop()
+        if self.progress == self.transition_to == 0:
+            if self.opening_glass is None:
+                self.prefetch_dock_glass()
+            opening = self.opening_glass
+            if opening is not None and opening.owner is self:
+                if opening.hover is not False:
+                    opening.hover = hover
+                if opening.ready:
+                    self.finish_opening_glass()
+                return
+            self.reset_opening_tone(self)
+        self.reveal_now()
+
+    def reveal_now(self):
         self.hover_probe.stop()
         self.hover_blocked = False
         self.glass_idle_timer.stop()
@@ -1364,7 +1562,7 @@ class EdgeDock(QWidget):
         if self.motion_enabled and previous != target:
             period = display_period(self.current_screen())
             distance = abs(target - self.transition_from)
-            duration = (.22 if target else .32) * max(.45, distance)
+            duration = (.18 if target else .32) * max(.45, distance)
             # Event-loop stalls must not consume unseen frames of the transition.
             self.transition_elapsed += min(now - self.transition_tick, max(self.MAX_TRANSITION_STEP, period))
             self.transition_tick = now
@@ -1380,6 +1578,8 @@ class EdgeDock(QWidget):
                 # Let the final frame of the reveal paint before resuming capture.
                 self.glass_timer.start(24)
         if self.progress == 0.0 and not target:
+            if self.set_apps_expanded(False):
+                self.position_on_edge()
             self.animation.stop()
             self.animation_pacing.reset()
             if not self.hover_probe.isActive():
@@ -1415,7 +1615,7 @@ class EdgeDock(QWidget):
                 not self.isVisible()):
             self.clear_pending_panel()
             return
-        if self.motion_enabled and self.progress < 1.0:
+        if self.progress < 1.0:
             return
         if self.panel is not None and self.panel.key == request[0]:
             self.clear_pending_panel()
@@ -1462,7 +1662,7 @@ class EdgeDock(QWidget):
         self.navigation_key = None
         if self._shutting_down or self.pending_panel is None:
             return
-        if self.motion_enabled and self.progress < 1.0:
+        if self.progress < 1.0:
             self.reveal()
         elif not self.pending_open_timer.isActive():
             self.pending_open_timer.start(0)
@@ -1486,7 +1686,7 @@ class EdgeDock(QWidget):
     def layout_icons(self):
         folded = self.progress < self.HANDLE_FADE_END
         self.set_capture_folded(self.progress < 1.0)
-        rows = self.entries[:self.capacity] + [self.gear]
+        rows = self.rows
         icons_visible = self.progress > .76
         self.handle.setVisible(folded)
         self.handle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, icons_visible)
@@ -1496,8 +1696,9 @@ class EdgeDock(QWidget):
         if folded:
             self.handle.raise_()
         self.handle.update()
-        for button in self.entries[self.capacity:]:
-            button.hide()
+        for button in (*self.entries, self.apps_toggle, self.apps_library, self.gear):
+            if button not in rows:
+                button.hide()
         outline = QPainterPath()
         rect = self.optic_rect()
         radius = min(self.CORNER_RADIUS, rect.width() / 2) + 1
@@ -1538,7 +1739,7 @@ class EdgeDock(QWidget):
     def paintEvent(self, event):
         opacity = self.glass_opacity()
         if opacity == 0 or (self.glass_enabled and self.layer.isVisible()
-                            and self.layer.isValid() and self.layer.program is not None):
+                            and self.layer.isValid() and self.layer.error is None and self.layer.program is not None):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1559,6 +1760,8 @@ class EdgeDock(QWidget):
         painter.drawRoundedRect(rect, radius, radius)
 
     def capture_interval(self):
+        if self.opening_glass is not None:
+            return self.OPENING_POLL_MS
         if self.progress == 1.0 and self.backdrop.backend == 'dxgi':
             return self.capture_pacing.next_interval(display_period(self.current_screen()), time.monotonic())
         self.capture_pacing.reset()
@@ -1573,12 +1776,30 @@ class EdgeDock(QWidget):
         self.capture()
 
     def capture(self):
-        if self.backdrop is None:
+        worker = self.backdrop
+        if worker is None:
+            return
+        if isinstance(getattr(worker, 'error', None), str):
+            self.capture_retry_at = time.monotonic() + 1.0
+            self.stop_capture(keep_tone=True)
+            if self.isVisible() and (self.transition_to > 0 or self.progress == 1):
+                self.glass_timer.start(1000)
             return
         panel = self.panel if self.panel is not None and self.panel.capture_enabled else None
         bounds = (client_bounds(int(self.winId())),
                   (panel.capture_tile or client_bounds(int(panel.winId()))) if panel else None)
-        for owner, area, (captured, frame) in zip((self, panel), bounds, self.backdrop.latest or ()):
+        opening = self.opening_glass
+        if opening is not None and not opening.ready:
+            self.poll_opening_glass(opening, worker, bounds)
+            return
+        if self.opening_sample_token is not None:
+            result = getattr(worker, 'opening_latest', None)
+            if not isinstance(result, tuple) or result[0] is not self.opening_sample_token:
+                return
+            self.opening_sample_token = None
+        for owner, area, (captured, frame) in zip((self, panel), bounds, worker.latest or ()):
+            if self.backdrop is not worker or (owner is panel and self.panel is not panel):
+                break
             if owner is None or captured != area or frame is None or frame.isNull():
                 continue
             if owner is self and self.progress == 0 and self.transition_to <= 0:
@@ -1602,7 +1823,58 @@ class EdgeDock(QWidget):
             if owner is panel:
                 panel.seeded_light = None
                 panel.start_pending_resize()
-        self.backdrop.submit(bounds)
+        if self.backdrop is worker:
+            worker.submit(bounds)
+
+    def reset_opening_tone(self, owner):
+        owner.layer.clear_frame()
+        owner.using_glass = False
+        if owner is not self:
+            owner.seeded_light = None
+        owner.apply_glass_tone(None)
+
+    def poll_opening_glass(self, opening, worker, bounds):
+        owner = opening.owner
+        index = 0 if owner is self else 1
+        source = self.opening_source
+        if bounds[index] is not None and bounds != opening.bounds:
+            opening.bounds = bounds
+            opening.token = object()
+            source.submit(int(owner.winId()), opening=opening.token)
+        result = source.opening_latest
+        captured = frame = None
+        if (opening.token is not None and isinstance(result, tuple) and
+                result[0] is opening.token and bounds == opening.bounds):
+            _, captured, frame = result[1]
+        if captured == bounds[index] and frame is not None and not frame.isNull():
+            self.reset_opening_tone(owner)
+            owner.layer.set_frame(frame, captured, notify_parent=False)
+            owner.using_glass = True
+            owner.apply_glass_tone(owner.layer.light)
+        elif source.error is not None or time.monotonic() >= opening.deadline:
+            self.reset_opening_tone(owner)
+        else:
+            return
+        if opening.token is not None:
+            # A DXGI read already in flight may still publish the previous
+            # texture. Ignore it until the regular capture has crossed this opening.
+            self.opening_sample_token = opening.token
+            worker.submit(bounds, opening=opening.token)
+        opening.ready = True
+        if owner is not self or opening.hover is not None:
+            self.finish_opening_glass()
+
+    def finish_opening_glass(self):
+        opening, self.opening_glass = self.opening_glass, None
+        if self._shutting_down or not self.isVisible():
+            return
+        if opening.owner is self:
+            if opening.hover is False or (opening.hover is True and self.pointer_over_dock()):
+                self.reveal_now()
+        elif self.panel is opening.owner and not self.panel.closing:
+            self.panel.layer.repaint()
+            self.panel.repaint()
+            self.panel.show_panel()
 
     def update_capture_mode(self):
         if not self.isVisible():
@@ -1643,7 +1915,7 @@ class EdgeDock(QWidget):
         painter.setPen(QPen(QColor(243, 246, 250, 158), 1))
         painter.drawPath(outline)
         painter.setOpacity(1)
-        widgets = [*self.entries, self.gear, self.handle] if window is self else [window.scroll]
+        widgets = [*self.rows, self.handle] if window is self else [window.scroll]
         for widget in widgets:
             if widget.isVisible() and widget.geometry().translated(offset).intersects(QRect(QPoint(), area.size())):
                 widget.render(painter, offset + widget.pos(), QRegion(), QWidget.RenderFlag.DrawChildren)
@@ -1684,8 +1956,16 @@ class EdgeDock(QWidget):
             if modal is panel:
                 return
             modal = modal.parentWidget()
-        panel.close()
-        self.reset_to_handle()
+        self.close_panel_and_fold()
+
+    def close_panel_and_fold(self):
+        if self.panel is None:
+            self.reset_to_handle()
+            return
+        self.panel.close()
+        # closeEvent may have received a newer navigation request while detaching the panel.
+        if self.panel is None and self.pending_panel is None:
+            self.reset_to_handle()
 
     @staticmethod
     def is_panel_window(panel, handle):
@@ -1700,9 +1980,7 @@ class EdgeDock(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            if self.panel is not None:
-                self.panel.close()
-            self.reset_to_handle()
+            self.close_panel_and_fold()
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -1738,7 +2016,7 @@ class EdgeDock(QWidget):
                     return
                 if previous_key == key:
                     return
-            if self.motion_enabled and self.progress < 1.0:
+            if self.progress < 1.0 and (self.motion_enabled or self.can_capture_opening()):
                 self.pending_panel = (key, factory, persistent)
                 self.pending_panel_generation = generation
                 self.reveal()
@@ -1789,7 +2067,7 @@ class EdgeDock(QWidget):
             return
         self.progress = 1.0
         self.layout_icons()
-        panel.prime_glass_tone(self.layer.light)
+        panel.prime_glass_tone()
         self.position_panel(panel)
         if not self.navigation_is_current(generation) or self.panel is not panel:
             if self.panel is panel:
@@ -1800,7 +2078,7 @@ class EdgeDock(QWidget):
             if self.panel is panel:
                 panel.close()
             return
-        live = self.capture_timer.isActive()
+        live = self.backdrop is not None and self.can_capture_opening()
         if not persistent:
             panel.fit_content()
         if not self.navigation_is_current(generation) or self.panel is not panel:
@@ -1809,7 +2087,11 @@ class EdgeDock(QWidget):
             return
         panel.layer.setVisible(live or panel.layer.isValid())
         panel.layer.lower()
-        panel.show_panel()
+        if live:
+            # Initialize the native GL surface without presenting the fallback fill.
+            panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            panel.setWindowOpacity(0.0)
+            panel.show()
         if not self.navigation_is_current(generation) or self.panel is not panel:
             if self.panel is panel:
                 panel.close()
@@ -1822,8 +2104,10 @@ class EdgeDock(QWidget):
         self.panel_session += 1
         if QApplication.platformName() == 'windows':
             self.panel_mouse_press.start(int(self.winId()), self.panel_session)
-        if live:
-            self.capture()
+        if panel.capture_enabled:
+            self.begin_opening_glass(panel)
+        else:
+            panel.show_panel()
         self.reveal()
 
     def discard_stale_content(self, content, persistent):
@@ -1850,7 +2134,9 @@ class EdgeDock(QWidget):
         area = screen.availableGeometry()
         if area.isEmpty():
             return panel.geometry()
-        anchors = dict(zip(('clock', 'browser', 'effects'), self.entries))
+        anchors = dict(zip(('clock', 'browser', 'effects', 'calendar'), self.entries))
+        if panel.key == 'assistant':
+            anchors['assistant'] = next((button for button in self.entries if button.accessibleName() == 'Asistente'), self.gear)
         anchor = anchors.get(panel.key, self.gear)
         seam = self.x() + round(self.optic_rect().left()) + panel.INSET - self.PANEL_GAP
         seam = max(area.left() + 1, min(seam, area.right() + 1))
@@ -1867,6 +2153,8 @@ class EdgeDock(QWidget):
 
     def panel_closed(self, panel):
         if self.panel is panel:
+            if not self.panel_is_presented(panel):
+                self.opening_glass = None
             self.panel = None
             self.panel_session += 1
             self.panel_mouse_press.stop()

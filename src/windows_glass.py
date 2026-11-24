@@ -10,7 +10,9 @@ from power_state import PowerStatus, get_power
 
 
 def bind(library, name, result, *args):
-    call = getattr(library, name)
+    # ctypes caches attribute lookups. A typed binding must not mutate the
+    # same Windows function already used with a different structure elsewhere.
+    call = library[name]
     call.argtypes = args
     call.restype = result
     return call

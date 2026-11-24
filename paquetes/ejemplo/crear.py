@@ -15,7 +15,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix='notas-') as temporary:
         payload = Path(temporary)
-        for filename in ('ciceron.json', 'icono.png', 'notas.pyw'):
+        for filename in ('ciceron.json', 'icono.png', 'notas.pyw', 'qt_notes.py'):
             shutil.copyfile(HERE / filename, payload / filename)
         create_package(payload, output)
     print(output)

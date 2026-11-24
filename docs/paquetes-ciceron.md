@@ -101,13 +101,13 @@ El manifiesto controla la rueda sobre el icono de Cicerón. Tu ejecutable contro
 
 ### Compartir eventos de día completo
 
-El almanaque combina los cumpleaños de la agenda con aportes de otras apps. Cada app puede publicar un archivo UTF-8 en `CICERON_CALENDAR_DIR`, con el ID de la app como nombre y extensión `.json`. Sustituye el archivo mediante una escritura atómica y conserva un ID estable por evento. Ejemplo de una entrega:
+Agenda, el almanaque de Happy Birthday y el selector de fechas del Timer consultan los mismos eventos. Cada app puede publicar un archivo UTF-8 en `CICERON_CALENDAR_DIR`, con el ID de la app como nombre y extensión `.json`. Sustituye el archivo mediante una escritura atómica y conserva un ID estable por evento. Ejemplo de una entrega:
 
 ```json
 {"schema":1,"events":[{"id":"entrega-24","date":"2026-12-04","title":"Entregar el proyecto"}]}
 ```
 
-Las fechas son locales y de día completo en formato ISO `AAAA-MM-DD`. La app de origen sigue siendo responsable de editar y exportar sus datos. El almanaque lee el archivo y no lo modifica. Happy Birthday aporta sus aniversarios desde la agenda existente. Este contrato inicial cubre eventos fechados y permite añadir nuevos productores sin cambiar cómo se guardan los cumpleaños.
+Las fechas son locales y de día completo en formato ISO `AAAA-MM-DD`. La app de origen edita y exporta sus datos. Happy Birthday aporta sus aniversarios y el Timer aporta su objetivo activo. Agenda guarda sus eventos personales en `datos/calendario/ciceron-eventos.json`. «Usar en Timer» prellena la fecha y el título en el formulario del Timer. El objetivo se actualiza al pulsar «Empezar».
 
 ### Diseñar un panel del dock
 
@@ -131,7 +131,7 @@ Una miniapp Python con ventanas Qt puede usar el material compartido cuando el c
 
 ## Ejemplo reproducible
 
-[Notas de ejemplo](../paquetes/ejemplo/) incluye `notas.pyw`, un icono y su manifiesto. Guarda una nota en la carpeta de datos y lee los ajustes al abrir. El empaquetador crea el ZIP directamente desde estos archivos.
+[Notas de ejemplo](../paquetes/ejemplo/) guarda una nota en la carpeta de datos y lee sus ajustes al abrir. `qt_notes.py` usa el vidrio compartido de Cicerón. `notas.pyw` conserva un editor básico para entornos sin el runtime Qt. El empaquetador incluye ambas interfaces.
 
 ```powershell
 & .venv/Scripts/python.exe paquetes/ejemplo/crear.py

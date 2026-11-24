@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "id": "local.notas-ejemplo",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Notas de ejemplo",
-  "description": "Editor pequeño con interfaz propia y preferencias de Cicerón.",
+  "description": "Editor de notas con vidrio de Cicerón y texto guardado localmente.",
   "entrypoint": "notas.pyw",
   "python": "3.12",
   "data": {"version": 1, "files": ["nota.txt"]},

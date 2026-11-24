@@ -469,13 +469,14 @@ class PackageStore:
         return records
 
     def entries(self):
-        items = []
-        for record in self.records().values():
-            spec = record['manifest']
-            release = self.releases / spec['id'] / record['hash']
-            items.append(dict(name=spec['name'], path=str(release / spec['entrypoint']), package=spec,
-                              root=release, icon=str(release / spec['icon']) if spec['icon'] else None))
+        items = [self.entry_for(record) for record in self.records().values()]
         return sorted(items, key=lambda item: item['name'].casefold())
+
+    def entry_for(self, record):
+        spec = record['manifest']
+        release = self.releases / spec['id'] / record['hash']
+        return dict(name=spec['name'], path=str(release / spec['entrypoint']), package=spec,
+                    root=release, icon=str(release / spec['icon']) if spec['icon'] else None)
 
     def release_matches(self, release, spec, expected_digest):
         """Verify an installed release before treating a repeated import as a no-op."""
@@ -562,8 +563,11 @@ class PackageStore:
                     if release.exists() or release.is_symlink() or release.is_junction():
                         if self.release_in_use(release):
                             raise PackageError('Cierra la aplicación antes de reparar su versión instalada.')
-                        self.delete_release(release)
-                    stage.rename(release)
+                        with self.data_lease(app_id, exclusive=True):
+                            self.delete_release(release)
+                            stage.rename(release)
+                    else:
+                        stage.rename(release)
                 records[app_id] = dict(manifest=spec, hash=digest)
                 atomic_json(self.index, records)
                 self.prune(app_id, digest)
@@ -589,10 +593,17 @@ class PackageStore:
 
     def prune(self, app_id, keep=None):
         folder = self.releases / app_id
+        if not folder.is_dir() or not folder.resolve().is_relative_to(self.root.resolve()):
+            return True
+        stale = [release for release in folder.iterdir() if release.name != keep and
+                 DIRNAME.fullmatch(release.name) and release.is_dir()]
+        if not stale:
+            return True
         complete = True
-        if folder.is_dir() and folder.resolve().is_relative_to(self.root.resolve()):
-            for release in folder.iterdir():
-                if release.name != keep and DIRNAME.fullmatch(release.name) and release.is_dir():
+        try:
+            # A miniapp can outlive the center process that launched it.
+            with self.data_lease(app_id, exclusive=True):
+                for release in stale:
                     processes = [proc for proc in self.running.pop(release.resolve(), []) if proc.poll() is None]
                     if processes:
                         self.running[release.resolve()] = processes
@@ -602,6 +613,8 @@ class PackageStore:
                         self.delete_release(release)
                     except (OSError, PackageError):
                         complete = False
+        except (OSError, PackageError):
+            return False
         return complete
 
     def sweep(self):
@@ -652,7 +665,7 @@ class PackageStore:
         return stored
 
     def save_settings(self, spec, values):
-        with self.data_lease(spec['id'], exclusive=False):
+        with self.lock(), self.data_lease(spec['id'], exclusive=False):
             stored = self.settings(spec)
             fields = {field['id']: field for field in spec['settings']}
             for key, value in values.items():
@@ -663,6 +676,16 @@ class PackageStore:
 
     def launch(self, item):
         spec = item['package']
+        with self.data_lease(spec['id'], exclusive=False) as lease:
+            current = self.records().get(spec['id'])
+            if current is None:
+                raise PackageError('La aplicación ya no está instalada.')
+            if current['hash'] != item['root'].name:
+                item = self.entry_for(current)
+                spec = item['package']
+            return self.launch_with_lease(item, spec, lease)
+
+    def launch_with_lease(self, item, spec, lease):
         root = item['root'].resolve()
         executable = Path(item['path']).resolve()
         if not root.is_relative_to(self.root.resolve()) or not executable.is_relative_to(root):
@@ -691,12 +714,14 @@ class PackageStore:
                     cwd = self.root.resolve().anchor
             else:
                 command = [str(executable)]
-            with self.data_lease(spec['id'], exclusive=False) as lease:
-                self.save_settings(spec, {})
-                os.set_handle_inheritable(lease, True)
+            self.save_settings(spec, {})
+            os.set_handle_inheritable(lease, True)
+            try:
                 startup = subprocess.STARTUPINFO(lpAttributeList={'handle_list': [lease]})
                 process = subprocess.Popen([*command, *spec['args']], cwd=cwd, env=environment,
                                            startupinfo=startup, close_fds=True)
+            finally:
+                os.set_handle_inheritable(lease, False)
             running = [proc for proc in self.running.get(root, ()) if proc.poll() is None]
             self.running[root] = [*running, process]
             return process

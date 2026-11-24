@@ -12,6 +12,12 @@ Esta página es un punto de partida basado en decisiones ya expresadas y en el c
 - **La instalación viaja con sus datos.** El programa y el perfil se guardan juntos en `Aplicacion\`. Una actualización de una miniapp mantiene su identidad y los datos del usuario. El traslado de datos personales se inicia desde Ajustes. [Instalación y mantenimiento](../../INSTALL.md)
 - **El acabado visual acompaña al uso.** Liquid Glass y los otros estilos comparten los mismos controles. La interacción debe seguir siendo legible y ágil con el efecto desactivado. [Referencias de Liquid Glass](../referencias-liquid-glass.md)
 
+## Barra y agenda compartida
+
+El icono de cuadrícula despliega las aplicaciones de la barra. Desde los tres puntos de cada app en Mis aplicaciones puedes fijarla a la barra principal. En **Ajustes → Barra lateral** puedes dejar todas las aplicaciones visibles. Cuando la pantalla tiene menos espacio, el acceso **Todas las aplicaciones** abre el catálogo. `Ctrl+K` abre su buscador desde el centro.
+
+**Agenda** reúne los eventos personales, los cumpleaños, el objetivo activo del Timer y los aportes de otras apps. Puedes consultar hoy, los próximos días o una fecha del almanaque, copiar la lista y usar un evento como punto de partida para el Timer. [Contrato de calendario](../paquetes-ciceron.md#compartir-eventos-de-día-completo)
+
 ## Dónde escribir
 
 | Quiero dejar… | Lugar |

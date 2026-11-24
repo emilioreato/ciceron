@@ -357,7 +357,7 @@ function Install-PortableCommands {
     $toolsDir = Join-Path $installDir 'integracion'
     New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
     foreach ($file in @('instalar.ps1','desinstalar.ps1','instalar_navegador.ps1','accesos_inicio.ps1','propiedades_acceso.cs',
-                        'preparar_fuentes.ps1','control_fuentes.ps1','lanzador.cs')) {
+                        'preparar_fuentes.ps1','python_runtime.ps1','control_fuentes.ps1','lanzador.cs')) {
         $path = Join-Path $PSScriptRoot $file
         if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path -Destination $toolsDir -Force }
     }

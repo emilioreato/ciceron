@@ -370,6 +370,7 @@ class DesktopBubble(QOpenGLWidget):
         self.last_request = None
         self.renderer = ''
         self.capture_error = None
+        self.capture_retry_at = 0.0
         self.motion = QPointF()
         self.previous_tick = 0.0
         self.pacing = FramePacer()
@@ -426,10 +427,12 @@ class DesktopBubble(QOpenGLWidget):
             if self.worker.error is not None:
                 self.capture_error = self.worker.error
                 self.stop_capture_worker()
+                self.capture_retry_at = now + 1.0
             else:
                 latest = self.worker.latest
                 if latest is not None and latest is not self.native_frame and self.tile_covers_window(latest):
                     self.native_frame = latest
+                    self.capture_error = None
                     (x, y, dpr), size, _, _ = latest
                     self.last_native_sample = ((self.x() - x) * dpr / size,
                                                (self.y() - y) * dpr / size)
@@ -443,7 +446,7 @@ class DesktopBubble(QOpenGLWidget):
         source = dock.backdrop if dock is not None else None
         if source is not None and source.closed.is_set():
             source = None
-        if self.capture_source is source:
+        if self.capture_source is source and (self.worker is not None or time.monotonic() < self.capture_retry_at):
             return
         self.stop_capture_worker()
         self.capture_source = source
@@ -452,6 +455,7 @@ class DesktopBubble(QOpenGLWidget):
             self.worker = source.lens_reader() if source is not None else LensCapture()
         except (ImportError, OSError, RuntimeError) as error:
             self.capture_error = str(error)
+            self.capture_retry_at = time.monotonic() + 1.0
 
     def stop_capture_worker(self):
         if self.worker is None:

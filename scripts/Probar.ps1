@@ -1,12 +1,12 @@
-param([switch]$Graficos, [switch]$Instalacion)
+param([switch]$Graficos, [switch]$Instalacion, [string]$Interpreter = '.venv/Scripts/python.exe')
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 $oldPlatform = $env:QT_QPA_PLATFORM
 try {
-    $python = (Resolve-Path -LiteralPath '.venv/Scripts/python.exe').Path
+    $python = (Resolve-Path -LiteralPath $Interpreter).Path
     $failed = @()
     $env:QT_QPA_PLATFORM = 'offscreen'
-    foreach ($name in @('app_paths', 'desarrollo', 'inicio', 'inicio_cuenta', 'arranque', 'centro', 'paquetes', 'datos', 'browser_bridge', 'browser_ui')) {
+    foreach ($name in @('app_paths', 'desarrollo', 'inicio', 'inicio_cuenta', 'arranque', 'centro', 'asistente', 'paquetes', 'datos', 'browser_bridge', 'browser_ui', 'window_glass_capture_async')) {
         & $python "tests/$name.py"
         if ($LASTEXITCODE -ne 0) { $failed += $name }
     }

@@ -2,6 +2,14 @@
 
 Documento de trabajo para evaluar después de la actualización en curso. Recoge la visión discutida el 23 de noviembre de 2026, las referencias investigadas y una propuesta de implementación. Las prioridades y los objetivos de rendimiento todavía se deben validar con un prototipo.
 
+## Base experimental · 24 de noviembre de 2026
+
+La rama experimental ofrece un panel de texto y cuaderno, desactivado por defecto. Se habilita en **Ajustes → Experimental → Asistente local**. Desde el centro, `Ctrl+Shift+A` o el icono del dock abre el panel. El borrador se conserva en memoria al salir y volver durante la misma sesión.
+
+**Consulta** y **Nota** son tipos distintos. El texto del portapapeles se lee al pulsar **Usar texto copiado** y puede quitarse antes de guardar. **Guardar** crea una entrada local con ID estable, fecha, texto, contexto elegido, tema y origen opcionales. **Cuaderno** puede previsualizar, copiar o exportar a Markdown las entradas seleccionadas. Las consultas exportadas se identifican como pendientes y el contexto se presenta separado del texto escrito. Los datos viven en `datos/datos-apps/ciceron.asistente/cuaderno/` y se guardan de forma atómica por entrada.
+
+La elección del proveedor, el envío a un modelo, el atajo global, la voz, las imágenes y los recortes quedan para el prototipo siguiente. La base experimental trabaja con texto y la continuación en ChatGPT consiste en copiar o exportar y pegar o subir el resultado por decisión de la persona. Las notas y consultas no forman parte del catálogo de miniapps instalables de esta etapa.
+
 ## Visión
 
 Cicerón es el centro de interacción con las aplicaciones del escritorio, incluso cuando esas aplicaciones son más complejas que Cicerón. El asistente está a mano para despejar una duda, aclarar un fragmento o registrar una idea sin perder el hilo. ChatGPT, el editor, el navegador, el correo y el Explorador siguen siendo los lugares donde la persona desarrolla el trabajo y decide qué enviar o modificar.

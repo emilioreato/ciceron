@@ -24,8 +24,18 @@ class BridgeTests(unittest.TestCase):
 
  def test_protocol_unicode_and_partial(self):
   b=io.BytesIO(); m.send_message(b,{'hola':'mañana'}); b.seek(0); self.assertEqual(m.read_message(b),{'hola':'mañana'})
+  class Fragmented(io.BytesIO):
+   def read(self, size): return super().read(min(2,size))
+  self.assertEqual(m.read_message(Fragmented(b.getvalue())),{'hola':'mañana'})
   for data in (b'\x01',struct.pack('<I',100)+b'{}',struct.pack('<I',m.LIMIT+1)):
    with self.assertRaises(ValueError): m.read_message(io.BytesIO(data))
+ def test_invalid_session_does_not_hide_other_browsers(self):
+  with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+   root=Path(folder)
+   for index,stamp in enumerate((10**500, float('nan'), False, 91)):
+    (root/f'{index}.json').write_text(json.dumps({'time':stamp,'browser':str(index)}),encoding='utf-8')
+   with patch.object(m, 'SESSIONS', root):
+    self.assertEqual(m.sessions(now=100.0), [{'time':91,'browser':'3'}])
  def test_selectors_are_bounded_and_sanitized(self):
   self.assertEqual(m.validate({'enabled':None,'x_selectors':[' .foo ','.foo']}),{'enabled':None,'x_selectors':['.foo']})
   for item in ('x{display:none}', 'a;body', 'x\ny', '@import', 'x'*301):

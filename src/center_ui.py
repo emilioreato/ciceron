@@ -1,9 +1,9 @@
 """The native Cicerón window and its shared appearance."""
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
                            QPalette)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
-                               QScrollArea, QSizePolicy, QStyle, QStyleOptionButton, QStyleOptionComboBox, QVBoxLayout,
+                               QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionButton, QStyleOptionComboBox, QVBoxLayout,
                                QWidget)
 
 from animation_timing import DisplayAnimation
@@ -265,6 +265,9 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
         rule('QFrame#clockCard QLabel, QFrame#browserCard QLabel, QFrame#effectsCard QLabel, QFrame#appCard QLabel',
              f'color: {label_color};'),
         rule('QFrame#appCard QPushButton#more', f'color: {control_ink};'),
+        rule('QTabWidget#assistantTabs QTabBar::tab',
+             f'background: {control_surface}; color: {control_ink}; border-color: {control_border};'),
+        rule('QTabWidget#assistantTabs QTabBar::tab:selected', f'background: {selected}; color: {control_ink};'),
         rule('QPushButton#primary, QFrame#centerTabs QPushButton#nav:checked', f'background: {selected};'),
         rule('QPushButton:hover, QPushButton#quiet:hover, QPushButton#primary:hover',
              f'background: {control_hover}; border-color: {control_border};'),
@@ -285,20 +288,19 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
              f'border-radius: {CENTER_TAB_RADIUS}px;'),
         rule('QFrame#libraryBanner QLabel#heroTitle', 'color: #ffffff;'),
         rule('QFrame#libraryBanner QLabel#heroDetail', 'color: #e3eaff;'),
+        rule('QFrame#libraryBanner QPushButton#heroAction',
+             'background: rgba(20,31,51,70); border-color: rgba(240,246,255,120);'),
         rule('QFrame#libraryBanner QPushButton#heroAction, '
              'QFrame#libraryBanner QPushButton#heroAction:hover, '
              'QFrame#libraryBanner QPushButton#heroAction:focus, '
              'QFrame#libraryBanner QPushButton#heroAction:checked, '
              'QFrame#libraryBanner QPushButton#heroAction:disabled', 'color: #ffffff;'),
+        rule('QFrame#libraryBanner QPushButton[searchTrigger="true"]',
+             'background: rgba(246,249,255,190); border-color: rgba(255,255,255,190);'),
     )
     styles += (effect_switch_state_styles(
         scope + 'QPushButton#effectSwitch', idle_fill=control_surface,
         hover_border=control_border, checked_fill=selected, pressed_fill=control_hover),)
-    styles += (
-        rule('QFrame#libraryBanner[controlMaterial="true"] QLabel#heroTitle, QFrame#libraryBanner[controlMaterial="true"] QLabel#heroDetail',
-             f'color: {label_color};'),
-        rule('QFrame#libraryBanner[controlMaterial="true"] QPushButton#heroAction', f'color: {control_ink};'),
-    )
     return '\n'.join(styles) + timer_button_styles(scope.strip(), dark=not light, pure=True, live=live_controls)
 
 
@@ -418,6 +420,12 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     }}
     QTimeEdit:disabled {{ color: {muted}; background: {base}; }}
     QComboBox QAbstractItemView, QListWidget {{ color: {ink}; background: {field}; selection-background-color: {pressed}; selection-color: {ink}; }}
+    QTabWidget#assistantTabs::pane {{ border: none; }}
+    QTabWidget#assistantTabs QTabBar::tab {{
+        background: {button_fill}; color: {button_ink}; border: 1px solid {stroke};
+        border-radius: 9px; margin-right: 5px; padding: 5px 12px; font-weight: 550;
+    }}
+    QTabWidget#assistantTabs QTabBar::tab:selected {{ background: {primary}; color: {primary_ink}; }}
     QPushButton#effectSwitch {{ text-align: left; padding-left: 12px; padding-right: 56px; }}
     QComboBox#preference {{ padding: 5px 27px 5px 9px; }}
     QComboBox#preference::drop-down {{ width: 25px; border: 0; background: transparent; }}
@@ -548,7 +556,7 @@ class LiveMaterial:
         self.material = None
         self.material_changed = None
 
-    def enable_material(self, enabled, dark):
+    def enable_material(self, enabled, dark, *, opening=False):
         if self.property('dockEmbedded'):
             return
         if enabled and self.material is None:
@@ -563,7 +571,7 @@ class LiveMaterial:
             self.material.dark = dark
             self.material.transparency = self.transparency
             if enabled and self.isVisible():
-                self.material.start()
+                self.material.start(opening=opening)
             elif not enabled:
                 self.material.stop()
 
@@ -586,7 +594,7 @@ class LiveMaterial:
     def showEvent(self, event):
         super().showEvent(event)
         if self.glass:
-            self.enable_material(True, self.dark)
+            self.enable_material(True, self.dark, opening=True)
 
     def hideEvent(self, event):
         if self.material is not None:
@@ -726,26 +734,113 @@ class CenterWindow(QWidget):
             painter.fillRect(self.rect(), glow)
 
 
+class LibrarySearch(QWidget):
+    def __init__(self, icon):
+        super().__init__()
+        self.setFixedHeight(32)
+        self.actions_strip = QWidget(self)
+        self.actions_strip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.buttons = QHBoxLayout(self.actions_strip)
+        self.buttons.setContentsMargins(0, 0, 0, 0)
+        self.buttons.setSpacing(6)
+        self.buttons.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.editor = QLineEdit(placeholderText='Buscar aplicaciones')
+        self.editor.setObjectName('heroSearch')
+        self.editor.setProperty('materialPart', True)
+        self.editor.setAccessibleName('Buscar aplicaciones')
+        self.editor.setClearButtonEnabled(True)
+        self.editor.setMaximumWidth(0)
+        self.editor.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.toggle = QPushButton(icon, '')
+        self.toggle.setObjectName('heroAction')
+        self.toggle.setProperty('searchTrigger', True)
+        self.toggle.setProperty('materialPart', True)
+        self.toggle.setAccessibleName('Buscar aplicaciones')
+        self.toggle.setToolTip('Buscar aplicaciones')
+        self.toggle.setCheckable(True)
+        self.toggle.setFixedSize(40, 30)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.actions_strip, 1)
+        row.addWidget(self.editor, 1)
+        row.addSpacing(7)
+        row.addWidget(self.toggle)
+        self.progress = 0.0
+        self.outside_press = False
+        self.dismiss = QTimer(self, singleShot=True)
+        self.dismiss.timeout.connect(lambda: self.toggle.setChecked(False))
+        self.editor.hide()
+        self.animation = DisplayAnimation(self, self.set_progress, 160, QEasingCurve.Type.OutCubic)
+        self.animation.finished.connect(self.finish)
+        self.toggle.toggled.connect(self.set_open)
+
+    def set_open(self, opened):
+        app = QApplication.instance()
+        self.dismiss.stop()
+        self.outside_press = False
+        self.actions_strip.setEnabled(not opened)
+        self.editor.setEnabled(opened)
+        if opened:
+            self.editor.show()
+            self.editor.setFocus()
+            app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
+            self.actions_strip.show()
+            self.editor.clearFocus()
+            self.editor.clear()
+        self.animation.start(self.progress, float(opened))
+
+    def set_progress(self, progress):
+        self.progress = progress
+        available = max(0, self.contentsRect().width() - self.toggle.width() - 7)
+        search = round(available * progress)
+        self.editor.setMaximumWidth(search)
+        self.actions_strip.setMaximumWidth(available - search)
+
+    def finish(self):
+        if self.toggle.isChecked():
+            self.actions_strip.hide()
+        else:
+            self.editor.hide()
+
+    def resizeEvent(self, event):
+        self.set_progress(self.progress)
+        super().resizeEvent(event)
+
+    def hideEvent(self, event):
+        self.toggle.setChecked(False)
+        self.animation.stop()
+        self.set_progress(0.0)
+        self.finish()
+        super().hideEvent(event)
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.MouseButtonPress and isinstance(widget, QWidget):
+            self.outside_press = not any(widget is control or control.isAncestorOf(widget)
+                                         for control in (self.editor, self.toggle))
+        elif event.type() == QEvent.Type.MouseButtonRelease and self.outside_press:
+            self.outside_press = False
+            # Deliver the click before clearing the filter can replace its target card.
+            self.dismiss.start(0)
+        elif (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and
+              isinstance(widget, QWidget) and widget.window() is self.window()):
+            self.toggle.setChecked(False)
+            self.toggle.setFocus()
+            return True
+        return False
+
+
 class LibraryBanner(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(116)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.glass = True
-        self.live = False
         self.setObjectName('libraryBanner')
 
-    def set_live(self, enabled):
-        if self.live == enabled:
-            return False
-        self.live = enabled
-        self.setProperty('controlMaterial', enabled)
-        self.update()
-        return True
-
     def paintEvent(self, event):
-        if self.live:
-            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)

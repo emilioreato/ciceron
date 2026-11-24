@@ -4,6 +4,7 @@ from time import monotonic
 
 from OpenGL import GL
 from OpenGL.GL import shaders
+from OpenGL.error import GLError
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (
     QPushButton, QStyle, QStyleOptionButton, QWidget
 )
 
-from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, LibraryBanner, V3_CONTROL_RADIUS
+from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADIUS
 from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_GAUSSIAN_BACKGROUND,
                       CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
                       EDGE_OPTICS, VERTEX,
@@ -189,7 +190,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                 continue
             scissor(clip)
             control_mode = CLEAR_MODE_GAUSSIAN_FROST if v3_controls or v4_window else (3 if frost else 2)
-            draw(QRectF(area), 24 if isinstance(widget, LibraryBanner) else V3_CONTROL_RADIUS, control_mode)
+            draw(QRectF(area), V3_CONTROL_RADIUS, control_mode)
         for area, clip, corner in text_surfaces:
             scissor(clip)
             draw(QRectF(area), corner, CLEAR_MODE_GAUSSIAN_FROST)
@@ -227,6 +228,9 @@ class GlassBackdrop(QOpenGLWidget):
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.refresh)
+        self.opening_timer = QTimer(self, singleShot=True, interval=180)
+        self.opening_timer.timeout.connect(self.present_window)
+        self.opening_opacity = None
         self.capture_hwnd = None
         self.ready = False
         self.hide()
@@ -257,7 +261,7 @@ class GlassBackdrop(QOpenGLWidget):
         except Exception as error:
             self.error = str(error)
 
-    def start(self):
+    def start(self, *, opening=False):
         if self.timer.isActive() or capture_mode() or not self.window().isVisible() or self.window().isMinimized():
             return
         hwnd = int(self.window().winId())
@@ -265,6 +269,10 @@ class GlassBackdrop(QOpenGLWidget):
             return
         if not apply_capture_affinity(self.window(), live=True):
             return
+        if opening:
+            self.opening_opacity = self.window().windowOpacity()
+            self.window().setWindowOpacity(0.0)
+            self.opening_timer.start()
         self.capture_hwnd = hwnd
         self.setGeometry(self.window().rect())
         self.lower()
@@ -284,7 +292,19 @@ class GlassBackdrop(QOpenGLWidget):
 
     def capture_interval(self):
         screen = self.window().screen()
+        if self.opening_opacity is not None:
+            return 8
         return glass_capture_interval(screen.refreshRate() if screen is not None else 60.0)
+
+    def present_window(self):
+        self.opening_timer.stop()
+        opacity, self.opening_opacity = self.opening_opacity, None
+        if opacity is not None:
+            owner = self.window()
+            if owner.isVisible():
+                self.repaint()
+                owner.repaint()
+            owner.setWindowOpacity(opacity)
 
     def stop(self):
         active = self.timer.isActive() or self.frame is not None or self.ready
@@ -302,6 +322,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.ready = False
         if active:
             self.on_ready(False)
+        self.present_window()
 
     def refresh(self):
         owner = self.window()
@@ -332,6 +353,7 @@ class GlassBackdrop(QOpenGLWidget):
                 self.ready = True
                 self.on_ready(True)
             self.update()
+            self.present_window()
 
     def set_frame(self, frame, *, stabilize=False):
         # Keep the visual treatment in step with this captured frame. A stale
@@ -387,6 +409,15 @@ class GlassBackdrop(QOpenGLWidget):
         GL.glEnd()
 
     def paintGL(self):
+        if self.error is not None:
+            return
+        try:
+            self.render_glass()
+        except GLError as error:
+            self.error = str(error)
+            QTimer.singleShot(0, self, self.stop)
+
+    def render_glass(self):
         pure = getattr(self, 'pure', False)
         dark = backdrop_is_dark(self.dark, self.light)
         opaque = self.frame is not None and not pure and not self.floating_panel
