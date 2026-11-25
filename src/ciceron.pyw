@@ -411,6 +411,7 @@ class App:
         self.managed_apps = []
         self.birthday_host = None
         self.notes_dialog = None
+        self.agenda_panel = None
         self.assistant_panel = None
         self._app_notification_callback = None
         self.package_error = None
@@ -1157,7 +1158,7 @@ class App:
             return
         if from_start and self.dock.pending_panel is not None and self.dock.pending_panel[0] == key:
             return
-        self.dock.toggle_panel(key, factory, persistent=key == 'assistant')
+        self.dock.toggle_panel(key, factory, persistent=key in ('calendar', 'assistant'))
         if from_start and self.dock.panel is not None:
             self.dock.panel.activateWindow()
 
@@ -1181,18 +1182,23 @@ class App:
         return days
 
     def calendar_dialog(self):
-        from agenda_ui import CalendarDialog
-        from birthday_host import agenda_module
-        from calendar_data import PersonalCalendar
+        if self.agenda_panel is None:
+            from agenda_ui import CalendarDialog
+            from birthday_host import agenda_module
+            from calendar_data import PersonalCalendar
 
-        annual = agenda_module()
-        return CalendarDialog(self.window, PersonalCalendar(DATA / 'calendario'), self.calendar_events,
-                              self.calendar_days, annual.Year if annual else None, self.timer_on_date,
-                              reserve_right=self.dock.width(), motion=self.cfg['dock_motion'])
+            annual = agenda_module()
+            self.agenda_panel = CalendarDialog(self.window, PersonalCalendar(DATA / 'calendario'),
+                                               self.calendar_events, self.calendar_days,
+                                               annual.Year if annual else None, self.timer_on_date)
+        self.agenda_panel.reserve_right = self.dock.width()
+        self.agenda_panel.motion = self.cfg['dock_motion']
+        return self.agenda_panel
 
     def timer_on_date(self, day, title):
         self.show_edge_dock()
-        self.dock.toggle_panel('clock', lambda: self.goal_dialog(attached=True, initial_date=day, initial_name=title))
+        self.dock.toggle_panel('clock', lambda: self.goal_dialog(
+            attached=True, initial_date=day, initial_name=title, from_agenda=True))
 
     def assistant_dialog(self):
         if self.assistant_panel is None:
@@ -1777,7 +1783,7 @@ class App:
         if answer == QMessageBox.StandardButton.Yes and self.save_library([entry for entry in self.apps if entry is not item]):
             self.remove_start_shortcut(item)
 
-    def goal_dialog(self, attached=False, *, initial_date=None, initial_name=None):
+    def goal_dialog(self, attached=False, *, initial_date=None, initial_name=None, from_agenda=False):
         d = ExpandableDialog(self.window, attached=attached)
         d.setWindowTitle('Timer')
         d.setProperty('timerForm', True)
@@ -1785,7 +1791,16 @@ class App:
         d.setProperty('expandDown', True)
         box = d.primary_layout(10)
         title = static_panel_title('Timer')
-        box.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
+        if from_agenda:
+            heading = QHBoxLayout()
+            heading.addWidget(title)
+            heading.addStretch()
+            back = button('Volver a Agenda', lambda: self.open_tool('calendar'))
+            back.setAutoDefault(False)
+            heading.addWidget(back)
+            box.addLayout(heading)
+        else:
+            box.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
         saved_name = self.cfg['title']
         name = QLineEdit(initial_name if initial_name is not None else
                          ('' if saved_name == DEFAULT['title'] else saved_name))

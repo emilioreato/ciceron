@@ -1031,6 +1031,8 @@ class EdgeDock(QWidget):
         self.monochrome = False
         self.pure = False
         self.motion_enabled = True
+        self.apps_animation = DisplayAnimation(self.layer, self.apply_dock_geometry, 150, QEasingCurve.Type.OutCubic)
+        self.apps_animation.finished.connect(self.capture)
         self.transparency = 0.0
         self.progress = 0.0
         self._capture_folded = True
@@ -1134,7 +1136,7 @@ class EdgeDock(QWidget):
         if not self.group_apps or self.primary_count >= len(self.entries):
             return
         self.set_apps_expanded(not self.apps_expanded)
-        self.position_on_edge()
+        self.position_on_edge(animate=True)
         self.reveal()
 
     def set_apps_expanded(self, expanded):
@@ -1166,33 +1168,50 @@ class EdgeDock(QWidget):
             return self.entries[:slots - 2] + [self.apps_library, self.gear]
         return self.entries + [self.gear]
 
-    def position_on_edge(self, *_):
+    def position_on_edge(self, *_, animate=False):
         if self._shutting_down:
             return
         screen = self.current_screen()
         if screen is None:
+            self.apps_animation.stop()
             return
         area = screen.availableGeometry()
         if area.isEmpty():
+            self.apps_animation.stop()
             return
         slots = max(1, (area.height() - 16) // self.STEP)
-        self.rows = self.visible_rows(slots, expanded=self.apps_expanded)
         collapsed = self.visible_rows(slots, expanded=False)
         width = min(self.WIDTH, area.width())
         handle_height = DockHandle.height_for_work_area(area.height())
-        height = min(max(handle_height, len(self.rows) * self.STEP + 16), area.height())
+        self.handle_work_height = handle_height
         collapsed_height = min(max(handle_height, len(collapsed) * self.STEP + 16), area.height())
-        top = min(area.top() + (area.height() - collapsed_height) // 2, area.bottom() + 1 - height)
-        self.setGeometry(area.right() + 1 - width, top, width, height)
-        self.align_native_edge()
-        self.layer.setGeometry(self.rect())
-        self.layer.lower()
-        handle_width, handle_height = min(width, self.HANDLE_WIDTH), min(height, handle_height)
-        self.handle.setGeometry(width - handle_width, (height - handle_height) // 2, handle_width, handle_height)
-        self.layout_icons()
+        top = area.top() + (area.height() - collapsed_height) // 2
+        available_height = area.bottom() + 1 - top
+        # Keep the toggle and the pinned tools under the pointer as the list grows.
+        slots_below = max(1, (available_height - 16) // self.STEP)
+        self.rows = self.visible_rows(slots_below, expanded=True) if self.apps_expanded else collapsed
+        height = min(max(handle_height, len(self.rows) * self.STEP + 16), available_height)
+        target = QRect(area.right() + 1 - width, top, width, height)
+        if animate and self.motion_enabled and self.isVisible() and self.progress == 1.0 and target != self.geometry():
+            self.apps_animation.start(self.geometry(), target)
+            return
+        self.apps_animation.stop()
+        self.apply_dock_geometry(target)
         if self.panel is not None:
             self.position_panel(self.panel)
         self.capture()
+
+    def apply_dock_geometry(self, geometry):
+        self.setGeometry(geometry)
+        if not self.apps_animation.running:
+            self.align_native_edge()
+        self.layer.setGeometry(self.rect())
+        self.layer.lower()
+        handle_width = min(self.width(), self.HANDLE_WIDTH)
+        handle_height = min(self.height(), self.handle_work_height)
+        self.handle.setGeometry(self.width() - handle_width, (self.height() - handle_height) // 2,
+                                handle_width, handle_height)
+        self.layout_icons()
 
     def align_native_edge(self):
         if self.isVisible() and QApplication.platformName() == 'windows':
@@ -1237,6 +1256,8 @@ class EdgeDock(QWidget):
             return
         self.motion_enabled = enabled
         if not enabled:
+            if self.apps_animation.running:
+                self.position_on_edge()
             self.layer.frame_animation.stop()
             self.layer.set_glass_mix(1.0)
             if self.panel is not None and self.panel_is_presented(self.panel):
@@ -1390,6 +1411,8 @@ class EdgeDock(QWidget):
         self.transition_tick = time.monotonic()
         self.transition_elapsed = self.transition_from = self.transition_to = self.progress = 0.0
         self.hover_blocked = False
+        if self.set_apps_expanded(False) or self.apps_animation.running:
+            self.position_on_edge()
         self.layer.setVisible(QApplication.platformName() == 'windows')
         self.set_capture_folded(True)
         self.layout_icons()
@@ -1400,6 +1423,7 @@ class EdgeDock(QWidget):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.apps_animation.stop()
         self.navigation_generation += 1
         capture = self.backdrop
         opening_capture = self.opening_source
@@ -1434,7 +1458,7 @@ class EdgeDock(QWidget):
             self.glass_idle_timer.start(1200)
         self.cancel_pending_panel()
         self.leave_at = self.transition_to = self.progress = 0.0
-        if self.set_apps_expanded(False):
+        if self.set_apps_expanded(False) or self.apps_animation.running:
             self.position_on_edge()
         self.hover_blocked = self.pointer_over_dock()
         if self.isVisible():
@@ -1578,7 +1602,7 @@ class EdgeDock(QWidget):
                 # Let the final frame of the reveal paint before resuming capture.
                 self.glass_timer.start(24)
         if self.progress == 0.0 and not target:
-            if self.set_apps_expanded(False):
+            if self.set_apps_expanded(False) or self.apps_animation.running:
                 self.position_on_edge()
             self.animation.stop()
             self.animation_pacing.reset()
@@ -1708,9 +1732,12 @@ class EdgeDock(QWidget):
         capsule_width = min(self.CAPSULE_WIDTH, rect.right())
         x = max(0, round(rect.right() - (capsule_width + size) / 2))
         for index, button in enumerate(rows):
-            y = min(self.height() - size, round(8 + index * self.STEP + (self.STEP - size) / 2))
+            y = round(8 + index * self.STEP + (self.STEP - size) / 2)
+            if len(rows) == 1:
+                y = min(y, self.height() - size)
             button.setGeometry(x, y, size, size)
-            visible = icons_visible and region.contains(button.geometry().center())
+            visible = (icons_visible and button.geometry().bottom() < self.height() and
+                       region.contains(button.geometry().center()))
             button.setVisible(visible)
             if visible and folded:
                 button.raise_()

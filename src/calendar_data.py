@@ -93,6 +93,7 @@ class PersonalCalendar:
         else:
             events = [item if event['id'] == uid else event for event in events]
         self.store(events)
+        return CalendarEvent(PERSONAL_SOURCE, item['id'], day, title)
 
     def remove(self, uid):
         events = self.load()

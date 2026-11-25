@@ -824,10 +824,13 @@ class LibrarySearch(QWidget):
             self.outside_press = False
             # Deliver the click before clearing the filter can replace its target card.
             self.dismiss.start(0)
-        elif (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and
-              isinstance(widget, QWidget) and widget.window() is self.window()):
-            self.toggle.setChecked(False)
-            self.toggle.setFocus()
+        elif (event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and
+              event.key() == Qt.Key.Key_Escape and isinstance(widget, QWidget) and
+              widget.window() is self.window()):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.toggle.setChecked(False)
+                self.toggle.setFocus()
             return True
         return False
 

@@ -415,6 +415,9 @@ with TemporaryDirectory() as temporary:
         QTest.qWait(20)
     assert center.app_search.isHidden() and not center.app_search.text()
     assert not center.import_button.parentWidget().isHidden()
+    center.show_app_search()
+    QTest.keyClick(center.app_search, module.Qt.Key.Key_Escape)
+    assert not center.search_button.isChecked() and center.dock.panel.key == 'settings'
     center.search_button.click()
     QTest.mouseClick(center.banner.findChild(module.QLabel, 'heroTitle'), module.Qt.MouseButton.LeftButton)
     for _ in range(50):
@@ -524,11 +527,34 @@ with TemporaryDirectory() as temporary:
         'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Editor']
     dock = center.dock
     assert dock.apps_toggle in dock.rows and dock.entries[-1] not in dock.rows
-    original_height = dock.height()
+    original_geometry = dock.geometry()
+    original_primary = [button.mapToGlobal(module.QPoint()) for button in dock.entries[:-1]]
     dock.apps_toggle.click()
-    assert dock.height() > original_height and dock.entries[-1] in dock.rows
+    assert dock.apps_animation.running and dock.geometry() == original_geometry
+    dock.apps_animation.curve.setCurrentTime(55)
+    intermediate = dock.geometry()
+    assert original_geometry.height() < intermediate.height() < dock.apps_animation.target.height()
+    assert [button.mapToGlobal(module.QPoint()) for button in dock.entries[:-1]] == original_primary
     dock.apps_toggle.click()
-    assert dock.height() == original_height and dock.entries[-1] not in dock.rows
+    assert dock.geometry() == intermediate and dock.apps_animation.target == original_geometry
+    assert dock.entries[-1].isHidden()
+    for _ in range(20):
+        if not dock.apps_animation.running:
+            break
+        QTest.qWait(15)
+    assert dock.geometry() == original_geometry
+    dock.apps_toggle.click()
+    for _ in range(20):
+        if not dock.apps_animation.running:
+            break
+        QTest.qWait(15)
+    assert dock.height() > original_geometry.height() and dock.entries[-1].isVisible()
+    dock.apps_toggle.click()
+    for _ in range(20):
+        if not dock.apps_animation.running:
+            break
+        QTest.qWait(15)
+    assert dock.geometry() == original_geometry and dock.entries[-1] not in dock.rows
     key = center.dock_app_key(center.apps[0])
     center.set_dock_pin(key, True)
     assert dock.entries[-1] in dock.rows and dock.apps_toggle not in dock.rows
@@ -1315,6 +1341,8 @@ with TemporaryDirectory() as temporary:
         assert any('14:25' in agenda.items.item(i).text() for i in range(agenda.items.count()))
         assert any('Entregar proyecto' in agenda.items.item(i).text() for i in range(agenda.items.count()))
         agenda.title.setText('Revisar planos')
+        agenda.range.setCurrentIndex(agenda.range.findData(7))
+        assert agenda.title.text() == 'Revisar planos'
         agenda.save.click()
         assert 'Revisar planos' in center.calendar_days(today.year)[today]
         row = next(agenda.items.item(i) for i in range(agenda.items.count())
@@ -1322,11 +1350,14 @@ with TemporaryDirectory() as temporary:
         agenda.items.setCurrentItem(row)
         assert agenda.title.text() == 'Revisar planos' and agenda.remove.isEnabled()
         agenda.title.setText('Revisar planos y mediciones')
-        agenda.save.click()
         agenda.annual.click()
         assert agenda.year is not None and agenda.year.isVisible()
-        agenda.year.confirm_date(today)
+        agenda.year.confirm_date(due)
         assert agenda.year is None and agenda.range.currentData() == 0
+        assert agenda.filter_day == due and agenda.day.date().toPython() == today
+        assert agenda.title.text() == 'Revisar planos y mediciones'
+        agenda.save.click()
+        assert agenda.filter_day == today
         assert agenda.items.count() == 1
         agenda.items.setCurrentRow(0)
         target_field = next(button for button in agenda.findChildren(module.QPushButton)
@@ -1336,9 +1367,11 @@ with TemporaryDirectory() as temporary:
         assert dock.panel.content.findChild(module.QDateEdit).date().toPython() == today
         assert dock.panel.content.findChild(module.QLineEdit).text() == 'Revisar planos y mediciones'
         assert center.cfg['target'] == f'{due.isoformat()}T14:25'
-        dock.panel.close()
-        center.open_tool('calendar')
-        agenda = dock.panel.content
+        back = next(button for button in dock.panel.content.findChildren(module.QPushButton)
+                    if button.text() == 'Volver a Agenda')
+        back.click()
+        assert dock.panel.content is agenda and agenda.range.currentData() == 0
+        assert agenda.items.currentItem().data(module.Qt.ItemDataRole.UserRole).day == today
         saved = next(agenda.items.item(i) for i in range(agenda.items.count())
                      if agenda.items.item(i).data(module.Qt.ItemDataRole.UserRole).source == PERSONAL_SOURCE)
         agenda.items.setCurrentItem(saved)

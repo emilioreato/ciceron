@@ -1,5 +1,6 @@
 """Opt-in local workspace for collecting questions and notes."""
-from PySide6.QtCore import QIODevice, QSaveFile, Qt
+from PySide6.QtCore import QIODevice, QItemSelectionModel, QSaveFile, QSignalBlocker, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -92,6 +93,8 @@ class AssistantDialog(ExpandableDialog):
         self.save_button = QPushButton()
         self.save_button.setObjectName('primary')
         self.save_button.clicked.connect(self.save_draft)
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Save), page,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut, activated=self.save_draft)
         actions.addWidget(self.save_button)
         box.addLayout(actions)
         return page
@@ -198,23 +201,47 @@ class AssistantDialog(ExpandableDialog):
 
     def change_tab(self, index):
         if index != 1:
+            self.status.clear()
+            self.text.setFocus()
             return
-        self.entries.clear()
+        selected = {entry.id for entry in self.selection()}
+        current = self.entries.currentItem()
+        current_id = current.data(Qt.ItemDataRole.UserRole).id if current is not None else None
         try:
             entries, skipped = self.notebook.entries()
         except (ValueError, OSError) as error:
             self.status.setText(str(error))
             return
-        for entry in entries:
-            kind = 'Nota' if entry.kind == 'nota' else 'Consulta'
-            item = QListWidgetItem(f'{kind} · {entry.label}')
-            item.setData(Qt.ItemDataRole.UserRole, entry)
-            self.entries.addItem(item)
+        with QSignalBlocker(self.entries):
+            self.entries.clear()
+            current = None
+            for entry in entries:
+                kind = 'Nota' if entry.kind == 'nota' else 'Consulta'
+                item = QListWidgetItem(f'{kind} · {entry.label}')
+                item.setData(Qt.ItemDataRole.UserRole, entry)
+                self.entries.addItem(item)
+                item.setSelected(entry.id in selected)
+                if entry.id == current_id:
+                    current = item
+            if current is not None:
+                self.entries.setCurrentItem(current, QItemSelectionModel.SelectionFlag.NoUpdate)
+                self.entries.scrollToItem(current)
+            elif entries and not self.entries.selectedItems():
+                self.entries.setCurrentRow(0)
+        self.preview_selection()
+        self.entries.setFocus()
         if skipped:
             self.status.setText('Se omitió una entrada ilegible.' if skipped == 1 else
                                 f'Se omitieron {skipped} entradas ilegibles.')
         else:
             self.status.setText('' if entries else 'Todavía no hay entradas guardadas.')
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.tabs.currentIndex() == 0:
+            self.text.setFocus()
+        else:
+            self.entries.setFocus()
 
     def selection(self):
         rows = sorted(self.entries.row(item) for item in self.entries.selectedItems())

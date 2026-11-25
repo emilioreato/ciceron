@@ -8,7 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox
 
 
@@ -60,7 +61,10 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert center.dock.panel.content is panel and panel.text.toPlainText() == note and panel.context == quote
         panel.topic.setText('Mediciones')
         panel.source.setText('Conversación de obra')
-        panel.save_draft()
+        panel.text.setFocus()
+        app.processEvents()
+        QTest.keyClick(panel.text, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        assert panel.status.text() == 'Nota guardada.'
         panel.save_draft()
         entries, skipped = panel.notebook.entries()
         assert len(entries) == 1 and skipped == 0
@@ -94,6 +98,10 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
             panel.export_selection()
         assert output.read_text(encoding='utf-8') == markdown(selection)
         assert corrupt.read_text(encoding='utf-8') == '{'
+        panel.tabs.setCurrentIndex(0)
+        panel.tabs.setCurrentIndex(1)
+        assert [item.id for item in panel.selection()] == [item.id for item in selection]
+        assert panel.copy_saved.isEnabled() and panel.export_saved.isEnabled()
         panel.tabs.setCurrentIndex(0)
         panel.text.setPlainText('x' * (TEXT_LIMIT + 1))
         panel.save_draft()
