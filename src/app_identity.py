@@ -11,6 +11,7 @@ from app_packages import app_tags
 
 
 BIRTHDAY_PACKAGE = 'emilioreato.happy-birthday'
+NOTES_ID = 'local.notas-ejemplo'
 WINDOWS_ICON_CACHE = 'iconos-inicio'
 
 

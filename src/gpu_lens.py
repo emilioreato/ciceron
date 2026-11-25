@@ -275,10 +275,11 @@ void main() {
 '''
 
 
-def backdrop_is_light(frame, previous):
+def backdrop_is_light(frame, previous, *, sample_height=1.0):
     if frame is None or frame.isNull():
         return bool(previous)
-    width, height = frame.width(), frame.height()
+    width = frame.width()
+    height = max(1, min(frame.height(), round(frame.height() * sample_height)))
     total = 0.0
     samples = 0
     # Sample the region instead of trusting a single center pixel.
@@ -326,6 +327,17 @@ def make_lens_texture():
     return texture
 
 
+LENS_QUAD = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+
+
+def draw_lens_quad(vertices=LENS_QUAD):
+    GL.glBegin(GL.GL_QUADS)
+    for (x, y), (u, v) in zip(vertices, ((0, 1), (1, 1), (1, 0), (0, 0))):
+        GL.glTexCoord2f(u, v)
+        GL.glVertex2f(x, y)
+    GL.glEnd()
+
+
 def paint_optic(program, uniform, pixel_width, sample_rect, motion, elapsed, vertices, appearance=1.0,
                 body_height=0.0, interaction=(0.0, 0.0), panel_radius=0.0,
                 surface=(0.0, 0.0, 1.0, 1.0), glass_tone=0.0, glass_blur=0.0, glass_opacity=1.0, clear_mode=0.0,
@@ -349,11 +361,7 @@ def paint_optic(program, uniform, pixel_width, sample_rect, motion, elapsed, ver
     GL.glUniform3f(uniform['lens_shape'], *lens_shape)
     GL.glUniform1f(uniform['elapsed'], elapsed)
     GL.glUniform1f(uniform['appearance'], appearance)
-    GL.glBegin(GL.GL_QUADS)
-    for (x, y), (u, v) in zip(vertices, ((0, 1), (1, 1), (1, 0), (0, 0))):
-        GL.glTexCoord2f(u, v)
-        GL.glVertex2f(x, y)
-    GL.glEnd()
+    draw_lens_quad(vertices)
     GL.glUseProgram(0)
 
 
@@ -392,9 +400,12 @@ class DesktopBubble(QOpenGLWidget):
     def initializeGL(self):
         try:
             self.renderer = GL.glGetString(GL.GL_RENDERER).decode(errors='replace')
-            self.program, self.uniform = compile_lens()
+            self.program, self.uniform = self.compile_effect()
             self.texture = make_lens_texture()
         except Exception as e: self.gl_error=str(e)
+
+    def compile_effect(self):
+        return compile_lens()
 
     def start(self):
         self.follow_cursor(); self.show()
@@ -416,6 +427,14 @@ class DesktopBubble(QOpenGLWidget):
         previous_position = self.pos()
         pointer = QCursor.pos()
         self.follow_cursor(pointer)
+        if not self.has_refractive_surface():
+            if self.worker is not None and self.last_request is not None:
+                self.worker.submit(None)
+                self.last_request = None
+            self.pacing.reset()
+            if self.timer.interval() != 32:
+                self.timer.setInterval(32)
+            return
         screen = QApplication.screenAt(pointer)
         if screen is None:
             return
@@ -452,6 +471,9 @@ class DesktopBubble(QOpenGLWidget):
         if self.native_frame is not None and (
                 self.frame_dirty or was_moving or previous_position != self.pos()):
             self.update()
+
+    def has_refractive_surface(self):
+        return True
 
     def select_capture(self):
         dock = self.dock_provider() if self.dock_provider is not None else None
@@ -556,7 +578,7 @@ class DesktopBubble(QOpenGLWidget):
 
     def paintGL(self):
         GL.glClearColor(0,0,0,0); GL.glClear(GL.GL_COLOR_BUFFER_BIT)
-        if self.gl_error or self.program is None:
+        if self.gl_error or self.program is None or not self.has_refractive_surface():
             return
         origin_x, origin_y, scale = 0.0, 0.0, 1.0
         if self.frame is not None:
@@ -576,15 +598,7 @@ class DesktopBubble(QOpenGLWidget):
             position = QPoint(x, y)
         else:
             if capture_mode():
-                painter = QPainter(self)
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                painter.setPen(QColor(230, 240, 255, 200))
-                painter.setBrush(QColor(112, 143, 182, 130))
-                radius_x = (self.width() / 2 - 2) * self.lens_shape[0]
-                radius_y = (self.height() / 2 - 2) * self.lens_shape[1]
-                painter.drawEllipse(QRectF(self.width() / 2 - radius_x, self.height() / 2 - radius_y,
-                                           2 * radius_x, 2 * radius_y))
-                painter.end()
+                self.paint_capture_preview()
             return
         GL.glDisable(GL.GL_BLEND); GL.glBindTexture(GL.GL_TEXTURE_2D,self.texture)
         if self.frame_dirty:
@@ -607,9 +621,21 @@ class DesktopBubble(QOpenGLWidget):
             else:
                 GL.glTexSubImage2D(GL.GL_TEXTURE_2D,0,0,0,width,height,pixel_format,GL.GL_UNSIGNED_BYTE,pixels)
             self.frame_dirty=False
-        paint_optic(self.program, self.uniform, width * scale,
-                    (origin_x, origin_y, scale, scale), self.motion,
-                    time.monotonic() - self.started, ((-1, -1), (1, -1), (1, 1), (-1, 1)),
+        self.draw_effect(width * scale, (origin_x, origin_y, scale, scale))
+
+    def paint_capture_preview(self):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QColor(230, 240, 255, 200))
+            painter.setBrush(QColor(112, 143, 182, 130))
+            radius_x = (self.width() / 2 - 2) * self.lens_shape[0]
+            radius_y = (self.height() / 2 - 2) * self.lens_shape[1]
+            painter.drawEllipse(QRectF(self.width() / 2 - radius_x, self.height() / 2 - radius_y,
+                                       2 * radius_x, 2 * radius_y))
+
+    def draw_effect(self, pixel_width, sample_rect):
+        paint_optic(self.program, self.uniform, pixel_width, sample_rect, self.motion,
+                    time.monotonic() - self.started, LENS_QUAD,
                     lens_shape=self.lens_shape)
 
     def closeEvent(self,event):

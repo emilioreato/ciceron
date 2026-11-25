@@ -3,11 +3,9 @@ from PySide6.QtCore import QEvent, QIODevice, QRectF, QSaveFile, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
+from app_identity import NOTES_ID
 from focus_alert import gaussian_backdrop
 from windows_glass import BackdropCapture, apply_capture_affinity, capture_mode, client_bounds
-
-
-NOTES_ID = 'local.notas-ejemplo'
 
 
 def supports_notes(spec):

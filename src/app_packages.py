@@ -359,25 +359,6 @@ def folder_manifest(folder):
         return read_manifest(source.read(65537))
 
 
-def bundled_apps():
-    if not BUNDLED_PACKAGES.is_dir():
-        return []
-    apps = []
-    try:
-        folders = list(BUNDLED_PACKAGES.iterdir())
-    except OSError:
-        return []
-    for folder in folders:
-        if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
-            continue
-        try:
-            spec = folder_manifest(folder)
-        except (OSError, ValueError):
-            continue
-        apps.append((folder, spec))
-    return sorted(apps, key=lambda app: (app[1]['name'].casefold(), app[1]['id']))
-
-
 def unpack_package(path, destination=None):
     """Validate every ZIP member, optionally streaming it into a private staging directory."""
     try:

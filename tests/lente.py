@@ -1,61 +1,81 @@
 """Prueba la lente en una GPU real con una cuadrícula y cursor simulado."""
 import sys,traceback
+from math import hypot
 from time import perf_counter
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from PySide6.QtCore import QPoint,QPointF,Qt,QTimer
 from PySide6.QtGui import QColor,QImage,QLinearGradient,QPainter,QPen
 from PySide6.QtWidgets import QApplication
-from desktop_gel import DesktopGel, window_pressure
+from desktop_water import DesktopWaterTrail, TRAIL_POINTS
 from gpu_lens import DesktopBubble
-from windows_glass import W, client_bounds
 
 app=QApplication([])
 
 
-def check_gel(center, texture):
-    gel = DesktopGel()
+def check_water(center, texture):
+    water = DesktopWaterTrail()
+    path = [(center + QPoint(x, y)) for x, y in ((-145, 52), (-115, 51), (-81, 39), (-41, 19), (0, 0))]
     try:
-        with patch('desktop_gel.QCursor') as cursor:
-            cursor.pos.return_value = center
-            gel.start()
-        gel.timer.stop()
-        gel.stop_capture_worker()
-        gel.frame, gel.frame_dirty = texture, True
-        gel.deformation, gel.velocity, gel.contact = QPointF(), QPointF(), QPointF()
-        with patch('desktop_gel.window_pressure', return_value=QPointF()):
-            gel.follow_cursor(center)
-        rest = gel.grabFramebuffer()
-        left, top, width, height = client_bounds(int(gel.winId()))
-        point = W.POINT(left + width // 2, top + height // 2)
-        edge = point.x + 6
-        pressure = window_pressure(point, 44, lambda p: p.x < edge)
-        assert pressure.x() > .8 and pressure.y() == 0
-        assert window_pressure(point, 44, lambda p: True).isNull()
+        with (
+            patch('desktop_water.QCursor') as cursor,
+            patch('gpu_lens.QCursor', cursor),
+            patch('desktop_water.perf_counter', return_value=100.0) as clock,
+        ):
+            cursor.pos.return_value = path[0]
+            water.start()
+            assert water.windowFlags() & Qt.WindowType.WindowTransparentForInput
+            assert not water.points and water.worker is None
+            water.timer.stop()
+            water.frame, water.frame_dirty = texture, True
+            for point in path[1:]:
+                clock.return_value += .035
+                water.follow_cursor(point)
+            assert 5 < len(water.points) <= TRAIL_POINTS
+            assert water.points[-1][2] > water.points[0][2] * 2
+            assert water.points[-1][2] >= 23
+            gap = QPointF(center) - water.flow_head
+            assert 12 < hypot(gap.x(), gap.y()) <= water.MAX_LAG + .01
+            moving = water.grabFramebuffer()
+            density = moving.devicePixelRatio()
 
-        now = gel.last_step
-        with patch('desktop_gel.window_pressure', return_value=pressure) as contact:
-            for frame in range(1, 50):
-                if frame == 25:
-                    pressed = gel.grabFramebuffer()
-                    assert gel.geometry().center().x() < center.x() - 12
-                    contact.return_value = QPointF()
-                with patch('desktop_gel.perf_counter', return_value=now + frame / 60):
-                    gel.follow_cursor(center)
-        x, y = rest.width() // 2, rest.height() // 2
-        dx, dy = round(x * .53), round(y * .75)
-        assert rest.pixelColor(x + dx, y).alpha() > 240
-        assert pressed.pixelColor(x + dx, y).alpha() < 10
-        assert rest.pixelColor(x, y + dy).alpha() < 10
-        assert pressed.pixelColor(x, y + dy).alpha() > 240
-        assert pressed.pixelColor(x, y).alpha() > 240
-        assert abs(gel.geometry().center().x() - center.x()) <= 2, (
-            gel.geometry(), center, gel.center, gel.contact, gel.deformation, gel.velocity)
-        assert abs(gel.lens_shape[0] - .70) < .01
+            def color_at(image, point):
+                local = point - water.pos()
+                return image.pixelColor(round(local.x() * density), round(local.y() * density))
+
+            for x, y, _, _ in water.points[1::2]:
+                assert color_at(moving, water.pos() + QPoint(round(x), round(y))).alpha() > 45
+            assert color_at(moving, center + QPoint(-36, -37)).alpha() == 0
+            assert color_at(moving, center + QPoint(30, 0)).alpha() == 0
+            fringe = [pixel for y in range(moving.height()) for x in range(moving.width())
+                      if (pixel := moving.pixelColor(x, y)).alpha() > 60
+                      and abs(pixel.red() - pixel.blue()) > 45]
+            assert fringe, 'La estela debe separar el color en los bordes refractados.'
+
+            for _ in range(26):
+                clock.return_value += .02
+                water.follow_cursor(center)
+            assert (water.flow_head - QPointF(center)).manhattanLength() < 1.0
+            settled = water.grabFramebuffer()
+            clock.return_value += .48
+            water.follow_cursor(center)
+            tailing = water.grabFramebuffer()
+            assert 0 < color_at(tailing, center).alpha() < color_at(settled, center).alpha()
+            clock.return_value += water.LIFETIME
+            cursor.pos.return_value = center
+            worker = Mock()
+            water.worker, water.last_request = worker, object()
+            water.tick()
+            worker.submit.assert_called_once_with(None)
+            assert water.last_request is None and not water.points
+            assert color_at(water.grabFramebuffer(), center).alpha() == 0
+            water.follow_cursor(center + QPoint(water.MAX_JUMP + 12, 0))
+            assert not water.points, 'Un salto de cursor no debe dibujar una línea entre posiciones.'
     finally:
-        gel.close()
+        water.close()
+    assert not water.timer.isActive()
 
 
 def run():
@@ -199,9 +219,9 @@ def run():
         resumed_worker = bubble.worker
         bubble.close()
         assert not bubble.timer.isActive() and resumed_worker.closed.is_set()
-        check_gel(center, gradient)
+        check_water(center, image)
         print('GPU: renderizado, bordes, gris neutro, seguimiento y cierre: correctos.')
-        print('Gelatina: detección de borde, deformación y recuperación verificadas.')
+        print('Estela de agua: trayecto curvo, dispersión, desvanecimiento y pausa de captura verificados.')
         app.quit()
     except Exception:
         traceback.print_exc()

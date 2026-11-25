@@ -118,6 +118,11 @@ class DockIcon(QToolButton):
     def __init__(self, parent, label, icon, action, wheel='passthrough'):
         super().__init__(parent)
         self.wheel = wheel
+        self.gesture_mark = False
+        self.row_opacity = 1.0
+        self.panel_key = ({'clock': 'clock', 'browser': 'browser', 'lens': 'effects',
+                           'calendar': 'calendar', 'assistant': 'assistant'}.get(icon)
+                          if isinstance(icon, str) else None)
         self.setToolTip(label)
         self.setAccessibleName(label)
         self.light_icon = tool_icon(icon, light_background=True) if isinstance(icon, str) else None
@@ -132,7 +137,13 @@ class DockIcon(QToolButton):
         center = QRectF(self.rect()).center()
         dock = self.parentWidget()
         opacity = max(0.0, min(1.0, (dock.progress - .76) / .24))
-        painter.setOpacity(opacity * opacity * (3 - 2 * opacity))
+        painter.setOpacity(self.row_opacity * opacity * opacity * (3 - 2 * opacity))
+        if self.gesture_mark:
+            ink = QColor('#252525' if dock.is_light() else '#ffffff')
+            ink.setAlpha(178 if self.underMouse() or self.hasFocus() else 106)
+            painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(center - QPointF(3, 0), center + QPointF(3, 0))
+            return
         if self.hasFocus():
             painter.setPen(QPen(QColor('#e5e5e5'), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -171,9 +182,9 @@ class DockHandle(QToolButton):
         return QRegion(self.edge_path(self.size()).toFillPolygon().toPolygon()).intersected(QRegion(self.rect()))
 
     def arrow_path(self):
-        frame = self.parentWidget().optic_rect()
-        center = QPointF(frame.right() - self.x() - self.ARROW_FRAME_INSET,
-                         frame.center().y() - self.y())
+        dock = self.parentWidget()
+        center = QPointF(dock.optic_rect().right() - self.x() - self.ARROW_FRAME_INSET,
+                         dock.handle_center_y - self.y())
         arrow = QPainterPath(center + QPointF(1.5, -4))
         arrow.lineTo(center + QPointF(-2, 0))
         arrow.lineTo(center + QPointF(1.5, 4))
@@ -371,7 +382,9 @@ class DockOptics(QOpenGLWidget):
     def set_frame(self, frame, bounds, *, notify_parent=True, stabilize=False):
         # Brief exposures while the foreground changes must not reverse the
         # palette for one frame. Keep the previous texture and ink together.
-        light = backdrop_is_light(frame, self.light)
+        owner = self.parentWidget()
+        sample_height = owner.compact_height / max(1, self.height()) if isinstance(owner, EdgeDock) else 1.0
+        light = backdrop_is_light(frame, self.light, sample_height=sample_height)
         if stabilize and self.light is not None and light != self.light:
             now = time.monotonic()
             if self.pending_tone_since is None:
@@ -647,6 +660,10 @@ class AttachedPanel(QWidget):
         button_fill = '#111111' if monochrome else fill
         button_ink = '#ffffff' if monochrome else ink
         button_hover = '#303030' if monochrome else hover
+        control_border = 'transparent' if monochrome else f'rgba({line},42)'
+        tab_padding = '4px 8px' if monochrome else f'{CENTER_TAB_VERTICAL_PADDING}px {CENTER_TAB_HORIZONTAL_PADDING}px'
+        tab_height = 'min-height: 22px;' if monochrome else ''
+        effect_padding = 27 if monochrome else 56
         quiet_fill = button_fill if monochrome else 'transparent'
         quiet_ink = button_ink if monochrome else ('white' if self.dark else '#202020')
         tabs_fill = '#eeeeee' if monochrome else f'rgba({line},24)'
@@ -659,11 +676,11 @@ class AttachedPanel(QWidget):
                 background: transparent; border: 0; border-radius: 12px;
             }}
             QWidget#dockPanel QPushButton {{
-                background: {button_fill}; color: {button_ink}; border: 1px solid rgba({line},42); border-radius: 9px;
+                background: {button_fill}; color: {button_ink}; border: 1px solid {control_border}; border-radius: 9px;
             }}
             QWidget#dockPanel QPlainTextEdit, QWidget#dockPanel QLineEdit, QWidget#dockPanel QComboBox,
             QWidget#dockPanel QDateEdit, QWidget#dockPanel QTimeEdit {{
-                background: {fill}; color: {ink}; border: 1px solid rgba({line},42); border-radius: 9px;
+                background: {fill}; color: {ink}; border: 1px solid {control_border}; border-radius: 9px;
                 placeholder-text-color: {muted};
             }}
             QWidget#dockPanel QPushButton {{ padding: 5px 10px; }}
@@ -687,7 +704,7 @@ class AttachedPanel(QWidget):
                 background: {tabs_fill}; border: 1px solid rgba({line},46); border-radius: 13px;
             }}
             QWidget#dockPanel QFrame#centerTabs QPushButton#nav {{
-                padding: {CENTER_TAB_VERTICAL_PADDING}px {CENTER_TAB_HORIZONTAL_PADDING}px;
+                padding: {tab_padding}; {tab_height}
                 border-radius: {CENTER_TAB_RADIUS}px; background: transparent;
                 border-color: transparent; color: {'white' if self.dark else '#202020'};
             }}
@@ -698,7 +715,7 @@ class AttachedPanel(QWidget):
             QWidget#dockPanel QFrame#centerTabs QPushButton#nav:focus {{ border-color: #737373; }}
             QWidget#dockPanel QPushButton#advancedToggle {{ padding: 4px 9px; }}
             QWidget#dockPanel QPushButton#effectSwitch {{
-                text-align: left; padding-left: 12px; padding-right: 56px;
+                text-align: left; padding-left: 12px; padding-right: {effect_padding}px;
             }}
             QWidget#dockPanel QPushButton:focus, QWidget#dockPanel QComboBox:focus,
             QWidget#dockPanel QLineEdit:focus, QWidget#dockPanel QPlainTextEdit:focus {{
@@ -848,6 +865,8 @@ class AttachedPanel(QWidget):
             self.capture_enabled = False
             apply_capture_affinity(self, live=False)
             self.using_glass = False
+            if not self.dock.glass_enabled:
+                self.layer.hide()
             self.layer.clear_frame()
             seed = self.seeded_light if self.dock.glass_enabled and not capture_mode() else None
             self.seeded_light = seed
@@ -966,6 +985,8 @@ class EdgeDock(QWidget):
     DIAMETER = 34
     HOVER_DELAY_MS = 16
     HOVER_PROBE_MS = 40
+    APPS_HOVER_MS = 70
+    APPS_GESTURE_HEIGHT = 18
     OPENING_POLL_MS = 8
     OPENING_CAPTURE_SECONDS = .18
     HIDE_DELAY = 0.04
@@ -1009,13 +1030,20 @@ class EdgeDock(QWidget):
         self.entries = []
         self.primary_count = 0
         self.group_apps = False
+        self.apps_expand_mode = 'click'
         self.apps_expanded = False
+        self.compact_height = self.capsule_height = 1
+        self.handle_center_y = 0
+        self.apps_viewport = QRect()
         self.rows = []
         self.open_library = open_settings
         self.gear = DockIcon(self, 'Ajustes de Cicerón', 'settings', open_settings)
         self.gear.hide()
         self.apps_toggle = DockIcon(self, 'Mostrar aplicaciones', 'apps', self.toggle_apps)
         self.apps_library = DockIcon(self, 'Todas las aplicaciones', 'apps', lambda: self.open_library())
+        self.apps_hover_timer = QTimer(self, timerType=Qt.TimerType.PreciseTimer, singleShot=True)
+        self.apps_hover_timer.timeout.connect(self.open_apps_on_hover)
+        self.apps_toggle.installEventFilter(self)
         self.apps_toggle.hide()
         self.apps_library.hide()
         self.handle = DockHandle(self)
@@ -1031,8 +1059,8 @@ class EdgeDock(QWidget):
         self.monochrome = False
         self.pure = False
         self.motion_enabled = True
-        self.apps_animation = DisplayAnimation(self.layer, self.apply_dock_geometry, 150, QEasingCurve.Type.OutCubic)
-        self.apps_animation.finished.connect(self.capture)
+        self.apps_animation = DisplayAnimation(self.layer, self.set_capsule_height, 170, QEasingCurve.Type.OutCubic)
+        self.apps_animation.finished.connect(self.finish_apps_animation)
         self.transparency = 0.0
         self.progress = 0.0
         self._capture_folded = True
@@ -1116,7 +1144,7 @@ class EdgeDock(QWidget):
             self.set_screen(screen)
         return screen
 
-    def set_entries(self, entries, *, primary_count=None, group_apps=False, open_library=None):
+    def set_entries(self, entries, *, primary_count=None, group_apps=False, expand_mode='click', open_library=None):
         self.rows = []
         for button in self.entries:
             button.hide()
@@ -1124,6 +1152,11 @@ class EdgeDock(QWidget):
         self.entries = [DockIcon(self, *entry) for entry in entries]
         self.primary_count = len(self.entries) if primary_count is None else primary_count
         self.group_apps = group_apps
+        if self.apps_expand_mode != expand_mode:
+            self.apps_expand_mode = expand_mode
+            self.apps_hover_timer.stop()
+            self.apps_expanded = False
+            self.update_apps_toggle()
         if not group_apps or self.primary_count >= len(self.entries):
             self.set_apps_expanded(False)
         if open_library is not None:
@@ -1139,31 +1172,60 @@ class EdgeDock(QWidget):
         self.position_on_edge(animate=True)
         self.reveal()
 
+    def eventFilter(self, watched, event):
+        if watched is self.apps_toggle:
+            if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+                self.apps_hover_timer.stop()
+            elif (event.type() == QEvent.Type.Enter and self.apps_expand_mode == 'hover'
+                  and not self.apps_expanded):
+                self.apps_hover_timer.start(self.APPS_HOVER_MS)
+        return super().eventFilter(watched, event)
+
+    def open_apps_on_hover(self):
+        if (self.apps_expand_mode == 'hover' and not self.apps_expanded and self.apps_toggle.isVisible()
+                and self.apps_toggle.rect().contains(self.apps_toggle.mapFromGlobal(QCursor.pos()))):
+            self.toggle_apps()
+
     def set_apps_expanded(self, expanded):
+        self.apps_hover_timer.stop()
         if self.apps_expanded == expanded:
             return False
         self.apps_expanded = expanded
-        label = 'Ocultar aplicaciones' if self.apps_expanded else 'Mostrar aplicaciones'
-        symbol = 'less' if self.apps_expanded else 'apps'
+        self.update_apps_toggle()
+        return True
+
+    def update_apps_toggle(self):
+        self.apps_toggle.gesture_mark = self.apps_expand_mode == 'hover'
+        if self.apps_toggle.gesture_mark:
+            self.apps_toggle.setAccessibleName('Mostrar aplicaciones')
+            self.apps_toggle.setToolTip('Apps')
+            self.apps_toggle.update()
+            return
+        if self.apps_expanded:
+            label, symbol = 'Ocultar aplicaciones', 'less'
+        else:
+            label, symbol = 'Mostrar aplicaciones', 'apps'
         self.apps_toggle.setAccessibleName(label)
         self.apps_toggle.setToolTip(label)
         self.apps_toggle.light_icon = tool_icon(symbol, light_background=True)
         self.apps_toggle.setIcon(tool_icon(symbol))
-        return True
 
     def visible_rows(self, slots, *, expanded):
         if slots <= 1:
             return [self.gear]
         if self.group_apps and self.primary_count < len(self.entries):
             primary = self.entries[:self.primary_count]
-            if len(primary) + 2 >= slots:
+            gesture = self.apps_expand_mode == 'hover'
+            fixed_count = len(primary) + (1 if gesture else 2)
+            if fixed_count >= slots:
                 return primary[:slots - 2] + [self.apps_library, self.gear]
-            rows = primary + [self.apps_toggle, self.gear]
-            if not expanded:
-                return rows
-            secondary = self.entries[self.primary_count:]
-            remaining = slots - len(rows)
-            return rows + (secondary if len(secondary) <= remaining else secondary[:remaining - 1] + [self.apps_library])
+            secondary = self.entries[self.primary_count:] if expanded else ([self.apps_toggle] if gesture else [])
+            remaining = slots - fixed_count
+            if len(secondary) > remaining:
+                secondary = secondary[:remaining - 1] + [self.apps_library]
+            if gesture:
+                return primary + [self.gear] + secondary
+            return primary + [self.apps_toggle] + secondary + [self.gear]
         if len(self.entries) >= slots:
             return self.entries[:slots - 2] + [self.apps_library, self.gear]
         return self.entries + [self.gear]
@@ -1184,34 +1246,58 @@ class EdgeDock(QWidget):
         width = min(self.WIDTH, area.width())
         handle_height = DockHandle.height_for_work_area(area.height())
         self.handle_work_height = handle_height
-        collapsed_height = min(max(handle_height, len(collapsed) * self.STEP + 16), area.height())
-        top = area.top() + (area.height() - collapsed_height) // 2
+        has_toggle = self.apps_toggle in collapsed
+        gesture = has_toggle and self.apps_expand_mode == 'hover'
+        rows_height = len(collapsed) * self.STEP + 16
+        if gesture:
+            rows_height -= self.STEP - self.APPS_GESTURE_HEIGHT
+        collapsed_height = min(max(handle_height, rows_height), area.height())
+        center_y = max(area.top(), min(area.bottom(), screen.geometry().center().y()))
+        top = max(area.top(), min(center_y - collapsed_height // 2, area.bottom() + 1 - collapsed_height))
+        if has_toggle:
+            # Leave room for at least one app or the library without shifting the trigger on open.
+            first_app_height = (len(collapsed) + (0 if gesture else 1)) * self.STEP + 16
+            top = min(top, area.bottom() + 1 - first_app_height)
         available_height = area.bottom() + 1 - top
         # Keep the toggle and the pinned tools under the pointer as the list grows.
         slots_below = max(1, (available_height - 16) // self.STEP)
-        self.rows = self.visible_rows(slots_below, expanded=True) if self.apps_expanded else collapsed
-        height = min(max(handle_height, len(self.rows) * self.STEP + 16), available_height)
-        target = QRect(area.right() + 1 - width, top, width, height)
-        if animate and self.motion_enabled and self.isVisible() and self.progress == 1.0 and target != self.geometry():
-            self.apps_animation.start(self.geometry(), target)
+        expanded = self.visible_rows(slots_below, expanded=True) if has_toggle else collapsed
+        expanded_height = min(max(handle_height, len(expanded) * self.STEP + 16), available_height)
+        self.compact_height = collapsed_height
+        self.handle_center_y = center_y - top
+        self.rows = expanded if self.apps_expanded else collapsed
+        height = expanded_height if self.apps_expanded else collapsed_height
+        # A native resize reallocates the OpenGL framebuffer and backing store.
+        # Reserve the expanded viewport once and animate its visible capsule.
+        viewport = QRect(area.right() + 1 - width, top, width, expanded_height)
+        if (animate and self.motion_enabled and self.isVisible() and self.progress == 1.0 and
+                viewport == self.apps_viewport and height != self.capsule_height):
+            self.apps_animation.start(self.capsule_height, height)
             return
         self.apps_animation.stop()
-        self.apply_dock_geometry(target)
+        self.apps_viewport = viewport
+        if self.geometry() != viewport:
+            self.setGeometry(viewport)
+        self.align_native_edge()
+        self.layer.setGeometry(self.rect())
+        self.layer.lower()
+        self.set_capsule_height(height)
         if self.panel is not None:
             self.position_panel(self.panel)
         self.capture()
 
-    def apply_dock_geometry(self, geometry):
-        self.setGeometry(geometry)
-        if not self.apps_animation.running:
-            self.align_native_edge()
-        self.layer.setGeometry(self.rect())
-        self.layer.lower()
+    def set_capsule_height(self, height):
+        self.capsule_height = height
         handle_width = min(self.width(), self.HANDLE_WIDTH)
-        handle_height = min(self.height(), self.handle_work_height)
-        self.handle.setGeometry(self.width() - handle_width, (self.height() - handle_height) // 2,
+        handle_height = min(self.compact_height, self.handle_work_height)
+        handle_y = max(0, min(self.handle_center_y - handle_height // 2, self.height() - handle_height))
+        self.handle.setGeometry(self.width() - handle_width, handle_y,
                                 handle_width, handle_height)
         self.layout_icons()
+        self.layer.update()
+
+    def finish_apps_animation(self):
+        self.set_capsule_height(self.apps_animation.target)
 
     def align_native_edge(self):
         if self.isVisible() and QApplication.platformName() == 'windows':
@@ -1236,6 +1322,8 @@ class EdgeDock(QWidget):
     def set_glass(self, enabled):
         changed = self.glass_enabled != bool(enabled)
         self.glass_enabled = bool(enabled)
+        if changed and QApplication.platformName() == 'windows':
+            self.layer.setVisible(self.glass_enabled)
         if changed and self.isVisible():
             if self.glass_enabled:
                 if self.panel is not None and self.panel_is_presented(self.panel):
@@ -1413,7 +1501,7 @@ class EdgeDock(QWidget):
         self.hover_blocked = False
         if self.set_apps_expanded(False) or self.apps_animation.running:
             self.position_on_edge()
-        self.layer.setVisible(QApplication.platformName() == 'windows')
+        self.layer.setVisible(self.glass_enabled and QApplication.platformName() == 'windows')
         self.set_capture_folded(True)
         self.layout_icons()
         self.layer.update()
@@ -1423,6 +1511,7 @@ class EdgeDock(QWidget):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.apps_hover_timer.stop()
         self.apps_animation.stop()
         self.navigation_generation += 1
         capture = self.backdrop
@@ -1728,16 +1817,30 @@ class EdgeDock(QWidget):
         radius = min(self.CORNER_RADIUS, rect.width() / 2) + 1
         outline.addRoundedRect(rect.adjusted(-1, -1, 1, 1), radius, radius)
         region = QRegion(outline.toFillPolygon().toPolygon()).intersected(QRegion(self.rect()))
-        size = min(self.DIAMETER, self.width(), self.height())
+        size = min(self.DIAMETER, self.width(), self.capsule_height)
         capsule_width = min(self.CAPSULE_WIDTH, rect.right())
         x = max(0, round(rect.right() - (capsule_width + size) / 2))
+        gear_moving = (self.apps_animation.running and self.apps_expand_mode == 'click'
+                       and self.apps_toggle in rows)
+        gear_y = self.capsule_height - size - (self.STEP - size) // 2 - 8
+        self.gear.setEnabled(not gear_moving)
         for index, button in enumerate(rows):
             y = round(8 + index * self.STEP + (self.STEP - size) / 2)
-            if len(rows) == 1:
-                y = min(y, self.height() - size)
-            button.setGeometry(x, y, size, size)
-            visible = (icons_visible and button.geometry().bottom() < self.height() and
-                       region.contains(button.geometry().center()))
+            if gear_moving and button is self.gear:
+                y = max(0, gear_y)
+            elif len(rows) == 1:
+                y = min(y, self.capsule_height - size)
+            height = min(size, self.APPS_GESTURE_HEIGHT) if button.gesture_mark else size
+            button.setGeometry(x, y, size, height)
+            button.row_opacity = 1.0
+            if (self.apps_animation.running and self.apps_expand_mode == 'hover' and self.apps_expanded
+                    and index > self.primary_count):
+                room = self.capsule_height - button.geometry().bottom() - 1
+                button.row_opacity = min(1.0, max(0.0, room / 8))
+            visible = (icons_visible and button.geometry().bottom() < self.capsule_height and
+                       button.row_opacity > 0 and region.contains(button.geometry().center()))
+            if gear_moving and button is not self.gear and button.geometry().bottom() >= gear_y:
+                visible = False
             button.setVisible(visible)
             if visible and folded:
                 button.raise_()
@@ -1753,9 +1856,10 @@ class EdgeDock(QWidget):
         shape = min(1.0, self.progress / .84)
         right = max(1, self.width() - self.EDGE_INSET)
         width = min(right, 18 + (self.CAPSULE_WIDTH - 18) * shape)
-        folded_height = min(42, self.height())
-        height = folded_height + max(0, self.height() - 4 - folded_height) * shape
-        return QRectF(right - width, (self.height() - height) / 2, width, height)
+        folded_height = min(42, self.compact_height)
+        height = folded_height + max(0, self.capsule_height - 4 - folded_height) * shape
+        center = self.handle_center_y + (self.capsule_height / 2 - self.handle_center_y) * shape
+        return QRectF(right - width, center - height / 2, width, height)
 
     def glass_opacity(self):
         # Keep the hit area visually empty while the arrow starts to move.
@@ -2112,7 +2216,7 @@ class EdgeDock(QWidget):
             if self.panel is panel:
                 panel.close()
             return
-        panel.layer.setVisible(live or panel.layer.isValid())
+        panel.layer.setVisible(self.glass_enabled and (live or panel.layer.isValid()))
         panel.layer.lower()
         if live:
             # Initialize the native GL surface without presenting the fallback fill.
@@ -2161,10 +2265,8 @@ class EdgeDock(QWidget):
         area = screen.availableGeometry()
         if area.isEmpty():
             return panel.geometry()
-        anchors = dict(zip(('clock', 'browser', 'effects', 'calendar'), self.entries))
-        if panel.key == 'assistant':
-            anchors['assistant'] = next((button for button in self.entries if button.accessibleName() == 'Asistente'), self.gear)
-        anchor = anchors.get(panel.key, self.gear)
+        fallback = self.apps_toggle if self.apps_toggle in self.rows and panel.key == 'calendar' else self.gear
+        anchor = next((button for button in self.rows if button.panel_key and button.panel_key == panel.key), fallback)
         seam = self.x() + round(self.optic_rect().left()) + panel.INSET - self.PANEL_GAP
         seam = max(area.left() + 1, min(seam, area.right() + 1))
         preferred_width = getattr(panel, 'preferred_width', panel.width())

@@ -4,7 +4,7 @@ Cicerón instala apps desde archivos `.ciceron` y `.zip`. Las muestra en **Gener
 
 ## Instalar, compartir o quitar una app
 
-- **Instalar.** En **General → Importar app**, elige el archivo `.ciceron` o `.zip`. Si quieres instalar Happy Birthday, también puedes elegirla en **General → Apps incluidas**.
+- **Instalar.** En **General → Importar app**, elige el archivo `.ciceron` o `.zip`.
 - **Actualizar.** Importa la versión nueva. Cicerón reconoce la app por su ID aunque cambien el nombre y el icono. Conserva sus datos y los ajustes compatibles. Importar de nuevo el mismo archivo repara la instalación si faltan archivos o se alteró su contenido.
 - **Exportar.** En el menú **···** de la app, elige **Exportar app…** y guarda el archivo en el formato que prefieras. Contiene la versión instalada, sus recursos y sus valores predeterminados. Para trasladar los ajustes personales y los datos que la app declara portables, usa **Ajustes → Datos**.
 - **Desinstalar.** En el menú **···**, elige **Desinstalar app…**. Cicerón quita la app de la biblioteca, del dock y de sus accesos en Inicio. Los datos y ajustes quedan disponibles para una reinstalación.
@@ -40,7 +40,7 @@ distribucion/
 
 Ambas extensiones usan el mismo formato ZIP. `ciceron.json` puede estar en la raíz del archivo o dentro de una única carpeta que contenga toda la app. Usa rutas relativas con `/` y nombres compatibles con Windows. El límite es 1 GiB descomprimido, 12 000 entradas y 64 KiB para el manifiesto. El icono admite PNG o ICO de hasta 2 MiB. Las rutas del manifiesto son relativas a la carpeta donde está `ciceron.json` y deben coincidir con los nombres de los archivos.
 
-Para distribuir una app como parte del proyecto, coloca su carpeta con `ciceron.json` en `paquetes/`. Cicerón descubre las carpetas directas en **Apps incluidas** y las instala por el mismo flujo de validación. Las distribuciones del centro incorporan la carpeta de Happy Birthday.
+Para distribuir una app como parte del proyecto, coloca su carpeta con `ciceron.json` en `paquetes/` y usa el empaquetador para generar el archivo que se importa desde **General**. Para Happy Birthday, usa `paquetes/happy-birthday` como carpeta de origen.
 
 ## Manifiesto de versión 1
 

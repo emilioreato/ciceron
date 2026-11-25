@@ -37,16 +37,16 @@ class VisualDialog(GlassDialog):
         box.addLayout(header)
         self.bubble = EffectSwitch('Burbuja', lambda enabled: self.toggle_lens('Burbuja', enabled))
         self.particles = EffectSwitch('Partículas', self.toggle_particles)
-        self.gel = EffectSwitch('Gelatina', lambda enabled: self.toggle_lens('Gelatina', enabled),
-                                'Sigue el cursor y se aplasta en los bordes de las ventanas.')
+        self.water = EffectSwitch('Estela de agua', lambda enabled: self.toggle_lens('Estela de agua', enabled),
+                                  'Deja un rastro refractivo al mover el cursor. Se desvanece al detenerte.')
         box.addWidget(self.bubble)
         box.addWidget(self.particles)
-        box.addWidget(self.gel)
+        box.addWidget(self.water)
         self.resize(232 if attached else 248, self.sizeHint().height())
         if self.floating:
             self.setTabOrder(self.bubble, self.particles)
-            self.setTabOrder(self.particles, self.gel)
-            self.setTabOrder(self.gel, dismiss)
+            self.setTabOrder(self.particles, self.water)
+            self.setTabOrder(self.water, dismiss)
             self.bubble.setFocus()
         self.sync()
 
@@ -71,7 +71,7 @@ class VisualDialog(GlassDialog):
         lens = getattr(app, '_ciceron_overlay', None)
         name = lens.effect_name if lens is not None and lens.isVisible() else None
         self.bubble.update_state(name == self.bubble.text())
-        self.gel.update_state(name == self.gel.text())
+        self.water.update_state(name == self.water.text())
         self.particles.update_state(bool(getattr(app, '_ciceron_particles', [])))
 
     def toggle_lens(self, name, enabled):
@@ -82,8 +82,8 @@ class VisualDialog(GlassDialog):
             app._ciceron_overlay = None
         if enabled:
             try:
-                if name == 'Gelatina':
-                    from desktop_gel import DesktopGel as Lens
+                if name == 'Estela de agua':
+                    from desktop_water import DesktopWaterTrail as Lens
                 else:
                     from gpu_lens import DesktopBubble as Lens
                 lens = Lens(dock_provider=self.dock_provider)
@@ -128,6 +128,10 @@ class EffectSwitch(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
+        if QApplication.instance().property('ciceronUIVersion') == 'v1':
+            painter.setBrush(QColor('#2db47b' if self.isChecked() else '#e5656c'))
+            painter.drawEllipse(QRectF(self.width() - 20, self.height() / 2 - 4, 8, 8))
+            return
         track = QRectF(self.width() - 43, (self.height() - 18) / 2, 30, 18)
         painter.setBrush(QColor('#237b52' if self.isChecked() else '#727985'))
         painter.drawRoundedRect(track, 9, 9)

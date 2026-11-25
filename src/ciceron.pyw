@@ -2,10 +2,10 @@
 import ctypes, datetime as dt, json, math, os, sys, time, winreg
 from ctypes import wintypes
 from _ctypes import COMError
-from app_identity import AppIdentity, file_icon_reference, resource_icon
+from app_identity import AppIdentity, BIRTHDAY_PACKAGE, NOTES_ID, file_icon_reference, resource_icon
 from app_paths import (application_root, data_root, development_mode, instance_suffix,
                        resolve_app_path, source_installation_root, stored_app_path, windows_appdata_root)
-from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, atomic_json, bundled_apps, fold_search
+from app_packages import PACKAGE_EXTENSIONS, PackageStore, app_tags, atomic_json, fold_search
 from browser_ui import BrowserDialog
 from center_ui import (UI_VERSIONS, AppCardIdentity, ClearCheckBox, clear_styles, CenterWindow,
                        ExpandableDialog, GlassDialog, InlineOptions, OptionalTimeField,
@@ -36,7 +36,7 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                time_enabled=False,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
-               dock_group_apps=True, dock_pins=(), assistant_enabled=False)
+               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False)
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE = 'Ciceron'
 STARTUP_ARGUMENT = '--inicio-silencioso'
@@ -374,6 +374,8 @@ class App:
             self.cfg['clarity'] = DEFAULT['clarity']
         if self.cfg['ui_version'] not in UI_VERSIONS:
             self.cfg['ui_version'] = DEFAULT['ui_version']
+        if self.cfg['dock_expand_mode'] not in ('click', 'hover'):
+            self.cfg['dock_expand_mode'] = DEFAULT['dock_expand_mode']
         pins = self.cfg['dock_pins']
         self.cfg['dock_pins'] = list(dict.fromkeys(pin for pin in pins[:256]
                                                   if isinstance(pin, str) and 0 < len(pin) <= 4096)
@@ -705,18 +707,6 @@ class App:
         actions = search.buttons
         self.import_button.setProperty('materialPart', True)
         actions.addWidget(self.import_button)
-        bundled = bundled_apps()
-        if bundled:
-            included = QPushButton('Apps incluidas')
-            included.setObjectName('heroAction')
-            included.setProperty('materialPart', True)
-            menu = QMenu(included)
-            for folder, spec in bundled:
-                title = spec['name'].replace('&', '&&')
-                menu.addAction(f"{title} · {spec['version']}",
-                               lambda checked=False, path=folder: self.import_package_files([path]))
-            included.setMenu(menu)
-            actions.addWidget(included)
         actions.addStretch(1)
         layout.addWidget(search)
         content.addWidget(self.banner)
@@ -725,7 +715,7 @@ class App:
         for key, title, description, tags in (
             ('clock', 'Timer y enfoque', '', ('temporizador', 'cuenta atrás', 'exámenes', 'productividad')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
-            ('effects', 'Gadgets', 'Burbuja, partículas y gelatina', ('Liquid Glass', 'lente', 'animación')),
+            ('effects', 'Gadgets', 'Burbuja, partículas y estela de agua', ('Liquid Glass', 'lente', 'animación')),
             ('calendar', 'Agenda', 'Eventos, cumpleaños y objetivo del Timer', ('almanaque', 'calendario', 'fechas')),
         ):
             detail = self.card(content, title, description,
@@ -802,6 +792,16 @@ class App:
         arrangement.currentIndexChanged.connect(lambda index: self.change_preference(
             'dock_group_apps', arrangement.itemData(index), arrangement))
         row('Aplicaciones en la barra', control=arrangement)
+        expansion = PreferenceBox()
+        self.dock_expand_control = expansion
+        expansion.setAccessibleName('Cómo desplegar las aplicaciones')
+        expansion.addItem('Clic · arriba de Ajustes', 'click')
+        expansion.addItem('Gesto · debajo de Ajustes', 'hover')
+        expansion.setCurrentIndex(expansion.findData(self.cfg['dock_expand_mode']))
+        expansion.setEnabled(self.cfg['dock_group_apps'])
+        expansion.currentIndexChanged.connect(lambda index: self.change_preference(
+            'dock_expand_mode', expansion.itemData(index), expansion))
+        row('Despliegue', control=expansion)
         content.addSpacing(4)
         add_section_heading(content, 'Experimental')
         assistant = ClearCheckBox()
@@ -964,7 +964,8 @@ class App:
         if key == 'include_in_captures':
             self.update_capture_preference()
             return
-        if key == 'dock_group_apps':
+        if key in ('dock_group_apps', 'dock_expand_mode'):
+            self.dock_expand_control.setEnabled(self.cfg['dock_group_apps'])
             self.refresh_dock()
             return
         if key == 'assistant_enabled':
@@ -1098,8 +1099,8 @@ class App:
         dock_apps = [item for item in self.library_apps()
                      if not item.get('package') or item['package']['dock']['visible']]
         pins = set(self.cfg['dock_pins'])
-        dock_apps.sort(key=lambda item: self.dock_app_key(item) not in pins)
-        signature = (self.cfg['dock_group_apps'], tuple(self.cfg['dock_pins']), self.cfg['assistant_enabled'],
+        signature = (self.cfg['dock_group_apps'], self.cfg['dock_expand_mode'], tuple(self.cfg['dock_pins']),
+                     self.cfg['assistant_enabled'],
                      tuple((entry['name'], entry['path'], entry.get('icon'),
                             (entry.get('package') or {}).get('dock')) for entry in dock_apps))
         if signature == self.dock_signature:
@@ -1108,17 +1109,28 @@ class App:
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
             ('Gadgets', 'lens', lambda: self.open_tool('effects')),
-            ('Agenda', 'calendar', lambda: self.open_tool('calendar')),
         ]
         if self.cfg['assistant_enabled']:
             entries.append(('Asistente', 'assistant', lambda: self.open_tool('assistant')))
-        primary_count = len(entries) + sum(self.dock_app_key(item) in pins for item in dock_apps)
+        featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
+        secondary = []
         for entry in dock_apps:
-            wheel = entry['package']['dock']['wheel'] if entry.get('package') else 'passthrough'
-            entries.append((entry['name'], self.app_icon(entry),
-                            lambda checked=False, item=entry: self.launch(item), wheel))
+            spec = entry.get('package')
+            wheel = spec['dock']['wheel'] if spec else 'passthrough'
+            button = (entry['name'], self.app_icon(entry), lambda checked=False, item=entry: self.launch(item), wheel)
+            if self.dock_app_key(entry) in pins:
+                entries.append(button)
+            elif spec and spec['id'] in featured:
+                featured[spec['id']].append(button)
+            else:
+                secondary.append(button)
+        primary_count = len(entries)
+        entries.extend(featured[NOTES_ID])
+        entries.extend(featured[BIRTHDAY_PACKAGE])
+        entries.append(('Agenda', 'calendar', lambda: self.open_tool('calendar')))
+        entries.extend(secondary)
         self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
-                              open_library=lambda: self.open_page('general'))
+                              expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'))
         self.dock_signature = signature
 
     @staticmethod
@@ -1760,8 +1772,6 @@ class App:
         spec = item.get('package')
         if spec:
             if confirm_uninstall(self.window, item['name']):
-                from notes_ui import NOTES_ID
-
                 if spec['id'] == NOTES_ID and not self.close_notes():
                     return
                 try:

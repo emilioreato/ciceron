@@ -19,10 +19,10 @@ Acerca el puntero a la pestaña del borde derecho para desplegar la barra. El en
 
 | Herramienta | Para qué sirve |
 | --- | --- |
-| **Miniapps** | Instala Happy Birthday desde **Apps incluidas** o elige un `.zip` o `.ciceron` desde **Importar app**. |
+| **Miniapps** | Elige un `.zip` o `.ciceron` desde **Importar app**. |
 | **Timer** | Configura una cuenta atrás y sus avisos desde la barra lateral. |
 | **Pausa Feed** | Activa, pausa y ajusta el bloqueo de la extensión del navegador. |
-| **Efectos de escritorio** | Activa la burbuja Liquid Glass o las partículas. |
+| **Gadgets** | Activa la burbuja Liquid Glass, las partículas o la estela de agua. |
 
 El menú **···** de cada miniapp permite exportarla o desinstalarla. [Guía de uso](LEEME.txt) · [Miniapps y datos](docs/paquetes-ciceron.md)
 

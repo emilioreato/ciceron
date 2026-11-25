@@ -2,6 +2,7 @@
 from ctypes import POINTER, byref, sizeof, wintypes
 import importlib.machinery
 import importlib.util
+from itertools import product
 from pathlib import Path
 import sys
 import time
@@ -20,6 +21,7 @@ from animation_timing import DisplayAnimation
 from center_ui import (AppCardIdentity, clear_styles, LibraryBanner, PreferenceBox, static_panel_title, stylesheet)
 from edge_dock import EdgeDock, tool_icon
 from gpu_lens import backdrop_is_dark, backdrop_is_light
+from visual_playground import EffectSwitch
 from windows_glass import (CapturePrivacy, MonitorWorkArea, bind, client_bounds, get_monitor_info,
                            monitor_from_window, user)
 
@@ -870,5 +872,86 @@ with (
         desktop.close()
 print('Apertura en Win32: primer fotograma de barra y panel sobre fondos blancos y negros.')
 
+
+for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
+    app.setProperty('ciceronUIVersion', version)
+    dock = EdgeDock(QIcon(), lambda: None)
+    dock.monochrome = version == 'v1'
+    dock.pure = version in ('v3', 'v4')
+    dock.set_glass(not dock.monochrome)
+    dock.set_entries([(str(i), 'clock', lambda: None) for i in range(9)], primary_count=3,
+                     group_apps=True, expand_mode=mode)
+    dock.show()
+    try:
+        with patch.object(dock, 'pointer_over_dock', return_value=True), patch.object(dock, 'prepare_layer'):
+            dock.progress = dock.transition_to = 1.0
+            dock.layout_icons()
+            app.processEvents()
+            viewport = client_bounds(int(dock.winId()))
+            compact = dock.capsule_height
+            assert dock.layer.isHidden() == dock.monochrome
+            below = QPoint(round(dock.optic_rect().center().x()), compact + 4)
+            assert dock.rect().contains(below) and not dock.mask().contains(below)
+            if not dock.monochrome:
+                frame = QImage(viewport[2], viewport[3], QImage.Format.Format_RGB32)
+                frame.fill(QColor('#294071'))
+                with QPainter(frame) as painter:
+                    cutoff = round(compact * viewport[3] / dock.height())
+                    painter.fillRect(0, cutoff, frame.width(), frame.height() - cutoff, QColor('#218de5'))
+                dock.layer.set_frame(frame, viewport, notify_parent=False)
+                dock.using_glass = True
+                dock.layer.grabFramebuffer()
+                fbo = dock.layer.defaultFramebufferObject()
+            dock.toggle_apps()
+            assert dock.apps_animation.running and dock.capsule_height == compact
+            dock.apps_animation.timer.stop()
+            for tick in (18, 52, 95, 149):
+                dock.apps_animation.curve.setCurrentTime(tick)
+                assert client_bounds(int(dock.winId())) == viewport, (version, mode, tick)
+                arrow_y = dock.handle.mapToGlobal(QPoint()).y() + dock.handle.arrow_path().elementAt(1).y
+                assert arrow_y == dock.screen.geometry().center().y(), (version, mode, tick)
+                assert dock.capsule_height > compact
+                assert dock.mask().contains(QPoint(round(dock.optic_rect().center().x()), dock.capsule_height - 12))
+                if dock.monochrome:
+                    pixels = dock.grab().toImage()
+                else:
+                    pixels = dock.layer.grabFramebuffer()
+                    assert dock.layer.defaultFramebufferObject() == fbo
+                    assert dock.layer.glass_mix == 1.0 and dock.layer.frame_bounds == viewport
+                scale = pixels.devicePixelRatio()
+                x = round((dock.optic_rect().right() - 8) * scale)
+                y = round((dock.capsule_height - 27) * scale)
+                pixel = pixels.pixelColor(x, y)
+                if dock.monochrome:
+                    assert pixel.name() == '#f7f7f7' and pixel.alpha() == 255, pixel
+                else:
+                    assert pixel.blue() - pixel.red() > 28 and pixel.alpha() > 100, (version, mode, tick, pixel)
+            dock.toggle_apps()
+            assert dock.apps_animation.target == compact and client_bounds(int(dock.winId())) == viewport
+    finally:
+        dock.shutdown()
+
+app.setProperty('ciceronUIVersion', 'v1')
+classic = QWidget()
+classic.setProperty('timerForm', True)
+classic.setStyleSheet(stylesheet(False, False, True))
+buttons = QHBoxLayout(classic)
+start = QPushButton('Empezar')
+start.setObjectName('primary')
+buttons.addWidget(start)
+effect = EffectSwitch('Burbuja', lambda _: None)
+buttons.addWidget(effect)
+classic.show()
+app.processEvents()
+assert start.palette().color(QPalette.ColorRole.ButtonText).name() == '#ffffff'
+start_image = start.grab().toImage()
+assert start_image.pixelColor(round(8 * start_image.devicePixelRatio()), start_image.height() // 2).name() == '#111111'
+pixels = effect.grab().toImage()
+scale = pixels.devicePixelRatio()
+assert pixels.pixelColor(round((effect.width() - 16) * scale), round(effect.height() / 2 * scale)).name() == '#e5656c'
+classic.close()
+app.setProperty('ciceronUIVersion', None)
+
+print('Extensión en Win32: superficie fija y material continuo en V1, V2, V3 y V4.')
 print('Captura: exclusión de flecha, visibilidad de barra y panel, y preferencia de Timer verificadas en Win32.')
 print(f'Vidrio: contraste mínimo {minimum:.2f}:1 en claro y oscuro contra blanco y negro.')

@@ -305,11 +305,12 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
 
 
 def timer_button_styles(scope='', *, dark=False, monochrome=False, pure=False, live=False):
+    if monochrome:
+        return ''
     root = (scope + ' ' if scope else '') + 'QWidget[timerForm="true"] '
     actions = [root + 'QPushButton' + role for role in ('', '#primary', '#quiet', '#destructive')]
     fill, ink, rim, hover, muted = (
         ('#343942', '#f5f6f8', '#626a78', '#494f5a', '#adb3bf') if dark else
-        ('#f1f1f1', '#222222', '#bcbcbc', '#dedede', '#666666') if monochrome else
         ('#e9eef5', '#222b38', '#b4becd', '#dce5f1', '#596575'))
     if pure:
         ink = '#ffffff' if dark else '#202020'
@@ -516,6 +517,8 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
             QPushButton#quiet:hover, QPushButton#more:hover, QPushButton#heroAction:hover,
             QPushButton#destructive:hover { background: #303030; border-color: #303030; }
             QFrame#centerTabs QPushButton#nav { color: #202020; background: transparent; }
+            QFrame#centerTabs QPushButton#nav { padding: 4px 8px; min-height: 22px; }
+            QPushButton#effectSwitch { padding-left: 11px; padding-right: 27px; }
             QFrame#centerTabs QPushButton#nav:checked {
                 color: #ffffff; background: #111111; border-color: #111111;
             }
