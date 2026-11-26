@@ -6,7 +6,7 @@ import subprocess
 import sys
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QLayout,
     QListWidgetItem, QMessageBox, QInputDialog, QLineEdit, QFrame, QWidget)
 from app_paths import application_root, development_mode
 import browser_bridge as bridge
@@ -64,7 +64,9 @@ class BrowserDialog(ExpandableDialog):
         self.sync_timer.setSingleShot(True)
         self.sync_timer.timeout.connect(self.refresh)
         self.finished.connect(self.sync_timer.stop)
-        box = self.primary_layout(8)
+        box = self.form = self.primary_layout(8)
+        self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.set_options_spacing(False)
         header = QHBoxLayout()
         header.setSpacing(14)
         title = static_panel_title('Bloqueo web')
@@ -109,7 +111,21 @@ class BrowserDialog(ExpandableDialog):
             self.toggle.setEnabled(False)
             QMessageBox.warning(self,'Configuración del navegador',f'No se pudo leer la configuración. No se sobrescribirá: {e}')
         self.refresh()
-        self.resize(340 if attached else 430, self.sizeHint().height())
+        width = 340 if attached else 430
+        self.resize(width, self.layout().totalHeightForWidth(width))
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth():
+            hint.setHeight(layout.totalHeightForWidth(self.width()))
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        if self.property('dockEmbedded') and not self.property('optionsExpanded'):
+            hint.setHeight(self.sizeHint().height())
+        return hint
 
     def open_options(self):
         if self.options is None:
@@ -120,7 +136,16 @@ class BrowserDialog(ExpandableDialog):
             self.options.setVisible(self.options.isHidden())
         expanded = not self.options.isHidden()
         self.options_button.setText('Ocultar opciones' if expanded else 'Opciones…')
+        self.set_options_spacing(expanded)
         self.resize_to_contents(expanded=expanded)
+
+    def set_options_spacing(self, expanded):
+        self.form.setContentsMargins(0, 0, 0, 8 if expanded else 0)
+        self.form.activate()
+        self.form.parentWidget().updateGeometry()
+        attached = self.property('dockEmbedded')
+        bottom = 14 if expanded else (9 if attached else 18)
+        self.layout().setContentsMargins(14, 14, 14, bottom)
 
     def build_options(self):
         section = InlineOptions(self, 'inlineOptions')
@@ -188,7 +213,7 @@ class BrowserDialog(ExpandableDialog):
         names = ', '.join(dict.fromkeys(item.get('browser', 'Navegador') for item in connected))
         requested = self.policy.get('enabled')
         states = [item.get('enabled') for item in connected]
-        active = requested if requested is not None else True in states
+        active = bool(connected) and (requested if requested is not None else True in states)
         state = 'Activado' if active else 'Desactivado'
         error = any(item.get('error') for item in connected)
         syncing = requested is not None and bool(connected) and any(current != requested for current in states)
@@ -200,7 +225,7 @@ class BrowserDialog(ExpandableDialog):
             connection = names
         else:
             connection = 'Sin navegador conectado'
-        has_state = requested is not None or any(current is not None for current in states)
+        has_state = not connected or requested is not None or any(current is not None for current in states)
         status = f'{state} · {connection}' if has_state else connection
         self.status.setText(status)
         protecting = active and bool(connected) and not (error or syncing or self.broken)

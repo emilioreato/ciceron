@@ -38,7 +38,7 @@ class VisualDialog(GlassDialog):
         self.bubble = EffectSwitch('Burbuja', lambda enabled: self.toggle_lens('Burbuja', enabled))
         self.particles = EffectSwitch('Partículas', self.toggle_particles)
         self.water = EffectSwitch('Estela de agua', lambda enabled: self.toggle_lens('Estela de agua', enabled),
-                                  'Deja un rastro refractivo al mover el cursor. Se desvanece al detenerte.')
+                                  'Soltá el clic sobre el agua para lanzar una onda. Mantenelo para darle más fuerza.')
         box.addWidget(self.bubble)
         box.addWidget(self.particles)
         box.addWidget(self.water)

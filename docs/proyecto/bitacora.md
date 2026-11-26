@@ -13,6 +13,10 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 26 de noviembre de 2026 · Gesto de despliegue de la barra
+
+La comparación conserva el primer rebaje, el compacto recortado y la flecha original. El recorte y la línea adicional se veían separados en modo oscuro. El diseño vigente recupera la mueca continua del primer rebaje con menos altura y una transición de luz en el mismo borde. [Variantes del despliegue](barra-despliegue.md)
+
 ### 24 de noviembre de 2026 · Base local del asistente
 
 Se habilitó una prueba opcional para separar consulta, nota y contexto elegido antes de integrar audio o IA remota. El cuaderno conserva las entradas locales y permite exportar una selección para continuar en otra aplicación. [Alcance implementado y fases de la propuesta](asistente-ia.md#base-experimental--24-de-noviembre-de-2026)

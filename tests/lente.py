@@ -8,74 +8,207 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from PySide6.QtCore import QPoint,QPointF,Qt,QTimer
 from PySide6.QtGui import QColor,QImage,QLinearGradient,QPainter,QPen
-from PySide6.QtWidgets import QApplication
-from desktop_water import DesktopWaterTrail, TRAIL_POINTS
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication,QWidget
+from desktop_water import CAPTURE_PAD, TILE_SIZE, DesktopWaterTrail
 from gpu_lens import DesktopBubble
 
 app=QApplication([])
 
 
-def check_water(center, texture):
+def check_water(center):
     water = DesktopWaterTrail()
-    path = [(center + QPoint(x, y)) for x, y in ((-145, 52), (-115, 51), (-81, 39), (-41, 19), (0, 0))]
+    path = [center + QPoint(x, y) for x, y in ((-145, 52), (-115, 50), (-82, 38), (-41, 19), (0, 0))]
     try:
-        with (
-            patch('desktop_water.QCursor') as cursor,
-            patch('gpu_lens.QCursor', cursor),
-            patch('desktop_water.perf_counter', return_value=100.0) as clock,
-        ):
+        with (patch('desktop_water.QCursor') as cursor,
+              patch('desktop_water.perf_counter', return_value=100.0) as clock,
+              patch('desktop_water.WaterCapture') as capture,
+              patch.object(water, 'primary_button_down', return_value=False) as button):
+            worker = capture.return_value
+            worker.latest = {}
             cursor.pos.return_value = path[0]
             water.start()
-            assert water.windowFlags() & Qt.WindowType.WindowTransparentForInput
-            assert not water.points and water.worker is None
             water.timer.stop()
-            water.frame, water.frame_dirty = texture, True
-            for point in path[1:]:
-                clock.return_value += .035
-                water.follow_cursor(point)
-            assert 5 < len(water.points) <= TRAIL_POINTS
-            assert water.points[-1][2] > water.points[0][2] * 2
-            assert water.points[-1][2] >= 23
-            gap = QPointF(center) - water.flow_head
-            assert 12 < hypot(gap.x(), gap.y()) <= water.MAX_LAG + .01
-            moving = water.grabFramebuffer()
-            density = moving.devicePixelRatio()
+            screen = app.primaryScreen()
+            canvas = water.canvases[screen]
+            assert canvas.windowFlags() & Qt.WindowType.WindowTransparentForInput
+            assert not water.strokes and water.worker is None
+            texture = QImage(canvas.width(), canvas.height(), QImage.Format.Format_RGBA8888)
+            texture.fill(QColor('#929292'))
+            canvas.synthetic = texture
+
+            def move(point, elapsed=.035):
+                clock.return_value += elapsed
+                cursor.pos.return_value = point
+                water.tick()
 
             def color_at(image, point):
-                local = point - water.pos()
+                local = point - canvas.pos()
+                density = image.devicePixelRatio()
                 return image.pixelColor(round(local.x() * density), round(local.y() * density))
 
-            for x, y, _, _ in water.points[1::2]:
-                assert color_at(moving, water.pos() + QPoint(round(x), round(y))).alpha() > 45
+            for point in path[1:]:
+                move(point)
+            assert len(water.strokes) >= 4
+            assert len(water.pulses) == 1
+            moving = canvas.grabFramebuffer()
+            for start, end in zip(path, path[1:]):
+                for step in range(11):
+                    point = start + (end - start) * (step / 10)
+                    assert color_at(moving, point).alpha() > 170
             assert color_at(moving, center + QPoint(-36, -37)).alpha() == 0
-            assert color_at(moving, center + QPoint(30, 0)).alpha() == 0
-            fringe = [pixel for y in range(moving.height()) for x in range(moving.width())
-                      if (pixel := moving.pixelColor(x, y)).alpha() > 60
-                      and abs(pixel.red() - pixel.blue()) > 45]
-            assert fringe, 'La estela debe separar el color en los bordes refractados.'
 
-            for _ in range(26):
-                clock.return_value += .02
-                water.follow_cursor(center)
-            assert (water.flow_head - QPointF(center)).manhattanLength() < 1.0
-            settled = water.grabFramebuffer()
-            clock.return_value += .48
-            water.follow_cursor(center)
-            tailing = water.grabFramebuffer()
-            assert 0 < color_at(tailing, center).alpha() < color_at(settled, center).alpha()
-            clock.return_value += water.LIFETIME
-            cursor.pos.return_value = center
-            worker = Mock()
-            water.worker, water.last_request = worker, object()
-            water.tick()
-            worker.submit.assert_called_once_with(None)
-            assert water.last_request is None and not water.points
-            assert color_at(water.grabFramebuffer(), center).alpha() == 0
-            water.follow_cursor(center + QPoint(water.MAX_JUMP + 12, 0))
-            assert not water.points, 'Un salto de cursor no debe dibujar una línea entre posiciones.'
+            old_point = path[2]
+            count = len(water.strokes)
+            move(center, 1.17)
+            assert len(water.strokes) == count
+            resting = canvas.grabFramebuffer()
+            assert 100 < color_at(resting, old_point).alpha() < color_at(moving, old_point).alpha()
+
+            # One move across several capture tiles to the same point the pointer actually reached.
+            far = QPoint(screen.geometry().right() - 36, center.y())
+            move(far, .028)
+            far_stroke = canvas.grabFramebuffer()
+            for x in range(center.x(), far.x() + 1, 3):
+                assert color_at(far_stroke, QPoint(x, center.y())).alpha() > 155, x
+            assert color_at(far_stroke, old_point).alpha() > 90
+            assert len(canvas.tiles) >= 3
+            assert all(max(w, h) <= round((TILE_SIZE + 2 * CAPTURE_PAD) * canvas.devicePixelRatioF())
+                       for _, _, w, h in worker.submit.call_args.args[0].values())
+            canvas.synthetic = None
+            pending = canvas.grabFramebuffer()
+            for x in range(center.x(), far.x() + 1, 3):
+                assert color_at(pending, QPoint(x, center.y())).alpha() >= 10, x
+            canvas.synthetic = texture
+
+            # A new stroke crossing older water changes the refraction.
+            assert water.pulses[-1].strength > .7
+            grid = QImage(canvas.width(), canvas.height(), QImage.Format.Format_RGBA8888)
+            grid.fill(QColor('#929292'))
+            with QPainter(grid) as painter:
+                for left in range(0, grid.width(), 10):
+                    painter.fillRect(left, 0, 4, grid.height(), QColor('#5d5d5d'))
+            canvas.synthetic = grid
+            move(far, .19)
+            ripples = canvas.grabFramebuffer()
+            spill_x = (center.x() + far.x()) // 2
+            assert any(color_at(far_stroke, QPoint(spill_x, center.y() + offset)).alpha() < 35
+                       and color_at(ripples, QPoint(spill_x, center.y() + offset)).alpha() > 120
+                       for offset in range(22, 43)), 'El agua depositada debe ensancharse con el cursor quieto.'
+            canvas.waves = []
+            still = canvas.grabFramebuffer()
+            old_water = [a + (b - a) * (step / 12) for a, b in zip(path, path[1:]) for step in range(13)]
+            assert any(abs(color_at(ripples, p).red() - color_at(still, p).red()) > 3
+                       for p in old_water), 'La onda tiene que modificar el agua depositada.'
+
+            move(center, .02)
+            button.return_value = True
+            move(center, .025)
+            click = water.held_click
+            assert click is not None and not any(pulse.from_click for pulse in water.pulses)
+            move(center, .35)
+            assert not any(pulse.from_click for pulse in water.pulses)
+            move(center, .60)
+            assert canvas.waves[-1][2] == 5.0 and water.click_charge(click, clock.return_value) == 1.0
+            button.return_value = False
+            move(center, .025)
+            charged = water.pulses[-1]
+            assert charged.charge == 1.0 and charged.strength > click.strength * 1.6
+            assert canvas.wave_widths[-1] > 29
+
+            move(center, water.CLICK_WAVE_INTERVAL + .01)
+            button.return_value = True
+            move(center, .025)
+            assert water.held_click is not None and water.pulses[-1] == charged
+            button.return_value = False
+            move(center, .08)
+            tap = water.pulses[-1]
+            assert tap.started == clock.return_value and tap.charge == 0.0 and tap.strength < charged.strength
+
+            # White lettering on dark glass keeps contrast, while the shoulder splits light.
+            letters = QImage(canvas.width(), canvas.height(), QImage.Format.Format_RGBA8888)
+            letters.fill(QColor('#181818'))
+            y = center.y() - canvas.y()
+            x = center.x() - canvas.x()
+            with QPainter(letters) as painter:
+                for row in range(-36, 36, 12):
+                    painter.fillRect(x - 12, y + row, 145, 6, QColor('#eeeeee'))
+            canvas.synthetic = letters
+            optical = canvas.grabFramebuffer()
+            assert color_at(optical, center + QPoint(45, 2)).green() - color_at(
+                optical, center + QPoint(45, 9)).green() > 100
+            fringes = [color_at(optical, center + QPoint(45, y)) for y in range(-30, 31)]
+            assert any(pixel.alpha() > 110 and abs(pixel.red() - pixel.blue()) > 25 for pixel in fringes)
+
+            move(center, water.LIFETIME + .1)
+            assert not water.strokes and not canvas.tiles
+            assert color_at(canvas.grabFramebuffer(), old_point).alpha() == 0
+            worker.submit.assert_called_with({})
+
+            # Parallel strokes with touching rims should make a connected surface.
+            now = clock.return_value
+            x, y = center.x(), center.y()
+            older = ((x - 55, y, 20.0, now - .88), (x + 55, y, 20.0, now - .88))
+            fresh = ((x - 55, y + 46, 20.0, now), (x + 55, y + 46, 20.0, now))
+            contact = center + QPoint(0, 25)
+            canvas.synthetic = texture
+            water.strokes.append(older)
+            canvas.tiles = water.visible_tiles(screen.geometry(), now)
+            before = color_at(canvas.grabFramebuffer(), contact).alpha()
+            water.strokes.append(fresh)
+            canvas.tiles = water.visible_tiles(screen.geometry(), now)
+            joined = color_at(canvas.grabFramebuffer(), contact).alpha()
+            assert before < 125 and joined > 171, (before, joined)
+            water.strokes.clear()
+            app.setProperty('captureMode', True)
+            water.update_capture_mode()
+            worker.close.assert_called_once()
+    finally:
+        app.setProperty('captureMode', False)
+        water.close()
+    assert not water.timer.isActive() and not water.canvases
+
+
+def check_native_water(center):
+    desktop = QWidget(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+    desktop.setGeometry(center.x() - 260, center.y() - 160, 520, 320)
+    desktop.setStyleSheet('background-color: rgb(74, 106, 141)')
+    desktop.show()
+    desktop.raise_()
+    QTest.qWait(45)
+    water = DesktopWaterTrail()
+    try:
+        with patch('desktop_water.QCursor') as cursor:
+            cursor.pos.return_value = center - QPoint(65, 0)
+            water.start()
+            cursor.pos.return_value = center + QPoint(45, 0)
+            canvas = water.canvases[app.primaryScreen()]
+            deadline = perf_counter() + 2
+            while not canvas.frames and perf_counter() < deadline:
+                QTest.qWait(16)
+            assert canvas.frames, 'Windows no entregó un fondo para la estela.'
+            point = (center - canvas.pos()) * canvas.devicePixelRatioF()
+            deadline = perf_counter() + 1
+            while True:
+                pixel = canvas.grabFramebuffer().pixelColor(point)
+                if pixel.alpha() > 140 and pixel.blue() > pixel.red() + 25:
+                    break
+                assert perf_counter() < deadline, pixel
+                QTest.qWait(24)
+            desktop.setStyleSheet('background-color: rgb(174, 106, 58)')
+            deadline = perf_counter() + 1
+            while perf_counter() < deadline:
+                QTest.qWait(24)
+                pixel = canvas.grabFramebuffer().pixelColor(point)
+                if pixel.red() > pixel.blue() + 25:
+                    break
+            assert pixel.red() > pixel.blue() + 25, 'El fondo refractado debe actualizarse bajo el agua quieta.'
+            worker = water.worker
+            water.close()
+            assert worker.closed.is_set() and not worker.thread.is_alive()
     finally:
         water.close()
-    assert not water.timer.isActive()
+        desktop.close()
 
 
 def run():
@@ -219,9 +352,10 @@ def run():
         resumed_worker = bubble.worker
         bubble.close()
         assert not bubble.timer.isActive() and resumed_worker.closed.is_set()
-        check_water(center, image)
+        check_water(center)
+        check_native_water(center)
         print('GPU: renderizado, bordes, gris neutro, seguimiento y cierre: correctos.')
-        print('Estela de agua: trayecto curvo, dispersión, desvanecimiento y pausa de captura verificados.')
+        print('Estela de agua: continuidad entre regiones, refracción, ondas, captura nativa y limpieza verificadas.')
         app.quit()
     except Exception:
         traceback.print_exc()

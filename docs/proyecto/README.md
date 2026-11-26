@@ -14,7 +14,7 @@ Esta página es un punto de partida basado en decisiones ya expresadas y en el c
 
 ## Barra y agenda compartida
 
-En **Ajustes → Barra lateral → Despliegue** puedes elegir abrir las aplicaciones con la cuadrícula, encima de Ajustes, o al posar el puntero en la marca debajo de Ajustes. Con el gesto, la primera app ocupa el lugar de la marca. Notas y Happy Birthday aparecen primero cuando están instaladas, seguidas de Agenda. Desde los tres puntos de cada app en Mis aplicaciones puedes fijarla a la barra principal. Si la pantalla tiene menos espacio, **Todas las aplicaciones** abre el catálogo. `Ctrl+K` abre su buscador desde el centro.
+En **Ajustes → Barra lateral → Despliegue** puedes elegir abrir las aplicaciones con la cuadrícula, encima de Ajustes, o al posar el puntero en el rebaje curvo de la base. Con el gesto, la primera app ocupa ese lugar y el grupo se repliega al retirar el puntero. Al pulsar una app principal, se repliegan las secundarias y se activa la app elegida. Notas y Happy Birthday aparecen primero cuando están instaladas, seguidas de Agenda. Desde los tres puntos de cada app en Mis aplicaciones puedes fijarla a la barra principal. Si la pantalla tiene menos espacio, **Todas las aplicaciones** abre el catálogo. `Ctrl+K` abre su buscador desde el centro.
 
 **Agenda** reúne los eventos personales, los cumpleaños, el objetivo activo del Timer y los aportes de otras apps. Puedes consultar hoy, los próximos días o una fecha del almanaque, copiar la lista y usar un evento como punto de partida para el Timer. [Contrato de calendario](../paquetes-ciceron.md#compartir-eventos-de-día-completo)
 

@@ -19,10 +19,17 @@ def indicator_color(dialog):
     return frame.pixelColor(frame.rect().center()).name()
 
 assert indicator_color(d) == '#e5656c'
+assert d.status.text() == 'Desactivado · Sin navegador conectado'
+assert d.toggle.text() == 'Activar'
+with patch.object(QInputDialog, 'getText') as ask_phrase:
+    d.toggle.click()
+    ask_phrase.assert_not_called()
+assert bridge.load_policy()['enabled'] is True
 with patch.object(bridge, 'sessions', return_value=[{'browser': 'Edge', 'enabled': True}]):
     d.refresh()
     assert indicator_color(d) == '#2db47b'
     assert d.status.text() == 'Activado · Edge'
+    assert d.toggle.text() == 'Desactivar'
 with patch.object(bridge, 'sessions', side_effect=[
         [{'browser': 'Edge', 'enabled': False}], [{'browser': 'Edge', 'enabled': True}]]) as sessions:
     d.refresh()
@@ -51,6 +58,7 @@ assert title_label.property('plainMaterial')
 assert title_label.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 assert panel.status.parentWidget().property('controlMaterial')
 assert panel.toggle.height() == panel.options_button.height() == 34
+assert panel.height() - panel.toggle.mapTo(panel, panel.toggle.rect().bottomLeft()).y() - 1 == 18
 assert abs(panel.toggle.width() - panel.options_button.width()) <= 1
 title = title_label.geometry()
 right_edge = panel.status_indicator.mapTo(panel, panel.status_indicator.rect().topRight()).x()
@@ -96,4 +104,10 @@ QTest.qWait(220)
 assert panel.size() == original_size and not section.isVisible()
 assert panel.status_indicator.geometry() == indicator
 panel.close()
+attached = BrowserDialog(attached=True)
+attached.show()
+app.processEvents()
+assert attached.height() - attached.toggle.mapTo(attached, attached.toggle.rect().bottomLeft()).y() - 1 == 9
+assert attached.minimumSizeHint().height() <= attached.height()
+attached.close()
 print('Bloqueo web: opciones y edición en el mismo panel, alineación y persistencia verificadas.')

@@ -1,222 +1,769 @@
-"""Refract the desktop through a short, fading ribbon behind the cursor."""
-from math import ceil, exp, floor, hypot, tau
+"""Render a continuous, refractive water stroke with sparse desktop capture."""
+from array import array
+from collections import defaultdict, deque
+from ctypes import c_int, c_short
+from math import ceil, floor, hypot, sin
+from threading import Event, Thread
 from time import perf_counter
+from typing import NamedTuple
 
 from OpenGL import GL
 from OpenGL.GL import shaders
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtCore import QObject, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPen, QSurfaceFormat
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication
 
-from gpu_lens import DesktopBubble, VERTEX, draw_lens_quad
+from animation_timing import display_period
+from gpu_lens import VERTEX, draw_lens_quad, make_lens_texture
+from windows_glass import BackdropCapture, apply_capture_affinity, bind, capture_mode, client_bounds, user
 
 
-TRAIL_POINTS = 14
-WATER_FRAGMENT = f'#version 120\n#define TRAIL_POINTS {TRAIL_POINTS}\n' + '''
+TILE_SIZE = 192
+CAPTURE_PAD = 44
+WAVE_COUNT = 6
+get_key_state = bind(user, 'GetAsyncKeyState', c_short, c_int)
+get_system_metrics = bind(user, 'GetSystemMetrics', c_int, c_int)
+WATER_FRAGMENT = f'#version 120\n#define WAVE_COUNT {WAVE_COUNT}\n' + '''
 uniform sampler2D backdrop;
-uniform vec4 sample_rect;
-uniform vec2 viewport;
-uniform float density;
-uniform float phase;
+uniform sampler2D segments;
+uniform vec4 draw_rect;
+uniform vec4 capture_rect;
 uniform int count;
-uniform vec4 trail[TRAIL_POINTS];
+uniform float segment_rows;
+uniform float backdrop_ready;
+uniform int wave_count;
+uniform vec4 waves[WAVE_COUNT];
+uniform float wave_widths[WAVE_COUNT];
 varying vec2 uv;
 
 void main() {
-    vec2 position = uv * viewport;
-    float nearest = 2.0;
-    float width = 1.0;
+    vec2 position = draw_rect.xy + uv * draw_rect.zw;
+    float nearest = 1.0e4;
+    float radius = 1.0;
     float opacity = 0.0;
-    vec2 offset = vec2(0.0);
-    vec2 flow = vec2(1.0, 0.0);
-    for (int i = 0; i < TRAIL_POINTS - 1; ++i) {
-        if (i >= count - 1) break;
-        vec4 a = trail[i];
-        vec4 b = trail[i + 1];
+    vec2 normal = vec2(0.0);
+    vec2 closest_direction = vec2(0.0);
+    float closest_life = 0.0;
+    float joined_edge = 1.0e4;
+    vec2 joined_normal = vec2(0.0);
+    // Small irregularities are fixed to the surface and match across capture tiles.
+    float contour = 0.85 * sin(dot(position, vec2(0.076, 0.108)))
+                  + 0.40 * sin(dot(position, vec2(0.152, -0.183)));
+    for (int i = 0; i < count; ++i) {
+        float row = (float(i) + 0.5) / segment_rows;
+        vec4 a = texture2D(segments, vec2(0.25, row));
+        vec4 b = texture2D(segments, vec2(0.75, row));
         vec2 axis = b.xy - a.xy;
-        float along = clamp(dot(position - a.xy, axis) / max(dot(axis, axis), 0.01), 0.0, 1.0);
+        float along = clamp(dot(position - a.xy, axis) / max(dot(axis, axis), 0.001), 0.0, 1.0);
         vec4 spine = mix(a, b, along);
+        if (spine.w <= 0.002) continue;
         vec2 delta = position - spine.xy;
-        float distance = length(delta) / spine.z;
-        if (distance <= nearest) {
-            nearest = distance;
-            width = spine.z;
-            opacity = spine.w;
-            offset = delta;
-            flow = normalize(axis);
+        float squared = dot(delta, delta);
+        if (squared >= (spine.z + 4.0) * (spine.z + 4.0)) continue;
+        float length_to_spine = sqrt(squared);
+        float edge = length_to_spine - spine.z + contour + 4.0 * (1.0 - smoothstep(0.03, 0.5, spine.w));
+        vec2 direction = delta / max(length_to_spine, 0.75);
+        opacity = max(opacity, spine.w * (1.0 - smoothstep(-1.50, 1.15, edge)));
+        // Two facing edges round into one meniscus. Weight the new connection by the
+        // thinner film so a nearly evaporated patch cannot pull the fresh edge outward.
+        float wet = min(spine.w, closest_life);
+        float contact = smoothstep(0.22, 0.85, 0.5 * (1.0 - dot(direction, closest_direction)))
+                      * (1.0 - smoothstep(0.0, 6.0, abs(edge - nearest)))
+                      * smoothstep(0.10, 0.68, wet);
+        if (contact > 0.0) {
+            float merged = min(edge, nearest) - 3.5 * contact;
+            vec2 facing = mix(closest_direction, direction, smoothstep(-6.0, 6.0, nearest - edge));
+            if (merged < joined_edge) {
+                joined_edge = merged;
+                joined_normal = facing;
+            }
+            opacity = max(opacity, wet * (1.0 - smoothstep(-1.50, 1.15, merged)));
+        }
+        // Blend normals at the joins so overlapping sections share an optical surface.
+        if (edge < nearest) {
+            normal = mix(direction, normal, 0.5 * (1.0 - smoothstep(0.0, 4.0, nearest - edge)));
+            nearest = edge;
+            radius = spine.z;
+            closest_direction = direction;
+            closest_life = spine.w;
+        } else {
+            normal = mix(normal, direction, 0.5 * (1.0 - smoothstep(0.0, 4.0, edge - nearest)));
         }
     }
-    float along_flow = dot(position - viewport * 0.5, flow) / density;
-    float ripple = sin(along_flow * 0.11 + phase);
-    float swell = 1.0 + 0.075 * ripple + 0.032 * sin(along_flow * 0.19 - phase * 0.7);
-    nearest /= swell;
-    if (nearest >= 1.07) {
+    if (opacity <= 0.001) {
         gl_FragColor = vec4(0.0);
         return;
     }
+    normal = mix(normal, joined_normal, smoothstep(0.0, 2.0, nearest - joined_edge));
+    nearest = min(nearest, joined_edge);
 
-    vec2 normal = offset / max(length(offset), 0.25);
-    float shoulder = smoothstep(0.24, 0.85, nearest);
-    float lip = smoothstep(0.65, 0.99, nearest);
-    float thickness = min(1.0, width / (17.0 * density));
-    vec2 bend = density * thickness * (normal * (7.6 * shoulder + 12.8 * lip)
-               + flow * ripple * (1.7 + 2.8 * shoulder));
-    vec2 pixel_uv = sample_rect.zw / viewport;
-    vec2 lookup = sample_rect.xy + (position - bend) * pixel_uv;
-    vec3 color = texture2D(backdrop, lookup).rgb;
-    // Dispersion skims the steep parts of the surface and leaves the center clear.
-    float prism = thickness * (0.19 * shoulder + 0.81 * lip);
-    vec2 fringe = normal * density * (1.2 + 8.2 * prism) * pixel_uv;
-    vec2 split = vec2(texture2D(backdrop, lookup - fringe).r,
-                      texture2D(backdrop, lookup + fringe).b);
-    color.rb += clamp(split - color.rb, -0.44, 0.44) * prism;
+    vec2 wave_slope = vec2(0.0);
+    for (int i = 0; i < WAVE_COUNT; ++i) {
+        if (i >= wave_count) break;
+        vec4 pulse = waves[i];
+        vec2 delta = position - pulse.xy;
+        float travel = length(delta);
+        float front = (travel - pulse.z) / wave_widths[i];
+        if (abs(front) > 2.8) continue;
+        // The derivative of a broad crest followed by a shallower trough.
+        // It changes the surface normal, so the background bends on both sides.
+        float wake = front + 1.10;
+        float slope = -2.2 * front * exp(-1.20 * front * front)
+                    + 0.67 * wake * exp(-0.95 * wake * wake);
+        wave_slope += delta / max(travel, 1.0) * slope * pulse.w;
+    }
+    float depth = max(0.0, -nearest);
+    float film = clamp(depth / radius, 0.0, 1.0);
+    float meniscus = 1.0 - smoothstep(0.05, 0.82, film);
+    wave_slope /= 1.0 + length(wave_slope) * 0.35;
+    vec2 slope = normal * meniscus * (0.76 + 0.22 * (1.0 - film))
+               + wave_slope * (0.42 + 0.17 * (1.0 - meniscus));
+    vec3 surface_normal = normalize(vec3(slope, 1.0));
+    float glancing = 1.0 - surface_normal.z;
+    float specular = pow(max(0.0, dot(surface_normal, normalize(vec3(-0.39, -0.46, 0.80)))), 11.0);
+    float reflection = clamp(glancing * (0.46 + specular * 0.96) + specular * 0.075, 0.0, 0.62);
+    vec3 sky = vec3(0.82, 0.91, 0.98);
+    if (backdrop_ready <= 0.0) {
+        // A newly reached tile can take a frame to arrive. Keep the wet contour visible.
+        float preview = opacity * (0.05 + reflection * 0.60);
+        gl_FragColor = vec4(sky * preview, preview);
+        return;
+    }
 
-    float light = clamp(0.46 - normal.y * 0.48 - normal.x * 0.18, 0.0, 1.0);
-    float edge = smoothstep(0.76, 0.98, nearest);
-    float rim = edge * (1.0 - smoothstep(0.97, 1.04, nearest));
-    float sheen = pow(max(ripple, 0.0), 6.0) * shoulder * (1.0 - edge);
-    float inner_rim = smoothstep(0.54, 0.75, nearest) * (1.0 - smoothstep(0.77, 0.92, nearest));
-    color *= 1.0 - edge * (1.0 - light) * 0.26;
-    color = mix(color, vec3(0.75, 0.95, 1.0), 0.035 + 0.24 * sheen * light);
-    color = mix(color, vec3(0.95, 0.99, 1.0), rim * (0.14 + 0.52 * light)
-                + inner_rim * light * (0.08 + 0.10 * ripple));
-    float coverage = 1.0 - smoothstep(width - 1.2, width + 0.35, nearest * width);
-    float alpha = coverage * opacity * (0.79 + 0.19 * rim);
-    gl_FragColor = vec4(color * alpha, alpha);
+    vec2 bend = slope * (11.0 + 7.0 * meniscus);
+    vec2 pixel = 1.0 / capture_rect.zw;
+    vec2 source = (position - capture_rect.xy) * pixel;
+    vec2 lookup = source - bend * pixel;
+    vec3 original = texture2D(backdrop, source).rgb;
+    vec3 clear = texture2D(backdrop, lookup).rgb;
+    vec2 prism = slope * (2.4 + 3.7 * meniscus) * pixel;
+    vec3 dispersed = vec3(texture2D(backdrop, lookup - prism).r, clear.g,
+                          texture2D(backdrop, lookup + prism * 1.16).b);
+    vec3 detail = abs(original - clear);
+    float contrast = max(detail.r, max(detail.g, detail.b));
+    float lettering = smoothstep(0.14, 0.78, contrast);
+    vec3 filtered = mix(clear, dispersed, (0.12 + 0.47 * meniscus) * (1.0 - 0.31 * lettering));
+    vec3 color = mix(filtered, original, lettering * (0.66 - 0.28 * meniscus));
+    color *= 1.0 - glancing * (1.0 - specular) * 0.43;
+    color = mix(color, sky, reflection);
+    float alpha = opacity * mix(0.05 + reflection * 0.60, 0.90, backdrop_ready);
+    gl_FragColor = vec4(mix(sky, color, backdrop_ready) * alpha, alpha);
 }
 '''
 
 
-class DesktopWaterTrail(DesktopBubble):
-    SIZE = 376
-    MARGIN = 32
-    SPACING = 12
-    REACH = 154
-    LIFETIME = 1.10
-    FADE_START = .12
-    FOLLOW_TIME = .088
-    MAX_LAG = 48
-    MAX_JUMP = 285
+class WaterWave(NamedTuple):
+    x: float
+    y: float
+    started: float
+    strength: float
+    from_click: bool = False
+    charge: float = 0.0
 
-    def __init__(self, dock_provider=None):
-        super().__init__(dock_provider)
+    @property
+    def lifetime(self):
+        return 1.42 + self.charge * .32 if self.from_click else .96
+
+
+class WaterCapture:
+    """Read only the boxes touched by water, using one native capture worker."""
+    def __init__(self):
+        self.wake = Event()
+        self.closed = Event()
+        self.request = {}
+        self.latest = {}
+        self.thread = Thread(target=self.run, name='Ciceron-Agua', daemon=True)
+        self.thread.start()
+
+    def submit(self, regions):
+        if regions != self.request:
+            self.request = regions
+            self.wake.set()
+
+    def close(self):
+        self.closed.set()
+        self.wake.set()
+        self.thread.join(timeout=1)
+
+    def run(self):
+        buffers = {}
+        try:
+            while not self.closed.is_set():
+                self.wake.clear()
+                started = perf_counter()
+                regions, previous = self.request, self.latest
+                sizes = {bounds[2:] for bounds in regions.values()}
+                for size in buffers.keys() - sizes:
+                    buffers.pop(size).close()
+                frames = {key: frame for key, frame in previous.items() if frame[0] == regions.get(key)}
+                self.latest = frames.copy()
+                for key in sorted(regions, key=frames.__contains__):
+                    if self.closed.is_set():
+                        return
+                    bounds = regions[key]
+                    size = bounds[2:]
+                    capture = buffers.get(size)
+                    if capture is None:
+                        capture = buffers[size] = BackdropCapture()
+                    pixels = capture.read_bgra(*bounds, include_layered=True)
+                    old = frames.get(key)
+                    if pixels is not None:
+                        frames[key] = old if old == (bounds, pixels) else (bounds, pixels)
+                        if old is None:
+                            self.latest = frames.copy()
+                self.latest = frames
+                if self.closed.is_set():
+                    return
+                self.wake.wait(max(.002, 1 / 60 - (perf_counter() - started)) if regions else None)
+        finally:
+            for capture in buffers.values():
+                capture.close()
+
+
+class WaterCanvas(QOpenGLWidget):
+    """A stable OpenGL window per monitor, drawing just the tiles with live strokes."""
+    def __init__(self, screen):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                         Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput |
+                         Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        fmt = QSurfaceFormat()
+        fmt.setVersion(2, 1)
+        fmt.setAlphaBufferSize(8)
+        fmt.setSwapInterval(0)
+        self.setFormat(fmt)
         self.setWindowTitle('Estela de agua de Cicerón')
-        self.setFixedSize(self.SIZE, self.SIZE)
-        self.last_pointer = self.pointer_screen = self.head = self.flow_head = None
-        self.samples = []
-        self.points = []
-        self.last_step = self.phase = 0.0
+        self.program = self.path_texture = None
+        self.path_rows = 0
+        self.gl_error = None
+        self.tiles = {}
+        self.frames = {}
+        self.images = {}
+        self.tile_arrival = {}
+        self.waves = []
+        self.wave_widths = []
+        self.patches = []
+        self.synthetic = None
+        self.winId()
+        self.windowHandle().setScreen(screen)
+        self.setGeometry(screen.geometry())
 
-    def compile_effect(self):
-        program = shaders.compileProgram(shaders.compileShader(VERTEX, GL.GL_VERTEX_SHADER),
-                                         shaders.compileShader(WATER_FRAGMENT, GL.GL_FRAGMENT_SHADER))
-        names = ('backdrop', 'sample_rect', 'viewport', 'density', 'phase', 'count', 'trail[0]')
-        return program, {name: GL.glGetUniformLocation(program, name) for name in names}
+    def initializeGL(self):
+        try:
+            self.program = shaders.compileProgram(shaders.compileShader(VERTEX, GL.GL_VERTEX_SHADER),
+                                                   shaders.compileShader(WATER_FRAGMENT, GL.GL_FRAGMENT_SHADER))
+            names = ('backdrop', 'segments', 'draw_rect', 'capture_rect', 'count', 'segment_rows',
+                     'backdrop_ready', 'wave_count', 'waves[0]', 'wave_widths[0]')
+            self.uniform = {name: GL.glGetUniformLocation(self.program, name) for name in names}
+            self.path_texture = make_lens_texture()
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_NEAREST)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_NEAREST)
+        except Exception as error:
+            self.gl_error = str(error)
 
-    def has_refractive_surface(self):
-        return bool(self.points)
+    def native_tiles(self, cells):
+        native = client_bounds(int(self.winId()))
+        if native is None:
+            return {}
+        x, y, width, height = native
+        sx, sy = width / self.width(), height / self.height()
+        regions = {}
+        for cell in cells:
+            rect = self.tile_rect(cell).adjusted(-CAPTURE_PAD, -CAPTURE_PAD, CAPTURE_PAD, CAPTURE_PAD)
+            rect = rect.intersected(self.rect())
+            left, top = round(rect.x() * sx), round(rect.y() * sy)
+            right, bottom = round((rect.x() + rect.width()) * sx), round((rect.y() + rect.height()) * sy)
+            regions[cell] = (x + left, y + top, right - left, bottom - top)
+        return regions
 
-    def follow_cursor(self, pointer=None):
-        pointer = QCursor.pos() if pointer is None else pointer
-        screen = QApplication.screenAt(pointer)
-        now = perf_counter()
-        previous = self.last_pointer
-        if (previous is None or screen != self.pointer_screen or screen is None
-                or hypot(pointer.x() - previous.x(), pointer.y() - previous.y()) > self.MAX_JUMP):
-            self.samples.clear()
-            self.head = None
-            self.flow_head = QPointF(pointer)
-        self.last_pointer, self.pointer_screen = pointer, screen
-        previous = self.flow_head
-        target = QPointF(pointer)
-        gap = target - previous
-        distance = hypot(gap.x(), gap.y())
-        dt = min(.050, max(0.0, now - self.last_step))
-        remaining = min(self.MAX_LAG, distance * exp(-dt / self.FOLLOW_TIME))
-        self.flow_head = target - gap * (remaining / distance) if remaining >= .85 else target
-        since = now - self.LIFETIME
-        self.samples = [(point, stamp) for point, stamp in self.samples if stamp > since]
-        reference = self.head[0] if self.head is not None else previous
-        travel = self.flow_head - reference
-        if hypot(travel.x(), travel.y()) >= .8:
-            if not self.samples:
-                self.samples.append((reference, max(self.last_step, now - .04)))
-            start, stamp = self.samples[-1]
-            delta = self.flow_head - start
-            length = hypot(delta.x(), delta.y())
-            for index in range(1, int(length / self.SPACING) + 1):
-                ratio = index * self.SPACING / length
-                self.samples.append((start + delta * ratio, stamp + (now - stamp) * ratio))
-            self.samples = self.samples[-TRAIL_POINTS:]
-            self.head = self.flow_head, now
-        self.last_step = now
-        self.phase = now % 20 * (8 * tau / 20)
-        position = self.flow_head.toPoint() - QPoint(self.SIZE // 2, self.SIZE // 2)
-        if position != self.pos():
-            self.move(position)
-        points = self.visible_points(now)
-        if points or self.points:
-            self.points = points
-            self.update()
+    def tile_rect(self, cell):
+        x, y = cell
+        return QRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE).intersected(self.rect())
 
-    def visible_points(self, now):
-        if self.head is None or now - self.head[1] >= self.LIFETIME:
-            return []
-        head, newest = self.head
-        path = [(head, newest, 0.0)]
-        span = 0.0
-        for point, stamp in reversed(self.samples):
-            if len(path) == TRAIL_POINTS or hypot(point.x() - head.x(), point.y() - head.y()) > self.REACH:
-                break
-            delta = point - path[-1][0]
-            distance = hypot(delta.x(), delta.y())
-            if distance < .4:
-                continue
-            span += distance
-            path.append((point, stamp, span))
-        if span < 8:
-            return []
-        points = []
-        origin = self.pos()
-        for point, stamp, distance in reversed(path):
-            fade = min(1.0, max(0.0, (now - stamp - self.FADE_START) / (self.LIFETIME - self.FADE_START)))
-            life = 1 - fade * fade * (3 - 2 * fade)
-            along = distance / span
-            radius = (4.0 + 21.0 * (1 - .86 * along)) * (.55 + .45 * life)
-            opacity = life * (1 - .60 * along ** 1.3)
-            points.append((point.x() - origin.x(), point.y() - origin.y(), radius, opacity))
-        return points
+    def texture_for(self, cell, draw):
+        if self.synthetic is not None:
+            rect = self.rect()
+            image = self.synthetic
+            frame = image
+        else:
+            frame = self.frames.get(cell)
+            if frame is None:
+                return None
+            (_, _, width, height), raw = frame
+            rect = draw.adjusted(-CAPTURE_PAD, -CAPTURE_PAD, CAPTURE_PAD, CAPTURE_PAD).intersected(self.rect())
+        global_rect = rect.translated(self.pos())
+        patches = tuple(patch for patch in self.patches if patch[0].intersects(global_rect))
+        entry = self.images.get(cell)
+        if entry is not None and entry[1] is frame and entry[2] == patches:
+            return entry[0], rect
+        texture = entry[0] if entry is not None else make_lens_texture()
+        if self.synthetic is None:
+            image = QImage(raw, width, height, width * 4, QImage.Format.Format_RGB32)
+        if patches:
+            image = image.convertToFormat(QImage.Format.Format_RGB32)
+            with QPainter(image) as painter:
+                painter.scale(image.width() / rect.width(), image.height() / rect.height())
+                for area, patch in patches:
+                    painter.drawImage(QRectF(area.translated(-global_rect.topLeft())), patch)
+        source_format = GL.GL_RGBA if image.format() == QImage.Format.Format_RGBA8888 else GL.GL_BGRA
+        GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, image.width(), image.height(), 0,
+                        source_format, GL.GL_UNSIGNED_BYTE, image.constBits())
+        self.images[cell] = texture, frame, patches
+        return texture, rect
 
-    def draw_effect(self, _pixel_width, sample_rect):
+    def upload_segments(self, segments):
+        if len(segments) > self.path_rows:
+            self.path_rows = max(16, 1 << (len(segments) - 1).bit_length())
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA32F, 2, self.path_rows, 0,
+                            GL.GL_RGBA, GL.GL_FLOAT, None)
+        data = array('f', (value for segment in segments for point in segment for value in point))
+        GL.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, 2, len(segments),
+                           GL.GL_RGBA, GL.GL_FLOAT, data.tobytes())
+        GL.glUniform1i(self.uniform['count'], len(segments))
+        GL.glUniform1f(self.uniform['segment_rows'], self.path_rows)
+
+    def stroke_bounds(self, tile, segments):
+        points = [point for segment in segments for point in segment]
+        left = floor(min(x - radius - 4 for x, _, radius, _ in points))
+        top = floor(min(y - radius - 4 for _, y, radius, _ in points))
+        right = ceil(max(x + radius + 4 for x, _, radius, _ in points))
+        bottom = ceil(max(y + radius + 4 for _, y, radius, _ in points))
+        return tile.intersected(QRect(left, top, right - left, bottom - top))
+
+    def paintGL(self):
+        GL.glClearColor(0, 0, 0, 0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        stale = self.images.keys() - self.tiles.keys()
+        if stale:
+            GL.glDeleteTextures([self.images.pop(cell)[0] for cell in stale])
+            for cell in stale:
+                self.tile_arrival.pop(cell, None)
+        if self.program is None or not self.tiles:
+            return
+        if capture_mode() and self.synthetic is None:
+            self.paint_capture_preview()
+            return
+
         density = self.devicePixelRatioF()
-        width, height = round(self.width() * density), round(self.height() * density)
-        points = [(x * density, y * density, radius * density, alpha) for x, y, radius, alpha in self.points]
-        left = max(0, floor(min(x - 1.14 * radius for x, _, radius, _ in points)) - 2)
-        right = min(width, ceil(max(x + 1.14 * radius for x, _, radius, _ in points)) + 2)
-        top = max(0, floor(min(y - 1.14 * radius for _, y, radius, _ in points)) - 2)
-        bottom = min(height, ceil(max(y + 1.14 * radius for _, y, radius, _ in points)) + 2)
-        GL.glEnable(GL.GL_SCISSOR_TEST)
-        GL.glScissor(left, height - bottom, right - left, bottom - top)
+        full_width, full_height = round(self.width() * density), round(self.height() * density)
+        GL.glDisable(GL.GL_BLEND)
         GL.glUseProgram(self.program)
+        now = perf_counter()
         try:
             GL.glUniform1i(self.uniform['backdrop'], 0)
-            GL.glUniform4f(self.uniform['sample_rect'], *sample_rect)
-            GL.glUniform2f(self.uniform['viewport'], width, height)
-            GL.glUniform1f(self.uniform['density'], density)
-            GL.glUniform1f(self.uniform['phase'], self.phase)
-            GL.glUniform1i(self.uniform['count'], len(points))
-            GL.glUniform4fv(self.uniform['trail[0]'], len(points), [value for point in points for value in point])
-            draw_lens_quad()
+            GL.glUniform1i(self.uniform['segments'], 1)
+            GL.glUniform1i(self.uniform['wave_count'], len(self.waves))
+            if self.waves:
+                GL.glUniform4fv(self.uniform['waves[0]'], len(self.waves),
+                                [value for wave in self.waves for value in wave])
+                GL.glUniform1fv(self.uniform['wave_widths[0]'], len(self.waves), self.wave_widths)
+            for cell, segments in self.tiles.items():
+                tile = self.tile_rect(cell)
+                draw = self.stroke_bounds(tile, segments)
+                if draw.isEmpty():
+                    continue
+                backdrop = self.texture_for(cell, tile)
+                if backdrop is None:
+                    texture, capture, readiness = 0, tile, 0.0
+                    self.tile_arrival.pop(cell, None)
+                else:
+                    texture, capture = backdrop
+                    arrival = self.tile_arrival.setdefault(cell, now)
+                    readiness = 1.0 if self.synthetic is not None else min(1.0, (now - arrival) / .055)
+                GL.glUniform4f(self.uniform['draw_rect'], *draw.getRect())
+                GL.glUniform4f(self.uniform['capture_rect'], *capture.getRect())
+                GL.glUniform1f(self.uniform['backdrop_ready'], readiness)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+                GL.glActiveTexture(GL.GL_TEXTURE1)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, self.path_texture)
+                self.upload_segments(segments)
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                l, t = round(draw.x() * density), round(draw.y() * density)
+                r = round((draw.x() + draw.width()) * density)
+                b = round((draw.y() + draw.height()) * density)
+                GL.glViewport(l, full_height - b, r - l, b - t)
+                draw_lens_quad()
         finally:
             GL.glUseProgram(0)
-            GL.glDisable(GL.GL_SCISSOR_TEST)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glViewport(0, 0, full_width, full_height)
 
     def paint_capture_preview(self):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            for first, second in zip(self.points, self.points[1:]):
-                x, y, radius, alpha = second
-                pen = QPen(QColor(183, 226, 243, round(145 * alpha)), radius * 2,
-                           Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen)
-                painter.drawLine(QPointF(*first[:2]), QPointF(x, y))
+            for cell, segments in self.tiles.items():
+                painter.setClipRect(self.tile_rect(cell))
+                for a, b in segments:
+                    pen = QPen(QColor(176, 223, 245, round(55 * (a[3] + b[3]) / 2)),
+                               a[2] + b[2], Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                    painter.setPen(pen)
+                    painter.drawLine(QPointF(*a[:2]), QPointF(*b[:2]))
+
+    def closeEvent(self, event):
+        if self.isValid():
+            self.makeCurrent()
+            textures = [entry[0] for entry in self.images.values()]
+            if self.path_texture is not None:
+                textures.append(self.path_texture)
+            if textures:
+                GL.glDeleteTextures(textures)
+            if self.program is not None:
+                GL.glDeleteProgram(self.program)
+            self.doneCurrent()
+        self.path_texture = self.program = None
+        self.path_rows = 0
+        self.images.clear()
+        self.tile_arrival.clear()
+        self.frames = {}
+        super().closeEvent(event)
+
+
+class DesktopWaterTrail(QObject):
+    LIFETIME = 3.7
+    FADE_START = .55
+    IDLE_BREAK = .16
+    MOVE_WAVE_INTERVAL = .38
+    MOVE_WAVE_DISTANCE = 105
+    CLICK_WAVE_INTERVAL = .28
+    HOLD_START = .21
+    FULL_CHARGE = .92
+    BASE_RADIUS = 21.0
+    SPREAD_TIME = .80
+
+    def __init__(self, dock_provider=None):
+        super().__init__()
+        self.dock_provider = dock_provider
+        self.canvases = {}
+        self.worker = None
+        self.strokes = deque()
+        self.pulses = deque(maxlen=WAVE_COUNT)
+        self.last_point = None
+        self.last_motion = None
+        self.distance = 0.0
+        self.last_wave_distance = 0.0
+        self.last_move_wave = self.last_click_wave = -float('inf')
+        self.button_down = False
+        self.held_click = None
+        self.next_frame = self.next_patch = 0.0
+        self.patches = []
+        self.active = False
+        self.timer = QTimer(self, interval=8, timerType=Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+
+    def start(self):
+        pointer = QCursor.pos()
+        screen = QApplication.screenAt(pointer) or QApplication.primaryScreen()
+        self.active = True
+        try:
+            self.open_canvas(screen)
+        except (OSError, RuntimeError):
+            self.close()
+            raise
+        self.last_point = (pointer.x(), pointer.y(), self.BASE_RADIUS, perf_counter())
+        self.button_down = self.primary_button_down()
+        self.timer.start()
+
+    def isVisible(self):
+        return self.active
+
+    def close(self):
+        self.active = False
+        self.timer.stop()
+        self.stop_capture()
+        for canvas in self.canvases.values():
+            canvas.close()
+            canvas.deleteLater()
+        self.canvases.clear()
+        self.strokes.clear()
+        self.pulses.clear()
+        self.last_point = self.last_motion = None
+        self.held_click = None
+        self.patches.clear()
+
+    def open_canvas(self, screen):
+        canvas = WaterCanvas(screen)
+        if not apply_capture_affinity(canvas, live=not capture_mode()) and not capture_mode():
+            canvas.close()
+            canvas.deleteLater()
+            raise RuntimeError('Windows no permitió excluir la estela de su propia captura.')
+        canvas.show()
+        if not canvas.isValid() or canvas.gl_error:
+            reason = canvas.gl_error or 'No se pudo iniciar la aceleración gráfica de la estela.'
+            canvas.close()
+            canvas.deleteLater()
+            raise RuntimeError(reason)
+        self.canvases[screen] = canvas
+        return canvas
+
+    def stop_capture(self):
+        if self.worker is not None:
+            self.worker.close()
+            self.worker = None
+
+    def update_capture_mode(self):
+        self.stop_capture()
+        self.last_point = self.last_motion = None
+        self.held_click = None
+        self.button_down = self.primary_button_down()
+        self.next_patch = 0.0
+        for canvas in self.canvases.values():
+            if not apply_capture_affinity(canvas, live=not capture_mode()) and not capture_mode():
+                self.close()
+                return
+            canvas.frames = {}
+            canvas.patches = []
+            canvas.tile_arrival.clear()
+            canvas.update()
+
+    @staticmethod
+    def primary_button_down():
+        # Inspect the physical button without a hook or an input-grabbing window.
+        button = 2 if get_system_metrics(23) else 1  # SM_SWAPBUTTON, VK_RBUTTON, VK_LBUTTON
+        return bool(get_key_state(button) & 0x8000)
+
+    def poll_click(self, pointer, now):
+        down = self.primary_button_down()
+        pressed = down and not self.button_down
+        self.button_down = down
+        held = self.held_click
+        if held is not None:
+            if hypot(pointer.x() - held.x, pointer.y() - held.y) > 34:
+                self.held_click = None
+            elif not down:
+                self.held_click = None
+                charge = self.click_charge(held, now)
+                if self.touches_water(held.x, held.y, now):
+                    self.pulses.append(WaterWave(held.x, held.y, now, 1.66 + 1.12 * charge,
+                                                 from_click=True, charge=charge))
+                    self.last_click_wave = now
+        if (pressed and now - self.last_click_wave >= self.CLICK_WAVE_INTERVAL
+                and self.touches_water(pointer.x(), pointer.y(), now)):
+            if self.pulses and not self.pulses[-1].from_click and now - self.pulses[-1].started < .10:
+                self.pulses.pop()
+            self.held_click = WaterWave(pointer.x(), pointer.y(), now, 1.66, from_click=True)
+
+    def touches_water(self, px, py, now):
+        for a, b in reversed(self.strokes):
+            if now - b[3] >= self.LIFETIME - .4:
+                break
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            x, y = px - a[0], py - a[1]
+            t = max(0.0, min(1.0, (x * dx + y * dy) / (dx * dx + dy * dy)))
+            radius_a, _ = self.surface_state(a[2], now - a[3])
+            radius_b, _ = self.surface_state(b[2], now - b[3])
+            radius = radius_a + (radius_b - radius_a) * t
+            if hypot(x - dx * t, y - dy * t) <= radius + 14:
+                return True
+        return False
+
+    def click_charge(self, held, now):
+        fraction = min(1.0, max(0.0, (now - held.started - self.HOLD_START) / (self.FULL_CHARGE - self.HOLD_START)))
+        return fraction * fraction * (3.0 - 2.0 * fraction)
+
+    def follow_cursor(self, pointer, now):
+        # Expiration is time-based. Even a single fast jump deposits its full path.
+        while self.strokes and now - self.strokes[0][1][3] >= self.LIFETIME:
+            self.strokes.popleft()
+        self.pulses = deque((wave for wave in self.pulses if now - wave.started < wave.lifetime), maxlen=WAVE_COUNT)
+        if self.last_point is None:
+            self.last_point = (pointer.x(), pointer.y(), self.BASE_RADIUS, now)
+            return
+        x, y, width, stamp = self.last_point
+        dx, dy = pointer.x() - x, pointer.y() - y
+        travel = hypot(dx, dy)
+        if travel < 1.8:
+            return
+        fresh = self.last_motion is None or now - self.last_motion > self.IDLE_BREAK
+        dt = max(.008, min(.05, now - stamp))
+        force = min(1.0, travel / (dt * 1250))
+        target_width = self.BASE_RADIUS + 8.0 * force + 2.2 * sin((self.distance + travel) / 46.0)
+        end_width = width + (target_width - width) * min(1.0, travel / 44)
+        first = (x, y, width, now - dt if fresh else stamp)
+        if (now - self.last_move_wave >= self.MOVE_WAVE_INTERVAL and
+                self.held_click is None and
+                now - self.last_click_wave >= self.CLICK_WAVE_INTERVAL and
+                (fresh or self.distance + travel - self.last_wave_distance >= self.MOVE_WAVE_DISTANCE)):
+            impact = self.find_impact(first, end_width, dx, dy, travel, now)
+            if impact is None:
+                impact = x + dx * .66, y + dy * .66
+                strength = .22 + .34 * force
+            else:
+                strength = .67 + .22 * force
+            self.pulses.append(WaterWave(*impact, now, strength))
+            self.last_move_wave = now
+            self.last_wave_distance = self.distance + travel
+        # Short pieces keep the spatial bins small, with exact shared endpoints.
+        sections = ceil(travel / 74)
+        for index in range(1, sections + 1):
+            t = index / sections
+            end = (x + dx * t, y + dy * t, width + (end_width - width) * t, now - dt * (1 - t))
+            self.strokes.append((first, end))
+            first = end
+        self.last_point = first
+        self.last_motion = now
+        self.distance += travel
+
+    def find_impact(self, start, end_width, dx, dy, travel, now):
+        for old_start, old_end in reversed(self.strokes):
+            if not .24 <= now - old_end[3] <= self.LIFETIME - .4:
+                continue
+            ax, ay = old_start[:2]
+            bx, by = old_end[:2]
+            sx, sy = bx - ax, by - ay
+            cross = dx * sy - dy * sx
+            if abs(cross) > .001:
+                rx, ry = ax - start[0], ay - start[1]
+                along = (rx * sy - ry * sx) / cross
+                other = (rx * dy - ry * dx) / cross
+                if 0 <= along <= 1 and 0 <= other <= 1:
+                    return start[0] + along * dx, start[1] + along * dy
+            for old in (old_end, old_start):
+                x, y = old[:2]
+                t = max(0.0, min(1.0, ((x - start[0]) * dx + (y - start[1]) * dy) / (travel * travel)))
+                px, py = start[0] + t * dx, start[1] + t * dy
+                old_radius, _ = self.surface_state(old[2], now - old[3])
+                new_radius = start[2] + (end_width - start[2]) * t
+                if hypot(x - px, y - py) <= old_radius + new_radius:
+                    return px, py
+            for px, py, radius in (start[:3], (start[0] + dx, start[1] + dy, end_width)):
+                t = max(0.0, min(1.0, ((px - ax) * sx + (py - ay) * sy) / (sx * sx + sy * sy)))
+                old_radius, _ = self.surface_state(old_start[2] + (old_end[2] - old_start[2]) * t,
+                                                 now - (old_start[3] + (old_end[3] - old_start[3]) * t))
+                if hypot(px - ax - t * sx, py - ay - t * sy) <= old_radius + radius:
+                    return px, py
+        return None
+
+    def surface_state(self, radius, age):
+        spread = min(1.0, max(0.0, age / self.SPREAD_TIME))
+        spill = 1.0 - (1.0 - spread) ** 2
+        fade = min(1.0, max(0.0, (age - self.FADE_START) / (self.LIFETIME - self.FADE_START)))
+        life = 1.0 - fade * fade * (3.0 - 2.0 * fade)
+        return radius * (1.0 + .22 * spill) * (.76 + .24 * life), life
+
+    def visible_tiles(self, screen_rect, now):
+        tiles = defaultdict(list)
+        for a, b in self.strokes:
+            vertices = []
+            for x, y, width, stamp in (a, b):
+                radius, life = self.surface_state(width, now - stamp)
+                vertices.append((x - screen_rect.x(), y - screen_rect.y(), radius, life))
+            first, last = vertices
+            extent = max(first[2], last[2]) + 4
+            left = max(0.0, min(first[0], last[0]) - extent)
+            right = min(screen_rect.width(), max(first[0], last[0]) + extent)
+            top = max(0.0, min(first[1], last[1]) - extent)
+            bottom = min(screen_rect.height(), max(first[1], last[1]) + extent)
+            if left >= right or top >= bottom:
+                continue
+            for row in range(floor(top / TILE_SIZE), ceil(bottom / TILE_SIZE)):
+                for col in range(floor(left / TILE_SIZE), ceil(right / TILE_SIZE)):
+                    tiles[col, row].append((first, last))
+        return tiles
+
+    def update_patches(self, now, active):
+        if now < self.next_patch:
+            return
+        self.next_patch = now + .05
+        dock = self.dock_provider() if self.dock_provider is not None else None
+        self.patches = []
+        if dock is None:
+            return
+        for window in dock.excluded_glass_windows():
+            visible = QRect()
+            for canvas in active:
+                for cell in canvas.tiles:
+                    rect = canvas.tile_rect(cell).adjusted(-CAPTURE_PAD, -CAPTURE_PAD, CAPTURE_PAD, CAPTURE_PAD)
+                    rect = rect.translated(canvas.pos()).intersected(window.geometry())
+                    visible = visible.united(rect)
+            if not visible.isEmpty():
+                patch = dock.lens_snapshot(window, visible)
+                if not patch.isNull():
+                    self.patches.append((visible, patch))
+
+    def tick(self):
+        now = perf_counter()
+        pointer = QCursor.pos()
+        if not capture_mode():
+            self.follow_cursor(pointer, now)
+            self.poll_click(pointer, now)
+        if now < self.next_frame:
+            return
+        screens = QApplication.screens()
+        for screen in self.canvases.keys() - set(screens):
+            canvas = self.canvases.pop(screen)
+            canvas.close()
+            canvas.deleteLater()
+
+        active = {}
+        regions = {}
+        preview = capture_mode()
+        for screen in screens:
+            rect = screen.geometry()
+            tiles = self.visible_tiles(rect, now)
+            canvas = self.canvases.get(screen)
+            if not tiles and canvas is None:
+                continue
+            if canvas is None:
+                try:
+                    canvas = self.open_canvas(screen)
+                except (OSError, RuntimeError):
+                    self.close()
+                    return
+            elif canvas.geometry() != rect:
+                canvas.setGeometry(rect)
+            if tiles or canvas.tiles:
+                canvas.tiles = tiles
+                if not tiles:
+                    canvas.frames.clear()
+                    canvas.patches = []
+                waves, widths = [], []
+                held = self.held_click
+                charge = self.click_charge(held, now) if held is not None else 0.0
+                pulses = list(self.pulses)[-(WAVE_COUNT - 1):] if charge else self.pulses
+                for wave in pulses:
+                    age = now - wave.started
+                    remaining = max(0.0, 1.0 - age / wave.lifetime)
+                    speed = 187 + wave.charge * 35 if wave.from_click else 125
+                    waves.append((wave.x - rect.x(), wave.y - rect.y(), 5.0 + age * speed,
+                                  wave.strength * remaining ** 1.25))
+                    widths.append((19 + wave.charge * 12 if wave.from_click else 12) + age * 9)
+                if charge:
+                    waves.append((held.x - rect.x(), held.y - rect.y(), 5.0, .62 * charge))
+                    widths.append(12 + 7 * charge)
+                canvas.waves, canvas.wave_widths = waves, widths
+                canvas.update()
+            if tiles:
+                active[screen] = canvas
+                if not preview:
+                    local = pointer - rect.topLeft()
+                    column, row = local.x() // TILE_SIZE, local.y() // TILE_SIZE
+                    cells = set(tiles)
+                    if rect.contains(pointer) and self.last_motion is not None and now - self.last_motion < .09:
+                        # Warm the next tile before the contour reaches the boundary.
+                        x, y = local.x() % TILE_SIZE, local.y() % TILE_SIZE
+                        for dx, dy, distance in ((-1, 0, x), (1, 0, TILE_SIZE - x),
+                                                  (0, -1, y), (0, 1, TILE_SIZE - y)):
+                            neighbor = column + dx, row + dy
+                            if distance < CAPTURE_PAD + 10 and not canvas.tile_rect(neighbor).isEmpty():
+                                cells.add(neighbor)
+                    tiles_to_read = canvas.native_tiles(cells)
+                    for cell in sorted(tiles_to_read, key=lambda pos: abs(pos[0] - column) + abs(pos[1] - row)):
+                        regions[screen, cell] = tiles_to_read[cell]
+
+        if regions and self.worker is None:
+            self.worker = WaterCapture()
+        if self.worker is not None:
+            self.worker.submit(regions)
+            frames = self.worker.latest
+            self.update_patches(now, active.values())
+            for screen, canvas in active.items():
+                native = {(cell): region for (owner, cell), region in regions.items() if owner == screen}
+                canvas.frames = {cell: frame for cell, bounds in native.items()
+                                 if (frame := frames.get((screen, cell))) is not None and frame[0] == bounds}
+                canvas.patches = self.patches
+
+        period = min((display_period(screen) for screen in active), default=1 / 60)
+        self.next_frame = max(self.next_frame + period, now + period / 2)

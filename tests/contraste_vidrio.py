@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEasingCurve, QPoint, Qt
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
@@ -892,6 +892,19 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
             assert dock.layer.isHidden() == dock.monochrome
             below = QPoint(round(dock.optic_rect().center().x()), compact + 4)
             assert dock.rect().contains(below) and not dock.mask().contains(below)
+            if mode == 'hover':
+                # The dark pocket has a visible lip and a shaded interior in one contour.
+                trigger = dock.apps_toggle
+                mark = QImage(160, 80, QImage.Format.Format_RGB32)
+                mark.fill(QColor('#272d35'))
+                with QPainter(mark) as painter:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.scale(4, 4)
+                    trigger.paint_gesture_pocket(painter, QPointF(20, 10), False)
+                for x in (56, 80, 104):
+                    assert max(mark.pixelColor(x, y).lightness() for y in range(21, 28)) > 75
+                    assert mark.pixelColor(x, 32).lightness() < 46
+                assert mark.pixelColor(18, 24) == QColor('#272d35')
             if not dock.monochrome:
                 frame = QImage(viewport[2], viewport[3], QImage.Format.Format_RGB32)
                 frame.fill(QColor('#294071'))

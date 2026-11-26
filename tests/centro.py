@@ -593,10 +593,11 @@ with TemporaryDirectory() as temporary:
     gear_position = dock.gear.mapToGlobal(module.QPoint())
     trigger = dock.apps_toggle
     first_app = dock.entries[dock.primary_count]
-    trigger_position = trigger.mapToGlobal(QPoint())
+    trigger_point = trigger.mapToGlobal(trigger.rect().center())
     gesture_viewport = dock.geometry()
     assert trigger.gesture_mark and trigger.height() < dock.gear.height()
-    assert dock.gear.geometry().bottom() < trigger.y()
+    assert trigger.y() - dock.gear.geometry().bottom() == 2
+    assert dock.childAt(dock.mapFromGlobal(trigger_point)) is trigger
     point = trigger.rect().center()
     with patch('edge_dock.QCursor') as cursor:
         cursor.pos.return_value = trigger.mapToGlobal(point)
@@ -613,11 +614,41 @@ with TemporaryDirectory() as temporary:
             QTest.qWait(15)
         assert dock.apps_expanded and first_app.isVisible()
         assert trigger.isHidden() and trigger not in dock.rows
-        assert first_app.mapToGlobal(QPoint()) == trigger_position
+        assert first_app.rect().contains(first_app.mapFromGlobal(trigger_point))
         assert dock.gear.mapToGlobal(module.QPoint()) == gear_position
         assert dock.geometry() == gesture_viewport and arrow_screen_y() == screen_middle
+        primary_point = dock.entries[0].mapToGlobal(dock.entries[0].rect().center())
+        cursor.pos.return_value = primary_point
+        dock.update_dock()
+        assert dock.apps_expanded and dock.apps_leave_at is not None
+        cursor.pos.return_value = trigger_point
+        dock.update_dock()
+        assert dock.apps_expanded and dock.apps_leave_at is None
+        cursor.pos.return_value = primary_point
+        dock.update_dock()
+        dock.apps_leave_at -= 1
+        dock.update_dock()
+        assert not dock.apps_expanded and dock.apps_animation.target == dock.compact_height
+        assert first_app.isVisible() and not first_app.isEnabled()
+        dock.apps_animation.curve.setCurrentTime(45)
+        cursor.pos.return_value = trigger_point
+        dock.update_dock()
+        assert dock.apps_expanded and dock.apps_animation.target > dock.compact_height
+        assert first_app.isEnabled()
+    first_app.click()
+    assert dock.apps_expanded and dock.panel.key == 'calendar'
+    QTest.mouseClick(dock.entries[2], module.Qt.MouseButton.LeftButton)
+    assert not dock.apps_expanded and dock.panel.key == 'effects'
+    assert dock.apps_animation.target == dock.compact_height
+    assert not dock.apps_hover_timer.isActive()
+    center.open_page('settings')
     expansion.setCurrentIndex(expansion.findData('click'))
     assert not dock.apps_expanded and not dock.apps_hover_timer.isActive()
+    dock.apps_toggle.click()
+    assert dock.apps_expanded
+    dock.entries[2].click()
+    assert not dock.apps_expanded and dock.panel.key == 'effects'
+    center.open_page('settings')
     note = {'name': 'Notas de ejemplo', 'path': str(paths[1]),
             'package': {'id': module.NOTES_ID, 'dock': {'visible': True, 'wheel': 'passthrough'}}}
     birthday = {'name': 'Happy Birthday', 'path': str(paths[2]),
