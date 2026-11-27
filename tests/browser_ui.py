@@ -58,7 +58,7 @@ assert title_label.property('plainMaterial')
 assert title_label.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 assert panel.status.parentWidget().property('controlMaterial')
 assert panel.toggle.height() == panel.options_button.height() == 34
-assert panel.height() - panel.toggle.mapTo(panel, panel.toggle.rect().bottomLeft()).y() - 1 == 18
+assert panel.height() - panel.toggle.mapTo(panel, panel.toggle.rect().bottomLeft()).y() - 1 == 23
 assert abs(panel.toggle.width() - panel.options_button.width()) <= 1
 title = title_label.geometry()
 right_edge = panel.status_indicator.mapTo(panel, panel.status_indicator.rect().topRight()).x()
@@ -107,7 +107,7 @@ panel.close()
 attached = BrowserDialog(attached=True)
 attached.show()
 app.processEvents()
-assert attached.height() - attached.toggle.mapTo(attached, attached.toggle.rect().bottomLeft()).y() - 1 == 9
+assert attached.height() - attached.toggle.mapTo(attached, attached.toggle.rect().bottomLeft()).y() - 1 == 14
 assert attached.minimumSizeHint().height() <= attached.height()
 attached.close()
 print('Bloqueo web: opciones y edición en el mismo panel, alineación y persistencia verificadas.')

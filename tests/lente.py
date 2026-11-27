@@ -166,10 +166,41 @@ def check_water(center):
             canvas.tiles = water.visible_tiles(screen.geometry(), now)
             joined = color_at(canvas.grabFramebuffer(), contact).alpha()
             assert before < 125 and joined > 171, (before, joined)
+
+            third = ((x - 42, y + 16, 17.0, now - .55), (x + 25, y + 35, 21.0, now - .55))
+            water.strokes.append(third)
+            canvas.tiles = water.visible_tiles(screen.geometry(), now)
+            forward = canvas.grabFramebuffer()
+            water.strokes.reverse()
+            canvas.tiles = water.visible_tiles(screen.geometry(), now)
+            reverse = canvas.grabFramebuffer()
+            for dy in range(14, 32, 2):
+                point = center + QPoint(0, dy)
+                a, b = color_at(forward, point), color_at(reverse, point)
+                assert a.alpha() > 170 and max(abs(a.getRgb()[i] - b.getRgb()[i]) for i in range(4)) <= 1
+
+            # The transition to desktop pixels must interpolate premultiplied color.
+            cell = ((contact.x() - canvas.x()) // TILE_SIZE, (contact.y() - canvas.y()) // TILE_SIZE)
+            bounds = canvas.native_tiles([cell])[cell]
+            background = bounds, bytes((25, 25, 25, 255)) * (bounds[2] * bounds[3])
+            canvas.synthetic = None
+            canvas.frames.clear()
+            preview = color_at(canvas.grabFramebuffer(), contact)
+            canvas.frames[cell] = background
+            canvas.tile_arrival[cell] = now - .0275
+            halfway = color_at(canvas.grabFramebuffer(), contact)
+            canvas.tile_arrival[cell] = now - 1
+            ready = color_at(canvas.grabFramebuffer(), contact)
+            premultiplied_red = [value.redF() * value.alphaF() for value in (preview, halfway, ready)]
+            assert abs(premultiplied_red[1] - (premultiplied_red[0] + premultiplied_red[2]) / 2) < .012
+
+            # An incomplete worker update cannot remove a usable capture for the same region.
+            move(center, .04)
+            assert canvas.frames[cell] is background
             water.strokes.clear()
             app.setProperty('captureMode', True)
             water.update_capture_mode()
-            worker.close.assert_called_once()
+            assert water.worker is None and capture.call_count == worker.close.call_count == 2
     finally:
         app.setProperty('captureMode', False)
         water.close()

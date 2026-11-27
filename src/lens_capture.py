@@ -3,7 +3,7 @@ import threading
 import time
 
 from PySide6.QtGui import QImage
-from windows_glass import BackdropCapture, client_bounds
+from windows_glass import BackdropCapture, backdrop_is_light, client_bounds, dwm_flush
 
 # comtypes initializes COM on its first importing thread and finalizes it at
 # process exit. Keep that lifetime on the UI thread; workers own separate apartments.
@@ -308,19 +308,41 @@ class WindowBackdropCapture:
         self.thread = threading.Thread(target=self.run, name='Ciceron-Ventana', daemon=True)
         self.thread.start()
 
-    def submit(self, hwnd, *, opening=None):
+    def submit(self, hwnd, *, opening=None, deadline=0.0, sample_height=1.0, staged_bounds=None):
         if not self.closed.is_set():
-            self.request = int(hwnd), opening
+            self.request = int(hwnd), opening, deadline, sample_height, staged_bounds
             self.wake.set()
 
     def close(self):
         self.closed.set()
         self.wake.set()
 
+    def confirm_opening(self, request, read):
+        hwnd, _, deadline, sample_height, staged_bounds = request
+        previous = None
+        synchronize = staged_bounds is None
+        while not self.closed.is_set() and self.request is request and time.monotonic() < deadline:
+            # Separate the samples by a compositor cycle without waking Qt.
+            if synchronize and dwm_flush() != 0:
+                self.closed.wait(.012)
+            synchronize = True
+            if self.closed.is_set() or self.request is not request or time.monotonic() >= deadline:
+                break
+            bounds = staged_bounds if staged_bounds is not None else client_bounds(hwnd)
+            frame = read(bounds) if bounds is not None else None
+            candidate = None
+            if frame is not None and not frame.isNull():
+                candidate = bounds, backdrop_is_light(frame, None, sample_height=sample_height)
+                if candidate == previous and time.monotonic() < deadline:
+                    return hwnd, bounds, frame
+            previous = candidate
+        return None
+
     def run(self):
         capture = None
         try:
             capture = BackdropCapture()
+            read = capture.capture_reduced if self.reduced else capture.capture_region
             while not self.closed.is_set():
                 self.wake.wait()
                 self.wake.clear()
@@ -329,16 +351,19 @@ class WindowBackdropCapture:
                 request = self.request
                 if request is None:
                     continue
-                hwnd, opening = request
+                hwnd, opening, _, _, _ = request
+                if opening is not None:
+                    result = self.confirm_opening(request, read)
+                    if result is not None and not self.closed.is_set() and self.request is request:
+                        self.opening_latest = opening, result
+                    continue
                 bounds = client_bounds(hwnd)
                 if bounds is None:
                     continue
-                frame = capture.capture_reduced(bounds) if self.reduced else capture.capture_region(bounds)
+                frame = read(bounds)
                 if self.closed.is_set() or request != self.request or frame is None or frame.isNull():
                     continue
-                self.latest = (hwnd, bounds, frame)
-                if opening is not None:
-                    self.opening_latest = opening, self.latest
+                self.latest = hwnd, bounds, frame
         except Exception as error:
             self.error = str(error) or type(error).__name__
         finally:

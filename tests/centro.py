@@ -328,12 +328,30 @@ with TemporaryDirectory() as temporary:
             timer = opened.content
             more = next(button for button in timer.findChildren(module.QPushButton) if button.text() == 'Opciones')
             initial = opened.geometry()
+            bars = (opened.scroll.horizontalScrollBar(), opened.scroll.verticalScrollBar())
             with patch.object(center.dock, 'motion_enabled', False):
                 more.click()
+                app.processEvents()
                 assert opened.content is timer and opened.subpanel is None
                 assert opened.y() <= initial.y() and opened.height() > initial.height()
                 assert center.dock.current_screen().availableGeometry().contains(opened.geometry())
+                assert opened.scroll.viewport().width() >= timer.minimumSizeHint().width()
+                assert all(bar.maximum() == 0 and not bar.isVisible() for bar in bars)
                 more.click()
+                assert opened.geometry() == initial
+            with (patch.object(center.dock, 'motion_enabled', True),
+                  patch.object(center.dock, 'pointer_over_dock', return_value=True)):
+                more.click()
+                assert opened.resize_animation.running
+                assert not any(bar.isVisible() for bar in bars)
+                QTest.qWait(45)
+                assert not any(bar.isVisible() for bar in bars)
+                QTest.qWait(180)
+                assert not opened.resize_animation.running and opened.height() > initial.height()
+                assert all(bar.maximum() == 0 and not bar.isVisible() for bar in bars)
+                more.click()
+                assert not any(bar.isVisible() for bar in bars)
+                QTest.qWait(220)
                 assert opened.geometry() == initial
         if tool == 'browser':
             browser = opened.content
@@ -346,6 +364,19 @@ with TemporaryDirectory() as temporary:
             assert dots.pixelColor(dots.rect().center()).name() == '#e5656c'
             initial = opened.geometry()
             with patch.object(center.dock, 'motion_enabled', False):
+                margin = initial.height() - browser.toggle.mapTo(opened, browser.toggle.rect().bottomLeft()).y() - 1
+                assert abs(margin - (opened.CONTENT_MARGIN + 14)) <= 3
+                sessions = [{'browser': f'Navegador de pruebas con un nombre largo {index}', 'enabled': True}
+                            for index in range(4)]
+                with patch('browser_ui.bridge.sessions', return_value=sessions):
+                    browser.refresh()
+                    QTest.qWait(80)
+                    assert opened.height() > initial.height()
+                with patch('browser_ui.bridge.sessions', return_value=[]):
+                    browser.refresh()
+                    QTest.qWait(80)
+                    assert abs(opened.height() - initial.height()) <= 4
+                initial = opened.geometry()
                 browser.options_button.click()
                 assert browser.options.isVisible() and browser.options.window() is opened
                 assert opened.y() <= initial.y() and opened.height() > initial.height()
@@ -867,7 +898,7 @@ with TemporaryDirectory() as temporary:
         with patch('edge_dock.QCursor') as cursor:
             cursor.pos.return_value = dock.mapToGlobal(edge_margin)
             assert dock.pointer_over_dock()
-    assert dock.width() - dock.optic_rect().right() == 6
+    assert dock.width() - dock.optic_rect().right() == dock.width() - dock.material_rect().right() == 5
     assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
     frame = dock.grab().toImage()
     assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 0

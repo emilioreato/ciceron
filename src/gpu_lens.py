@@ -275,25 +275,6 @@ void main() {
 '''
 
 
-def backdrop_is_light(frame, previous, *, sample_height=1.0):
-    if frame is None or frame.isNull():
-        return bool(previous)
-    width = frame.width()
-    height = max(1, min(frame.height(), round(frame.height() * sample_height)))
-    total = 0.0
-    samples = 0
-    # Sample the region instead of trusting a single center pixel.
-    for row in range(5):
-        y = min(height - 1, ((row * 2 + 1) * height) // 10)
-        for column in range(5):
-            x = min(width - 1, ((column * 2 + 1) * width) // 10)
-            sample = frame.pixelColor(x, y)
-            total += .2126 * sample.redF() + .7152 * sample.greenF() + .0722 * sample.blueF()
-            samples += 1
-    luma = total / samples
-    return luma > (.47 if previous else .56)
-
-
 def backdrop_is_dark(theme_dark, detected_light):
     """Use the UI theme until the first captured frame supplies its tone."""
     return not detected_light if detected_light is not None else bool(theme_dark)

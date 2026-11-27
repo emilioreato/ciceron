@@ -21,11 +21,12 @@ from windows_glass import BackdropCapture, apply_capture_affinity, bind, capture
 
 TILE_SIZE = 192
 CAPTURE_PAD = 44
+SURFACE_PAD = 9
 WINDOW_INSET = 4
 WAVE_COUNT = 6
 get_key_state = bind(user, 'GetAsyncKeyState', c_short, c_int)
 get_system_metrics = bind(user, 'GetSystemMetrics', c_int, c_int)
-WATER_FRAGMENT = f'#version 120\n#define WAVE_COUNT {WAVE_COUNT}\n' + '''
+WATER_FRAGMENT = f'#version 120\n#define WAVE_COUNT {WAVE_COUNT}\n#define SURFACE_PAD {float(SURFACE_PAD)}\n' + '''
 uniform sampler2D backdrop;
 uniform sampler2D segments;
 uniform vec4 draw_rect;
@@ -41,13 +42,12 @@ varying vec2 uv;
 void main() {
     vec2 position = draw_rect.xy + uv * draw_rect.zw;
     float nearest = 1.0e4;
-    float radius = 1.0;
     float opacity = 0.0;
-    vec2 normal = vec2(0.0);
-    vec2 closest_direction = vec2(0.0);
-    float closest_life = 0.0;
-    float joined_edge = 1.0e4;
-    vec2 joined_normal = vec2(0.0);
+    vec2 normal_sum = vec2(0.0);
+    float direction_weight = 0.0;
+    float weight_sum = 0.0;
+    float radius_sum = 0.0;
+    float life_sum = 0.0;
     // Small irregularities are fixed to the surface and match across capture tiles.
     float contour = 0.85 * sin(dot(position, vec2(0.076, 0.108)))
                   + 0.40 * sin(dot(position, vec2(0.152, -0.183)));
@@ -61,44 +61,38 @@ void main() {
         if (spine.w <= 0.002) continue;
         vec2 delta = position - spine.xy;
         float squared = dot(delta, delta);
-        if (squared >= (spine.z + 4.0) * (spine.z + 4.0)) continue;
+        if (squared >= (spine.z + SURFACE_PAD) * (spine.z + SURFACE_PAD)) continue;
         float length_to_spine = sqrt(squared);
-        float edge = length_to_spine - spine.z + contour + 4.0 * (1.0 - smoothstep(0.03, 0.5, spine.w));
+        float distance = length_to_spine - spine.z;
+        float edge = distance + contour + 4.0 * (1.0 - smoothstep(0.03, 0.5, spine.w));
         vec2 direction = delta / max(length_to_spine, 0.75);
         opacity = max(opacity, spine.w * (1.0 - smoothstep(-1.50, 1.15, edge)));
-        // Two facing edges round into one meniscus. Weight the new connection by the
-        // thinner film so a nearly evaporated patch cannot pull the fresh edge outward.
-        float wet = min(spine.w, closest_life);
-        float contact = smoothstep(0.22, 0.85, 0.5 * (1.0 - dot(direction, closest_direction)))
-                      * (1.0 - smoothstep(0.0, 6.0, abs(edge - nearest)))
-                      * smoothstep(0.10, 0.68, wet);
-        if (contact > 0.0) {
-            float merged = min(edge, nearest) - 3.5 * contact;
-            vec2 facing = mix(closest_direction, direction, smoothstep(-6.0, 6.0, nearest - edge));
-            if (merged < joined_edge) {
-                joined_edge = merged;
-                joined_normal = facing;
-            }
-            opacity = max(opacity, wet * (1.0 - smoothstep(-1.50, 1.15, merged)));
-        }
-        // Blend normals at the joins so overlapping sections share an optical surface.
-        if (edge < nearest) {
-            normal = mix(direction, normal, 0.5 * (1.0 - smoothstep(0.0, 4.0, nearest - edge)));
-            nearest = edge;
-            radius = spine.z;
-            closest_direction = direction;
-            closest_life = spine.w;
-        } else {
-            normal = mix(normal, direction, 0.5 * (1.0 - smoothstep(0.0, 4.0, edge - nearest)));
-        }
+        nearest = min(nearest, edge);
+        // Sum the influence of all nearby strokes, independent of their drawing order.
+        float weight = exp2(-0.21 * edge) * (1.0 - smoothstep(2.0, SURFACE_PAD, distance))
+                       * smoothstep(0.02, 0.62, spine.w);
+        normal_sum += weight * direction;
+        direction_weight += weight * length(direction);
+        weight_sum += weight;
+        radius_sum += weight * spine.z;
+        life_sum += weight * spine.w;
+    }
+    float weight = max(weight_sum, 0.0001);
+    vec2 normal = normal_sum / weight;
+    float radius = max(1.0, radius_sum / weight);
+    float life = life_sum / weight;
+    // Opposing slopes cancel inside the joined body. Keep the meniscus on the outside.
+    float opposition = clamp(1.0 - length(normal_sum) / max(direction_weight, 0.0001), 0.0, 1.0);
+    float contact = smoothstep(0.10, 0.70, opposition) * smoothstep(0.10, 0.68, life)
+                    * (1.0 - smoothstep(1.8, 4.5, nearest));
+    if (direction_weight > 0.0001 && contact > 0.0) {
+        nearest -= 4.5 * contact;
+        opacity = max(opacity, life * (1.0 - smoothstep(-1.50, 1.15, nearest)));
     }
     if (opacity <= 0.001) {
         gl_FragColor = vec4(0.0);
         return;
     }
-    normal = mix(normal, joined_normal, smoothstep(0.0, 2.0, nearest - joined_edge));
-    nearest = min(nearest, joined_edge);
-
     vec2 wave_slope = vec2(0.0);
     for (int i = 0; i < WAVE_COUNT; ++i) {
         if (i >= wave_count) break;
@@ -125,10 +119,11 @@ void main() {
     float specular = pow(max(0.0, dot(surface_normal, normalize(vec3(-0.39, -0.46, 0.80)))), 11.0);
     float reflection = clamp(glancing * (0.46 + specular * 0.96) + specular * 0.075, 0.0, 0.62);
     vec3 sky = vec3(0.82, 0.91, 0.98);
+    float preview_alpha = opacity * (0.05 + reflection * 0.60);
+    vec4 preview = vec4(sky * preview_alpha, preview_alpha);
     if (backdrop_ready <= 0.0) {
         // A newly reached tile can take a frame to arrive. Keep the wet contour visible.
-        float preview = opacity * (0.05 + reflection * 0.60);
-        gl_FragColor = vec4(sky * preview, preview);
+        gl_FragColor = preview;
         return;
     }
 
@@ -148,8 +143,8 @@ void main() {
     vec3 color = mix(filtered, original, lettering * (0.66 - 0.28 * meniscus));
     color *= 1.0 - glancing * (1.0 - specular) * 0.43;
     color = mix(color, sky, reflection);
-    float alpha = opacity * mix(0.05 + reflection * 0.60, 0.90, backdrop_ready);
-    gl_FragColor = vec4(mix(sky, color, backdrop_ready) * alpha, alpha);
+    float alpha = opacity * 0.90;
+    gl_FragColor = mix(preview, vec4(color * alpha, alpha), backdrop_ready);
 }
 '''
 
@@ -338,10 +333,10 @@ class WaterCanvas(QOpenGLWidget):
 
     def stroke_bounds(self, tile, segments):
         points = [point for segment in segments for point in segment]
-        left = floor(min(x - radius - 4 for x, _, radius, _ in points))
-        top = floor(min(y - radius - 4 for _, y, radius, _ in points))
-        right = ceil(max(x + radius + 4 for x, _, radius, _ in points))
-        bottom = ceil(max(y + radius + 4 for _, y, radius, _ in points))
+        left = floor(min(x - radius - SURFACE_PAD for x, _, radius, _ in points))
+        top = floor(min(y - radius - SURFACE_PAD for _, y, radius, _ in points))
+        right = ceil(max(x + radius + SURFACE_PAD for x, _, radius, _ in points))
+        bottom = ceil(max(y + radius + SURFACE_PAD for _, y, radius, _ in points))
         return tile.intersected(QRect(left, top, right - left, bottom - top))
 
     def paintGL(self):
@@ -658,7 +653,7 @@ class DesktopWaterTrail(QObject):
                 radius, life = self.surface_state(width, now - stamp)
                 vertices.append((x - screen_rect.x(), y - screen_rect.y(), radius, life))
             first, last = vertices
-            extent = max(first[2], last[2]) + 4
+            extent = max(first[2], last[2]) + SURFACE_PAD
             left = max(0.0, min(first[0], last[0]) - extent)
             right = min(screen_rect.width(), max(first[0], last[0]) + extent)
             top = max(0.0, min(first[1], last[1]) - extent)
@@ -768,8 +763,14 @@ class DesktopWaterTrail(QObject):
             self.update_patches(now, active.values())
             for screen, canvas in active.items():
                 native = {(cell): region for (owner, cell), region in regions.items() if owner == screen}
-                canvas.frames = {cell: frame for cell, bounds in native.items()
-                                 if (frame := frames.get((screen, cell))) is not None and frame[0] == bounds}
+                updated = {}
+                for cell, bounds in native.items():
+                    frame = frames.get((screen, cell))
+                    if frame is None or frame[0] != bounds:
+                        frame = canvas.frames.get(cell)
+                    if frame is not None and frame[0] == bounds:
+                        updated[cell] = frame
+                canvas.frames = updated
                 canvas.patches = self.patches
         else:
             self.stop_capture()

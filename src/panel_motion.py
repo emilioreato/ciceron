@@ -78,7 +78,7 @@ def panel_image(panel):
 
 class PanelFold(QWidget):
     """Animate a local image without changing a live OpenGL window's mask."""
-    def __init__(self, panel, origin, rail_edge):
+    def __init__(self, panel, origin, rail_edge, *, duration=FOLD_OPEN_MS):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
                          Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput |
                          Qt.WindowType.WindowDoesNotAcceptFocus)
@@ -93,7 +93,7 @@ class PanelFold(QWidget):
         self.origin = origin - bounds.topLeft()
         self.visible_width = max(1, rail_edge - bounds.left())
         self.progress = 0.0
-        self.animation = DisplayAnimation(self, self.set_progress, FOLD_OPEN_MS, fold_easing())
+        self.animation = DisplayAnimation(self, self.set_progress, duration, fold_easing())
 
     def start(self, opening=True):
         if not apply_capture_affinity(self, live=True):

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QLayout,
     QListWidgetItem, QMessageBox, QInputDialog, QLineEdit, QFrame, QWidget)
@@ -64,6 +64,8 @@ class BrowserDialog(ExpandableDialog):
         self.sync_timer.setSingleShot(True)
         self.sync_timer.timeout.connect(self.refresh)
         self.finished.connect(self.sync_timer.stop)
+        self.fit_timer = QTimer(self, singleShot=True, interval=35)
+        self.fit_timer.timeout.connect(self.fit_status)
         box = self.form = self.primary_layout(8)
         self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.set_options_spacing(False)
@@ -127,6 +129,15 @@ class BrowserDialog(ExpandableDialog):
             hint.setHeight(self.sizeHint().height())
         return hint
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange) and self.isVisible():
+            self.fit_timer.start()
+
+    def fit_status(self):
+        if self.isVisible():
+            self.resize_to_contents()
+
     def open_options(self):
         if self.options is None:
             self.options = self.build_options()
@@ -144,7 +155,7 @@ class BrowserDialog(ExpandableDialog):
         self.form.activate()
         self.form.parentWidget().updateGeometry()
         attached = self.property('dockEmbedded')
-        bottom = 14 if expanded else (9 if attached else 18)
+        bottom = 14 if expanded or attached else 23
         self.layout().setContentsMargins(14, 14, 14, bottom)
 
     def build_options(self):
@@ -227,6 +238,7 @@ class BrowserDialog(ExpandableDialog):
             connection = 'Sin navegador conectado'
         has_state = not connected or requested is not None or any(current is not None for current in states)
         status = f'{state} · {connection}' if has_state else connection
+        status_changed = status != self.status.text()
         self.status.setText(status)
         protecting = active and bool(connected) and not (error or syncing or self.broken)
         self.status_indicator.set_status(protecting, status)
@@ -240,8 +252,11 @@ class BrowserDialog(ExpandableDialog):
                 self.sync_retries = 0
         self.next_enabled = not active
         action = 'Activar' if self.next_enabled else 'Desactivar'
+        action_changed = action != self.toggle.text()
         self.toggle.setText(action)
         self.toggle.setAccessibleName(f'{action} Pausa Feed')
+        if self.isVisible() and (status_changed or action_changed):
+            self.fit_timer.start()
     def persist(self,next_policy):
         self.sync_timer.stop()
         self.sync_retries = 0

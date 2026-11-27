@@ -17,10 +17,11 @@ from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADI
 from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_GAUSSIAN_BACKGROUND,
                       CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
                       EDGE_OPTICS, VERTEX,
-                      backdrop_is_dark, backdrop_is_light,
+                      backdrop_is_dark,
                       compile_lens, paint_optic)
 from lens_capture import WindowBackdropCapture
-from windows_glass import apply_capture_affinity, capture_mode, client_bounds, get_style
+from windows_glass import (GLASS_OPENING_SECONDS, apply_capture_affinity, backdrop_is_light, capture_mode,
+                           client_bounds, get_style)
 
 
 FRAGMENT = '''#version 120
@@ -228,9 +229,13 @@ class GlassBackdrop(QOpenGLWidget):
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.refresh)
-        self.opening_timer = QTimer(self, singleShot=True, interval=180)
-        self.opening_timer.timeout.connect(self.present_window)
+        self.opening_timer = QTimer(self, singleShot=True, interval=round(GLASS_OPENING_SECONDS * 1000),
+                                    timerType=Qt.TimerType.PreciseTimer)
+        self.opening_timer.timeout.connect(self.finish_opening)
         self.opening_opacity = None
+        self.opening_bounds = None
+        self.opening_token = None
+        self.opening_deadline = 0.0
         self.capture_hwnd = None
         self.ready = False
         self.hide()
@@ -272,7 +277,6 @@ class GlassBackdrop(QOpenGLWidget):
         if opening:
             self.opening_opacity = self.window().windowOpacity()
             self.window().setWindowOpacity(0.0)
-            self.opening_timer.start()
         self.capture_hwnd = hwnd
         self.setGeometry(self.window().rect())
         self.lower()
@@ -285,6 +289,9 @@ class GlassBackdrop(QOpenGLWidget):
         except (OSError, RuntimeError):
             self.stop()
             return
+        if opening:
+            self.opening_deadline = monotonic() + self.opening_timer.interval() / 1000
+            self.opening_timer.start()
         self.ready = False
         self.timer.start(self.capture_interval())
         self.refresh()
@@ -296,9 +303,15 @@ class GlassBackdrop(QOpenGLWidget):
             return 8
         return glass_capture_interval(screen.refreshRate() if screen is not None else 60.0)
 
+    def finish_opening(self):
+        self.refresh()
+        if self.opening_opacity is not None:
+            self.present_window()
+
     def present_window(self):
         self.opening_timer.stop()
         opacity, self.opening_opacity = self.opening_opacity, None
+        self.opening_bounds = self.opening_token = None
         if opacity is not None:
             owner = self.window()
             if owner.isVisible():
@@ -338,12 +351,16 @@ class GlassBackdrop(QOpenGLWidget):
         if source.error is not None:
             self.stop()
             return
-        source.submit(self.capture_hwnd)
-        latest = source.latest
+        bounds = client_bounds(self.capture_hwnd)
+        if self.opening_opacity is not None:
+            latest = self.opening_frame(source, bounds)
+        else:
+            source.submit(self.capture_hwnd)
+            latest = source.latest
         if latest is None:
             return
-        hwnd, bounds, frame = latest
-        if hwnd != self.capture_hwnd or bounds != client_bounds(hwnd):
+        hwnd, captured, frame = latest
+        if hwnd != self.capture_hwnd or captured != bounds:
             return
         if frame is not self.frame:
             changed = self.set_frame(frame, stabilize=True)
@@ -354,6 +371,18 @@ class GlassBackdrop(QOpenGLWidget):
                 self.on_ready(True)
             self.update()
             self.present_window()
+
+    def opening_frame(self, source, bounds):
+        if bounds is None:
+            return None
+        if bounds != self.opening_bounds:
+            self.opening_bounds = bounds
+            self.opening_token = object()
+            source.submit(self.capture_hwnd, opening=self.opening_token, deadline=self.opening_deadline)
+        result = source.opening_latest
+        if result is not None and result[0] is self.opening_token:
+            return result[1]
+        return None
 
     def set_frame(self, frame, *, stabilize=False):
         # Keep the visual treatment in step with this captured frame. A stale

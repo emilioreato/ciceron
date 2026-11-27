@@ -9,7 +9,8 @@ import traceback
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtCore import QDate, QEvent, QPoint, QTime, Qt
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 
 
@@ -248,22 +249,26 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
             return {key: widget.mapTo(current, module.QPoint()) for key, widget in main_actions.items()}
 
         original_actions = action_positions()
-        assert options.mapTo(current, module.QPoint()).x() == current.layout().contentsMargins().left()
+        original_options = options.mapTo(current, QPoint())
+        assert original_options.x() == current.layout().contentsMargins().left()
+        assert all(position.y() == original_options.y() for position in original_actions.values())
+        assert all(widget.height() == options.height() for widget in main_actions.values())
         options.click()
         section = current.findChild(module.QWidget, 'timerOptions')
-        assert app.activeModalWidget() is current and section.isVisible()
+        assert app.activeModalWidget() is current and section.isVisible() and options.isChecked()
         QTest.qWait(45)
         assert action_positions() == original_actions
         QTest.qWait(180)
         assert current.height() > initial_height
         assert action_positions() == original_actions
+        assert options.mapTo(current, QPoint()) == original_options
         previous_words = center.cfg['words']
         section.findChild(module.QLineEdit).setText('prueba sin guardar')
         next(widget for widget in section.findChildren(module.QPushButton)
              if widget.text() == 'Cancelar').click()
         QTest.qWait(220)
         assert current.findChild(module.QWidget, 'timerOptions') is None
-        assert current.height() == initial_height
+        assert current.height() == initial_height and not options.isChecked()
         assert center.cfg['words'] == previous_words
         options.click()
         section = next(widget for widget in current.findChildren(module.QWidget, 'timerOptions')
@@ -295,15 +300,29 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert calendar_button.y() == date.y() and calendar_button.height() == date.height()
         image = calendar_button.grab().toImage()
         assert image.pixelColor(8, image.height() // 2).lightness() < 110
-        QTest.mouseClick(calendar_button, Qt.MouseButton.LeftButton)
-        picker = current.findChild(module.QDialog, 'yearOverlay')
-        assert picker is not None and picker.isVisible() and len(picker.months) == 12
-        button_rect = module.QRect(calendar_button.mapToGlobal(module.QPoint()), calendar_button.size())
-        assert not picker.frameGeometry().intersects(button_rect)
-        QTest.mouseClick(calendar_button, Qt.MouseButton.LeftButton)
-        assert not picker.isVisible() and current.isVisible()
-        QTest.mouseClick(calendar_button, Qt.MouseButton.LeftButton)
-        assert picker.isVisible()
+        def capture_calendar(screen):
+            image = QImage(screen.geometry().size() * screen.devicePixelRatio(), QImage.Format.Format_RGB32)
+            image.fill(QColor('#88c4dd'))
+            return image
+
+        with patch('focus_alert.capture_screen', side_effect=capture_calendar) as capture:
+            QTest.mouseClick(calendar_button, Qt.MouseButton.LeftButton)
+            picker = current.findChild(module.QDialog, 'yearOverlay')
+            assert picker is not None and picker.isVisible() and len(picker.months) == 12
+            assert capture.call_count == len(app.screens())
+            screen = app.screenAt(current.frameGeometry().center()) or app.primaryScreen()
+            assert picker.geometry() == screen.availableGeometry()
+            assert picker.card.objectName() == 'yearGlass' and picker.months[0].rowHeight(0) == 17
+            assert picker.today_fill == QColor('#a08c57') and picker.accent == QColor('#ff969c')
+            assert picker.snapshot.width() < picker.width()
+            assert not picker.glass_snapshot.isNull() and picker.glass_snapshot.isGrayscale()
+            QTest.mouseClick(picker, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+            assert not picker.isVisible() and current.isVisible()
+            assert picker.snapshot.isNull() and not picker.companions
+            app.sendPostedEvents(picker, QEvent.Type.DeferredDelete)
+            QTest.mouseClick(calendar_button, Qt.MouseButton.LeftButton)
+            picker = current.findChild(module.QDialog, 'yearOverlay')
+        assert picker is not None and picker.isVisible()
         picker.show_date(module.dt.date(2027, 11, 1))
         november = picker.months[10]
         picker.month_scroll.ensureWidgetVisible(november, 5, 5)

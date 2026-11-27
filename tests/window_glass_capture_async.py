@@ -57,6 +57,35 @@ with patch('lens_capture.client_bounds', return_value=captured_bounds), \
     worker.thread.join(1)
     assert not worker.thread.is_alive()
 
+opening_frames = []
+for color in ('white', 'black', 'black'):
+    sample = QImage(4, 3, QImage.Format.Format_RGB32)
+    sample.fill(QColor(color))
+    opening_frames.append(sample)
+opening_capture = Mock()
+opening_capture.capture_region.side_effect = opening_frames
+compose_threads = []
+
+def compose():
+    compose_threads.append(threading.get_ident())
+    return 0
+
+with patch('lens_capture.client_bounds', return_value=None), \
+        patch('lens_capture.BackdropCapture', return_value=opening_capture), \
+        patch('lens_capture.dwm_flush', side_effect=compose):
+    worker = WindowBackdropCapture()
+    token = object()
+    worker.submit(123, opening=token, deadline=time.monotonic() + 1, staged_bounds=captured_bounds)
+    deadline = time.monotonic() + 1
+    while worker.opening_latest is None and time.monotonic() < deadline:
+        time.sleep(.005)
+    assert worker.opening_latest is not None and worker.opening_latest[0] is token
+    assert worker.opening_latest[1][2] is opening_frames[-1] and worker.latest is None
+    assert compose_threads == [worker.thread.ident] * 2
+    worker.close()
+    worker.thread.join(1)
+    assert not worker.thread.is_alive()
+
 with patch('lens_capture.BackdropCapture', side_effect=OSError('Captura no disponible')):
     for worker in (WindowBackdropCapture(), DockBackdropCapture()):
         worker.thread.join(1)
@@ -177,19 +206,30 @@ with (
     patch.object(layer, 'isValid', return_value=True),
 ):
     source = start.return_value
-    source.error = source.latest = None
+    source.error = source.latest = source.opening_latest = None
     presented = []
     layer.on_ready = lambda ready: presented.append((ready, window.windowOpacity()))
     layer.start(opening=True)
     assert window.windowOpacity() == 0 and not layer.ready
     layer.refresh()
     assert window.windowOpacity() == 0
-    source.latest = (int(window.winId()), captured_bounds, dark)
+    source.latest = (int(window.winId()), captured_bounds, light)
+    source.opening_latest = object(), source.latest
+    layer.refresh()
+    assert window.windowOpacity() == 0 and not layer.ready
+    token = source.submit.call_args.kwargs['opening']
+    source.opening_latest = token, (int(window.winId()), captured_bounds, dark)
     layer.refresh()
     assert presented == [(True, 0)]
     assert layer.ready and layer.light is False and window.windowOpacity() == 1
     layer.stop()
     source.latest = None
+    layer.start(opening=True)
+    token = source.submit.call_args.kwargs['opening']
+    source.opening_latest = token, (int(window.winId()), captured_bounds, light)
+    layer.opening_timer.timeout.emit()
+    assert layer.ready and layer.light is True and window.windowOpacity() == 1
+    layer.stop()
     layer.start(opening=True)
     assert window.windowOpacity() == 0
     layer.stop()
@@ -222,33 +262,30 @@ with (
         worker.latest = ((bounds[0], previous), (None, None))
         worker.opening_latest = object(), worker.latest
         opening_source.opening_latest = object(), (int(dock.winId()), bounds[0], previous)
+        opening_source.submit.reset_mock()
         dock.probe_hover()
-        marker = opening_source.submit.call_args.kwargs['opening']
+        dock.capture()
+        opening_source.submit.assert_not_called()
         dock.confirm_hover()
         dock.capture()
         assert dock.progress == dock.transition_to == dock.glass_opacity() == 0
+        marker = opening_source.submit.call_args.kwargs['opening']
         opening_source.opening_latest = marker, (int(dock.winId()), bounds[0], actual)
         dock.capture()
         assert dock.progress == 1 and dock.using_glass and dock.layer.frame is actual
         assert dock.is_light() == (actual is light) and dock.layer.glass_mix == 1
 
-    # Reject an isolated color jump before the very first visible frame.
-    dock.reset_to_handle()
-    dock.hover_blocked = False
-    with patch.object(QApplication, 'platformName', return_value='windows'):
-        dock.probe_hover()
-        dock.confirm_hover()
-        for index, frame in enumerate((light, dark, dark)):
-            marker = opening_source.submit.call_args.kwargs['opening']
-            opening_source.opening_latest = marker, (int(dock.winId()), bounds[0], frame)
-            dock.capture()
-            if index < 2:
-                assert dock.progress == 0 and dock.opening_glass is not None
-        assert dock.progress == 1 and dock.layer.frame is dark and not dock.is_light()
-
     panel = dock.panel_shell()
+
+    def prepare_panel(enabled):
+        if enabled:
+            token = opening_source.submit.call_args.kwargs['opening']
+            assert dock.opening_glass.owner is panel and dock.opening_glass.token is token
+            assert panel.windowOpacity() == 0
+        return enabled
+
     with (
-        patch.object(panel, 'prepare_layer', side_effect=lambda enabled: enabled),
+        patch.object(panel, 'prepare_layer', side_effect=prepare_panel),
         patch.object(panel, 'show_panel', wraps=panel.show_panel) as show,
     ):
         dock.toggle_panel('clock', QWidget)
@@ -273,6 +310,7 @@ with (
     dock.reset_to_handle()
     dock.hover_blocked = False
     dock.probe_hover()
+    dock.confirm_hover()
     old = opening_source.submit.call_args.kwargs['opening']
     cursor.pos.return_value = dock.mapToGlobal(QPoint(-20, -20))
     dock.probe_hover()
@@ -290,6 +328,25 @@ with (
         dock.capture()
         dock.capture()
         assert dock.progress == 1 and dock.layer.frame is None and not dock.is_light()
+        assert dock.glass_opacity() == 0
+        assert dock.handle.isVisible() and dock.handle_opacity() == 1
+        marker = worker.submit.call_args.kwargs['opening']
+        worker.latest = ((bounds[0], light), (None, None))
+        worker.opening_latest = object(), worker.latest
+        dock.capture()
+        assert dock.layer.frame is None and dock.glass_opacity() == 0
+        worker.opening_latest = marker, worker.latest
+        dock.progress = .5
+        dock.capture()
+        assert dock.progress == .5 and dock.layer.frame is light and dock.is_light()
+        assert dock.glass_opacity() > 0
+        for progress in (.3, .6, 1):
+            dock.progress = progress
+            dock.layout_icons()
+            assert dock.material_rect().left() == dock.material_rect().right() - dock.CAPSULE_WIDTH
+            assert dock.mask().contains(QPoint(round(dock.material_rect().left()) + 2,
+                                               round(dock.material_rect().center().y())))
+        assert not dock.handle.isVisible()
 dock.backdrop = None
 dock.opening_source = None
 dock.shutdown()

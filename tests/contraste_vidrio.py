@@ -20,9 +20,9 @@ from window_glass import FRAGMENT, GlassBackdrop, glass_capture_interval, glass_
 from animation_timing import DisplayAnimation
 from center_ui import (AppCardIdentity, clear_styles, LibraryBanner, PreferenceBox, static_panel_title, stylesheet)
 from edge_dock import EdgeDock, tool_icon
-from gpu_lens import backdrop_is_dark, backdrop_is_light
+from gpu_lens import backdrop_is_dark
 from visual_playground import EffectSwitch
-from windows_glass import (CapturePrivacy, MonitorWorkArea, bind, client_bounds, get_monitor_info,
+from windows_glass import (CapturePrivacy, MonitorWorkArea, backdrop_is_light, bind, client_bounds, get_monitor_info,
                            monitor_from_window, user)
 
 checkbox_source = Path(__file__).resolve().parents[1] / 'src' / 'ciceron.pyw'
@@ -613,6 +613,19 @@ for progress in (0.0, 0.18):
                    for y in range(cached_frame.height()) for x in range(cached_frame.width()))
     handle_center = dock.handle.geometry().center()
     assert dock.mask().contains(handle_center) and dock.childAt(handle_center) is dock.handle
+dock.pure = True
+for color in ('#000000', '#ffffff'):
+    source.fill(QColor(color))
+    dock.layer.set_frame(source.copy(), bounds)
+    for progress in (.34, .57, 1.0):
+        dock.progress = progress
+        dock.layout_icons()
+        frame = dock.layer.grabFramebuffer()
+        scale = frame.devicePixelRatio()
+        rail = dock.material_rect()
+        left = frame.pixelColor(round((rail.left() + 7) * scale), round(rail.center().y() * scale))
+        center = frame.pixelColor(round(rail.center().x() * scale), round(rail.center().y() * scale))
+        assert left.alpha() > 0 and abs(left.alpha() - center.alpha()) < 6
 dock.pure = False
 dock.layer.frame = None
 def center_pixel():
@@ -847,12 +860,14 @@ with (
             dock.pure = pure
             dock.hover_blocked = False
             dock.layer.light = not light
-            desktop.dock_color = QColor('white' if light else 'black')
+            desktop.dock_color = QColor('black' if light else 'white')
             desktop.panel_color = QColor('black' if light else 'white')
             desktop.repaint()
-            QTest.qWait(35)
             dock.probe_hover()
             assert dock.progress == 0 and dock.opening_glass is not None
+            desktop.dock_color = QColor('white' if light else 'black')
+            desktop.repaint()
+            dock.confirm_hover()
             wait_for_opening(lambda: dock.glass_opacity() > 0)
             assert dock.layer.frame is not None and dock.is_light() == light, (
                 light, dock.is_light(), dock.layer.frame, dock.backdrop.error if dock.backdrop else None)
@@ -875,6 +890,9 @@ with (
                 for destination, size in (('browser', (290, 210)), ('settings', (410, 330))):
                     old_frame = panel.layer.frame
                     old_geometry = panel.geometry()
+                    old_dark = panel.dark
+                    desktop.panel_color = QColor('white' if old_dark else 'black')
+                    desktop.repaint()
                     content = QWidget()
                     content.resize(*size)
                     dock.toggle_panel(destination, lambda: content)
@@ -883,10 +901,28 @@ with (
                     assert dock.opening_glass is not None and dock.opening_glass.owner is panel
                     wait_for_opening(lambda: panel.windowOpacity() == 1)
                     assert panel.using_glass and panel.layer.frame is not None and panel.layer.frame is not old_frame
+                    assert panel.dark != old_dark
                     assert panel.geometry() == panel.preferred_geometry() != old_geometry
                 assert close.call_count == show.call_count == 2
             panel.close()
             assert dock.panel_mouse_press.receiver is None
+
+        cursor.pos.return_value = dock.mapToGlobal(QPoint(-30, -30))
+        dock.reset_to_handle()
+        wait_for_opening(lambda: dock.backdrop is None)
+        dock.pure = True
+        dock.theme_dark = True
+        desktop.dock_color = QColor('white')
+        desktop.repaint()
+        cursor.pos.return_value = dock.mapToGlobal(QPoint(dock.width() - 2, dock.height() // 2))
+        with patch.object(dock, 'OPENING_CAPTURE_SECONDS', .001):
+            dock.reveal()
+            wait_for_opening(lambda: dock.late_opening_frame)
+            while dock.layer.frame is None:
+                assert dock.glass_opacity() == 0
+                wait_for_opening(lambda: dock.layer.frame is not None)
+            wait_for_opening(lambda: dock.glass_opacity() > 0)
+            assert dock.layer.light is True and dock.layer.frame is not None
     finally:
         dock.shutdown()
         desktop.close()

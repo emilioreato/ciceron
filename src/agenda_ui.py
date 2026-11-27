@@ -223,8 +223,7 @@ class CalendarDialog(ExpandableDialog):
             year.deleteLater()
 
         year.finished.connect(finished)
-        year.place_by(self.annual)
-        year.show()
+        year.show_with_backdrop()
 
     def showEvent(self, event):
         super().showEvent(event)

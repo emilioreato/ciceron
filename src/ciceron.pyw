@@ -1839,34 +1839,38 @@ class App:
         calendar_popup = None
 
         def close_calendar():
-            if calendar_popup is not None and calendar_popup.isVisible():
+            if calendar_popup is not None:
                 calendar_popup.reject()
 
         d.finished.connect(close_calendar)
 
         def choose_date():
             nonlocal calendar_popup
-            if calendar_popup is not None and calendar_popup.isVisible():
+            if calendar_popup is not None:
                 close_calendar()
                 return
             from birthday_host import agenda_module
             selected = date.date().toPython()
-            if calendar_popup is None:
-                module = agenda_module()
-                if module is None:
-                    QMessageBox.warning(d, 'Almanaque', 'No se encontró el almanaque de Cicerón.')
-                    return
+            module = agenda_module()
+            if module is None:
+                QMessageBox.warning(d, 'Almanaque', 'No se encontró el almanaque de Cicerón.')
+                return
 
-                def apply_date(value):
-                    date.setDate(QDate(value.year, value.month, value.day))
+            def apply_date(value):
+                date.setDate(QDate(value.year, value.month, value.day))
 
-                calendar_popup = module.Year(d, selected, select_date=apply_date, events_for_year=self.calendar_days)
-            else:
-                calendar_popup.show_date(selected)
-            calendar_popup.place_by(calendar_button)
-            calendar_popup.show()
-            calendar_popup.raise_()
-            calendar_popup.activateWindow()
+            year = module.Year(d, selected, select_date=apply_date, events_for_year=self.calendar_days,
+                               motion=self.cfg['dock_motion'], dock=self.dock)
+            calendar_popup = year
+
+            def finished():
+                nonlocal calendar_popup
+                if calendar_popup is year:
+                    calendar_popup = None
+                year.deleteLater()
+
+            year.finished.connect(finished)
+            year.show_with_backdrop()
 
         calendar_button = button('Calendario', choose_date)
         calendar_button.setObjectName('calendarButton')
@@ -1893,22 +1897,6 @@ class App:
             clock.setEnabled(enabled)
         use_time.toggled.connect(change_time)
         box.addWidget(OptionalTimeField(use_time, clock))
-        row = QHBoxLayout()
-        stop = button('Detener', lambda: d.done(2))
-        stop.setObjectName('destructive')
-        stop.setEnabled(bool(self.cfg['show_timer'] and t))
-        if not attached:
-            row.addWidget(button('Cancelar', d.reject))
-        row.addStretch()
-        row.addWidget(stop)
-        row.addWidget(button('Empezar', d.accept, True))
-        box.addLayout(row)
-        row.setSpacing(8)
-        for index in range(row.count()):
-            action = row.itemAt(index).widget()
-            if action is not None:
-                action.setFixedHeight(36)
-
         options_panel = None
 
         def close_options():
@@ -1917,7 +1905,8 @@ class App:
             d.layout().removeWidget(options_panel)
             options_panel.deleteLater()
             options_panel = None
-            more.setText('Opciones')
+            more.setChecked(False)
+            more.setToolTip('Mostrar opciones')
             more.setFocus()
             d.resize_to_contents(expanded=False)
 
@@ -1930,6 +1919,7 @@ class App:
             fields = section.fields
             apply = self.build_options_fields(d, fields)
             if apply is None:
+                more.setChecked(False)
                 section.deleteLater()
                 return
 
@@ -1945,13 +1935,29 @@ class App:
             options_panel = section
             d.layout().addWidget(section)
             section.show()
-            more.setText('Ocultar opciones')
+            more.setToolTip('Ocultar opciones')
             d.resize_to_contents(expanded=True)
 
+        row = QHBoxLayout()
+        row.setSpacing(8)
         more = button('Opciones', toggle_options)
         more.setObjectName('quiet')
         more.setAutoDefault(False)
-        box.addWidget(more, alignment=Qt.AlignmentFlag.AlignLeft)
+        more.setCheckable(True)
+        more.setToolTip('Mostrar opciones')
+        more.setFixedHeight(36)
+        row.addWidget(more)
+        row.addStretch()
+        stop = button('Detener', lambda: d.done(2))
+        stop.setObjectName('destructive')
+        stop.setEnabled(bool(self.cfg['show_timer'] and t))
+        actions = [stop, button('Empezar', d.accept, True)]
+        if not attached:
+            actions.insert(0, button('Cancelar', d.reject))
+        for action in actions:
+            action.setFixedHeight(36)
+            row.addWidget(action)
+        box.addLayout(row)
         d.resize(350, d.sizeHint().height())
 
         def apply_goal(result):

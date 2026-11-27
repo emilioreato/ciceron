@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 import traceback
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QLocale, QPoint,
+from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QLocale,
                             QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer)
 from PySide6.QtGui import (QBrush, QColor, QIcon, QImage, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPen, QShortcut)
@@ -518,11 +518,7 @@ class Agenda(MiniappDialog):
                 calendar.deleteLater()
 
             calendar.finished.connect(finished)
-            calendar.prepare_backdrops()
-            if self.host is None:
-                calendar.open()
-            else:
-                calendar.show()
+            calendar.show_with_backdrop(modal=self.host is None)
             if self.year_dialog is not calendar:
                 return
             self.trace('calendar-open-returned', visible=calendar.isVisible(),
@@ -661,11 +657,10 @@ class CalendarBackdrop(QWidget):
 
 
 class Year(QDialog):
-    def __init__(self, parent, selected, *, select_date=None, events_for_year=None, reserve_right=0, motion=True):
-        flags = Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
-        if select_date is None:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
-        super().__init__(parent, flags)
+    def __init__(self, parent, selected, *, select_date=None, events_for_year=None,
+                 reserve_right=0, motion=True, dock=None):
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint |
+                         Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setObjectName('yearOverlay')
         self.select_date = select_date
@@ -673,7 +668,8 @@ class Year(QDialog):
         self.events_for_year = events_for_year
         self.motion = motion
         self.setWindowTitle('Almanaque')
-        screen = parent.screen()
+        screen = QApplication.screenAt(parent.frameGeometry().center()) or QApplication.primaryScreen()
+        self.calendar_screen = screen
         self.work = screen.availableGeometry()
         self.snapshot = QImage()
         self.glass_snapshot = QImage()
@@ -681,9 +677,8 @@ class Year(QDialog):
         self.watched_screens = []
         if self.agenda is not None and self.agenda.host is not None:
             dock = getattr(self.agenda.host.center, 'dock', None)
-            if dock is not None and dock.isVisible() and dock.current_screen() is screen:
-                reserve_right = dock.width()
-        self.reserve_right = reserve_right
+        if dock is not None and dock.isVisible() and dock.current_screen() is screen:
+            reserve_right = dock.width()
         self.setScreen(screen)
         self.setGeometry(self.work)
 
@@ -692,14 +687,10 @@ class Year(QDialog):
             work.adjust(0, 0, -reserve_right, 0)
         width = min(work.width() - 24, max(640, round(min(1360, work.width() - 28) * .76)))
         height = min(work.height() - 24, max(360, round(min(880, work.height() - 28) * .78)))
-        dark = self.agenda is not None or getattr(parent.window(), 'dark', getattr(parent, 'dark', False))
-        self.setStyleSheet(stylesheet(dark, False, neutral=True))
+        self.setStyleSheet(stylesheet(True, False, neutral=True))
         self.card = QFrame(self)
-        self.card.setObjectName('yearGlass' if self.agenda is not None else 'card')
+        self.card.setObjectName('yearGlass')
         self.destination = QRect((work.width() - width) // 2, (work.height() - height) // 2, width, height)
-        if self.select_date is not None:
-            self.setGeometry(self.destination.translated(work.topLeft()))
-            self.destination.moveTo(0, 0)
         self.card.setGeometry(self.destination)
         self.reveal_animation = QPropertyAnimation(self.card, b'geometry', self)
         self.reveal_animation.setDuration(180)
@@ -722,6 +713,9 @@ class Year(QDialog):
         following = action(header, '+', lambda: self.change(1))
         following.setAccessibleName('Año siguiente')
         today = action(header, 'Hoy', lambda: self.show_date(date.today()))
+        if self.select_date is not None:
+            confirm = action(header, 'Usar fecha', lambda: self.confirm_date(self.selected), 'primary')
+            confirm.setAutoDefault(False)
         close = action(header, '×', self.reject if self.select_date else self.accept)
         close.setAccessibleName('Cerrar almanaque')
         for button, button_width in ((previous, 26), (following, 26), (today, 42), (close, 27)):
@@ -737,15 +731,14 @@ class Year(QDialog):
         columns = 4 if width >= 850 else 3 if width >= 620 else 2
         spanish = QLocale(QLocale.Language.Spanish)
         self.months = []
-        self.accent = QColor('#ff969c' if dark else '#a22b3e')
-        self.event_fill = QColor('#56333c' if dark else '#fbe6e9')
-        self.today_fill = QColor('#a08c57' if dark else '#e8dbaf')
-        self.setStyleSheet(self.styleSheet() + f"""
-            QDialog#yearOverlay {{ background: transparent; }}
-            QTableWidget {{ background: transparent; border: none; font-size: 13px;
-                            selection-background-color: {'#723c46' if dark else '#a22b3e'};
-                            selection-color: white; }}
-            QHeaderView::section {{ background: transparent; border: none; padding: 2px; }}
+        self.accent = QColor('#ff969c')
+        self.event_fill = QColor('#56333c')
+        self.today_fill = QColor('#a08c57')
+        self.setStyleSheet(self.styleSheet() + """
+            QDialog#yearOverlay, QScrollArea#yearMonths { background: transparent; border: none; }
+            QTableWidget { background: transparent; border: none; font-size: 13px;
+                           selection-background-color: #723c46; selection-color: white; }
+            QHeaderView::section { background: transparent; border: none; padding: 2px; }
         """)
         for index in range(12):
             tile = QVBoxLayout()
@@ -757,7 +750,7 @@ class Year(QDialog):
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             table.horizontalHeader().setMinimumSectionSize(15)
             table.verticalHeader().hide()
-            cell_height = 22 if self.select_date else 17
+            cell_height = 17
             table.verticalHeader().setDefaultSectionSize(cell_height)
             table.verticalHeader().setMinimumSectionSize(cell_height)
             for row in range(6):
@@ -776,58 +769,25 @@ class Year(QDialog):
             tile.addWidget(table)
             self.months.append(table)
             months.addLayout(tile, index // columns, index % columns)
-        if self.select_date is not None:
-            self.month_scroll = QScrollArea()
-            self.month_scroll.setWidgetResizable(True)
-            self.month_scroll.setWidget(grid)
-            layout.addWidget(self.month_scroll, 1)
-            footer = QHBoxLayout()
-            footer.addStretch()
-            confirm = action(footer, 'Usar fecha', lambda: self.confirm_date(self.selected), 'primary')
-            confirm.setAutoDefault(False)
-            layout.addLayout(footer)
-        else:
-            layout.addWidget(grid, 1)
+        self.month_scroll = QScrollArea()
+        self.month_scroll.setObjectName('yearMonths')
+        self.month_scroll.setWidgetResizable(True)
+        self.month_scroll.setWidget(grid)
+        self.month_scroll.viewport().setAutoFillBackground(False)
+        grid.setAutoFillBackground(False)
+        layout.addWidget(self.month_scroll, 1)
         self.show_date(selected)
 
-    def place_by(self, anchor):
-        bounds = anchor.screen().availableGeometry().adjusted(12, 12, -12, -12)
-        if self.reserve_right and bounds.width() - self.reserve_right >= 240:
-            bounds.adjust(0, 0, -self.reserve_right, 0)
-        trigger = QRect(anchor.mapToGlobal(QPoint()), anchor.size()).adjusted(-8, -8, 8, 8)
-        size = self.destination.size()
-        placement = QRect(QPoint(), size)
-        placement.moveCenter(bounds.center())
-        if placement.intersects(trigger):
-            left = trigger.left() - bounds.left()
-            right = bounds.right() - trigger.right()
-            above = trigger.top() - bounds.top()
-            below = bounds.bottom() - trigger.bottom()
-            if max(left, right) >= size.width():
-                if left >= right:
-                    placement.moveRight(trigger.left() - 1)
-                else:
-                    placement.moveLeft(trigger.right() + 1)
-            elif max(above, below) >= 260:
-                placement.setHeight(min(size.height(), max(above, below)))
-                if above >= below:
-                    placement.moveBottom(trigger.top() - 1)
-                else:
-                    placement.moveTop(trigger.bottom() + 1)
-            else:
-                placement.setWidth(min(size.width(), max(left, right)))
-                if left >= right:
-                    placement.moveRight(trigger.left() - 1)
-                else:
-                    placement.moveLeft(trigger.right() + 1)
-        self.setGeometry(placement)
-        self.card.setGeometry(self.rect())
+    def show_with_backdrop(self, *, modal=False):
+        self.prepare_backdrops()
+        if modal:
+            self.open()
+        else:
+            self.show()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.select_date is not None:
-            self.month_scroll.ensureWidgetVisible(self.months[self.selected.month - 1], 8, 8)
-            return
+        self.month_scroll.ensureWidgetVisible(self.months[self.selected.month - 1], 8, 8)
         for companion in self.companions:
             companion.show()
         motion = self.motion
@@ -842,7 +802,7 @@ class Year(QDialog):
     def prepare_backdrops(self):
         from focus_alert import capture_screen, gaussian_backdrop
 
-        primary = self.screen()
+        primary = self.calendar_screen
         for screen in QApplication.screens():
             work = screen.availableGeometry().translated(-screen.geometry().topLeft())
             ratio = screen.devicePixelRatio()
@@ -854,7 +814,8 @@ class Year(QDialog):
                                  round(work.width() * ratio), round(work.height() * ratio))
                     image = gaussian_backdrop(desktop.copy(area), max(1, round(5 * ratio)))
             except (ImportError, OSError, RuntimeError, MemoryError):
-                self.agenda.trace_exception('calendar-backdrop-error')
+                if self.agenda is not None:
+                    self.agenda.trace_exception('calendar-backdrop-error')
             if screen is primary:
                 self.snapshot = image
                 self.glass_snapshot = image.convertToFormat(QImage.Format.Format_Grayscale8)
@@ -890,17 +851,13 @@ class Year(QDialog):
 
     def hideEvent(self, event):
         self.reveal_animation.stop()
-        if self.agenda is not None:
-            self.card.setGeometry(self.destination)
-            self.release_backdrops()
+        self.card.setGeometry(self.destination)
+        self.release_backdrops()
         QToolTip.hideText()
         super().hideEvent(event)
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
-            if self.agenda is None:
-                painter.fillRect(self.rect(), QColor(0, 0, 0, 38))
-                return
             paint_calendar_backdrop(painter, self.rect(), self.snapshot)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             area = QRectF(self.card.geometry()).adjusted(.5, .5, -.5, -.5)
@@ -949,7 +906,7 @@ class Year(QDialog):
             self.agenda.trace_exception('calendar-year-change-error')
 
     def confirm_date(self, day):
-        if isinstance(day, date):
+        if self.select_date is not None and isinstance(day, date):
             self.select_date(day)
             self.accept()
 

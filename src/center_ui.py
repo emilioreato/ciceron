@@ -656,7 +656,8 @@ class ExpandableDialog(GlassDialog):
         if self.property('dockEmbedded'):
             self.preferred_size_changed.emit()
             return
-        target = QSize(self.width(), self.sizeHint().height())
+        height = layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth() else self.sizeHint().height()
+        target = QSize(self.width(), height)
         self.content_resize.stop()
         if self.isVisible() and self.size() != target:
             self.content_resize.start(self.size(), target)
@@ -688,23 +689,31 @@ class InlineOptions(QWidget):
         self.fields = QVBoxLayout(self.body)
         self.fields.setContentsMargins(10, 10, 10, 10)
         self.fields.setSpacing(8)
+        margins = parent.layout().contentsMargins()
+        self.resize(max(1, parent.width() - margins.left() - margins.right()), 0)
 
     def minimumSizeHint(self):
         return QSize(self.body.minimumSizeHint().width(), 0)
 
     def sizeHint(self):
         size = self.body.sizeHint()
-        if self.width() > 0 and self.fields.hasHeightForWidth():
-            size.setHeight(self.fields.totalHeightForWidth(self.width()))
+        size.setHeight(self.heightForWidth(self.width()))
         return size
 
+    def heightForWidth(self, width):
+        if self.fields.hasHeightForWidth():
+            return self.fields.totalHeightForWidth(width)
+        return self.body.sizeHint().height()
+
     def resizeEvent(self, event):
-        self.body.resize(self.width(), self.sizeHint().height())
+        self.body.resize(self.width(), self.heightForWidth(self.width()))
+        if event.oldSize().width() != self.width():
+            self.updateGeometry()
         super().resizeEvent(event)
 
     def eventFilter(self, watched, event):
         if watched is self.body and event.type() == QEvent.Type.LayoutRequest:
-            self.body.resize(self.width(), self.sizeHint().height())
+            self.body.resize(self.width(), self.heightForWidth(self.width()))
             self.updateGeometry()
         return super().eventFilter(watched, event)
 

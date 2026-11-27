@@ -39,6 +39,26 @@ blit = bind(gdi, 'BitBlt', W.BOOL, W.HDC, C.c_int, C.c_int, C.c_int, C.c_int,
 stretch_blit = bind(gdi, 'StretchBlt', W.BOOL, W.HDC, C.c_int, C.c_int, C.c_int, C.c_int,
                    W.HDC, C.c_int, C.c_int, C.c_int, C.c_int, W.DWORD)
 stretch_mode = bind(gdi, 'SetStretchBltMode', C.c_int, W.HDC, C.c_int)
+dwm_flush = bind(C.WinDLL('dwmapi'), 'DwmFlush', W.LONG)
+
+# Upper bound for slow desktop drivers. Confirmed frames are presented immediately.
+GLASS_OPENING_SECONDS = .35
+
+
+def backdrop_is_light(frame, previous, *, sample_height=1.0):
+    if frame is None or frame.isNull():
+        return bool(previous)
+    width = frame.width()
+    height = max(1, min(frame.height(), round(frame.height() * sample_height)))
+    total = 0.0
+    # Sample the region instead of trusting a single center pixel.
+    for row in range(5):
+        y = min(height - 1, ((row * 2 + 1) * height) // 10)
+        for column in range(5):
+            x = min(width - 1, ((column * 2 + 1) * width) // 10)
+            sample = frame.pixelColor(x, y)
+            total += .2126 * sample.redF() + .7152 * sample.greenF() + .0722 * sample.blueF()
+    return total / 25 > (.47 if previous else .56)
 
 
 def capture_mode():
