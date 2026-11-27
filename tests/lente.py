@@ -30,9 +30,14 @@ def check_water(center):
             water.start()
             water.timer.stop()
             screen = app.primaryScreen()
+            assert not water.canvases and not water.strokes and water.worker is None
+            clock.return_value += .035
+            cursor.pos.return_value = path[1]
+            water.tick()
             canvas = water.canvases[screen]
             assert canvas.windowFlags() & Qt.WindowType.WindowTransparentForInput
-            assert not water.strokes and water.worker is None
+            initial_geometry = canvas.geometry()
+            assert screen.geometry().contains(initial_geometry) and initial_geometry != screen.geometry()
             texture = QImage(canvas.width(), canvas.height(), QImage.Format.Format_RGBA8888)
             texture.fill(QColor('#929292'))
             canvas.synthetic = texture
@@ -47,7 +52,7 @@ def check_water(center):
                 density = image.devicePixelRatio()
                 return image.pixelColor(round(local.x() * density), round(local.y() * density))
 
-            for point in path[1:]:
+            for point in path[2:]:
                 move(point)
             assert len(water.strokes) >= 4
             assert len(water.pulses) == 1
@@ -68,6 +73,7 @@ def check_water(center):
             # One move across several capture tiles to the same point the pointer actually reached.
             far = QPoint(screen.geometry().right() - 36, center.y())
             move(far, .028)
+            assert canvas.geometry() == initial_geometry, 'El salto no debe mover la superficie de composición.'
             far_stroke = canvas.grabFramebuffer()
             for x in range(center.x(), far.x() + 1, 3):
                 assert color_at(far_stroke, QPoint(x, center.y())).alpha() > 155, x
@@ -143,7 +149,8 @@ def check_water(center):
             move(center, water.LIFETIME + .1)
             assert not water.strokes and not canvas.tiles
             assert color_at(canvas.grabFramebuffer(), old_point).alpha() == 0
-            worker.submit.assert_called_with({})
+            assert water.worker is None
+            worker.close.assert_called_once()
 
             # Parallel strokes with touching rims should make a connected surface.
             now = clock.return_value
@@ -182,8 +189,12 @@ def check_native_water(center):
             cursor.pos.return_value = center - QPoint(65, 0)
             water.start()
             cursor.pos.return_value = center + QPoint(45, 0)
-            canvas = water.canvases[app.primaryScreen()]
+            screen = app.primaryScreen()
             deadline = perf_counter() + 2
+            while screen not in water.canvases and perf_counter() < deadline:
+                QTest.qWait(16)
+            assert screen in water.canvases, 'El primer movimiento debe crear la superficie de la estela.'
+            canvas = water.canvases[screen]
             while not canvas.frames and perf_counter() < deadline:
                 QTest.qWait(16)
             assert canvas.frames, 'Windows no entregó un fondo para la estela.'
@@ -205,6 +216,7 @@ def check_native_water(center):
             assert pixel.red() > pixel.blue() + 25, 'El fondo refractado debe actualizarse bajo el agua quieta.'
             worker = water.worker
             water.close()
+            worker.thread.join(timeout=1)
             assert worker.closed.is_set() and not worker.thread.is_alive()
     finally:
         water.close()
@@ -340,6 +352,9 @@ def run():
             center_x, center_y = after_jump.width() // 2, after_jump.height() // 2
             assert after_jump.pixelColor(center_x, center_y) == before_jump.pixelColor(center_x, center_y)
             assert after_jump.pixelColor(center_x, center_y).alpha() == 255
+        with patch('gpu_lens.QCursor') as cursor:
+            cursor.pos.return_value = center
+            bubble.timer.timeout.emit()
         worker = bubble.worker
         app.setProperty('captureMode', True)
         bubble.update_capture_mode()
@@ -348,6 +363,8 @@ def run():
         with patch('gpu_lens.QCursor') as cursor:
             cursor.pos.return_value = center
             bubble.update_capture_mode()
+            assert bubble.worker is None
+            bubble.timer.timeout.emit()
         assert bubble.timer.isActive()
         resumed_worker = bubble.worker
         bubble.close()

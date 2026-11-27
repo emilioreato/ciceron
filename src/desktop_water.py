@@ -21,6 +21,7 @@ from windows_glass import BackdropCapture, apply_capture_affinity, bind, capture
 
 TILE_SIZE = 192
 CAPTURE_PAD = 44
+WINDOW_INSET = 4
 WAVE_COUNT = 6
 get_key_state = bind(user, 'GetAsyncKeyState', c_short, c_int)
 get_system_metrics = bind(user, 'GetSystemMetrics', c_int, c_int)
@@ -184,7 +185,6 @@ class WaterCapture:
     def close(self):
         self.closed.set()
         self.wake.set()
-        self.thread.join(timeout=1)
 
     def run(self):
         buffers = {}
@@ -206,7 +206,9 @@ class WaterCapture:
                     capture = buffers.get(size)
                     if capture is None:
                         capture = buffers[size] = BackdropCapture()
-                    pixels = capture.read_bgra(*bounds, include_layered=True)
+                    # Do not ask GDI to composite layered windows again on
+                    # each tile. Cicerón's own panels are supplied as patches.
+                    pixels = capture.read_bgra(*bounds)
                     old = frames.get(key)
                     if pixels is not None:
                         frames[key] = old if old == (bounds, pixels) else (bounds, pixels)
@@ -223,12 +225,21 @@ class WaterCapture:
 
 class WaterCanvas(QOpenGLWidget):
     """A stable OpenGL window per monitor, drawing just the tiles with live strokes."""
+    @staticmethod
+    def window_area(screen):
+        rect = screen.geometry()
+        # Leave a narrow margin on the far edges to keep this a windowed
+        # surface, with a fixed origin so fast strokes never move the canvas.
+        return rect.adjusted(0, 0, -min(WINDOW_INSET, rect.width() - 1),
+                             -min(WINDOW_INSET, rect.height() - 1))
+
     def __init__(self, screen):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput |
                          Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         fmt = QSurfaceFormat()
         fmt.setVersion(2, 1)
         fmt.setAlphaBufferSize(8)
@@ -248,7 +259,7 @@ class WaterCanvas(QOpenGLWidget):
         self.synthetic = None
         self.winId()
         self.windowHandle().setScreen(screen)
-        self.setGeometry(screen.geometry())
+        self.setGeometry(self.window_area(screen))
 
     def initializeGL(self):
         try:
@@ -455,13 +466,9 @@ class DesktopWaterTrail(QObject):
 
     def start(self):
         pointer = QCursor.pos()
-        screen = QApplication.screenAt(pointer) or QApplication.primaryScreen()
+        # tick() opens the original canvas when there is a stroke to draw.
+        # Clicking the switch does not initialize OpenGL on the button event.
         self.active = True
-        try:
-            self.open_canvas(screen)
-        except (OSError, RuntimeError):
-            self.close()
-            raise
         self.last_point = (pointer.x(), pointer.y(), self.BASE_RADIUS, perf_counter())
         self.button_down = self.primary_button_down()
         self.timer.start()
@@ -701,7 +708,7 @@ class DesktopWaterTrail(QObject):
         regions = {}
         preview = capture_mode()
         for screen in screens:
-            rect = screen.geometry()
+            rect = WaterCanvas.window_area(screen)
             tiles = self.visible_tiles(rect, now)
             canvas = self.canvases.get(screen)
             if not tiles and canvas is None:
@@ -753,9 +760,9 @@ class DesktopWaterTrail(QObject):
                     for cell in sorted(tiles_to_read, key=lambda pos: abs(pos[0] - column) + abs(pos[1] - row)):
                         regions[screen, cell] = tiles_to_read[cell]
 
-        if regions and self.worker is None:
-            self.worker = WaterCapture()
-        if self.worker is not None:
+        if regions:
+            if self.worker is None:
+                self.worker = WaterCapture()
             self.worker.submit(regions)
             frames = self.worker.latest
             self.update_patches(now, active.values())
@@ -764,6 +771,8 @@ class DesktopWaterTrail(QObject):
                 canvas.frames = {cell: frame for cell, bounds in native.items()
                                  if (frame := frames.get((screen, cell))) is not None and frame[0] == bounds}
                 canvas.patches = self.patches
+        else:
+            self.stop_capture()
 
         period = min((display_period(screen) for screen in active), default=1 / 60)
         self.next_frame = max(self.next_frame + period, now + period / 2)

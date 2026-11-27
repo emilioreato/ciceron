@@ -62,6 +62,8 @@ $env:QT_QPA_PLATFORM = 'windows'
 
 ## Ciclo de vida y estado
 
+En la instalación desde fuentes, el lanzador abre el intérprete base de CPython con la ruta del entorno local. Así el centro y cada conexión del navegador usan un solo proceso Python cada uno, y conservan las dependencias de `Aplicacion\.entornos\`.
+
 - Al iniciar, el centro elige el perfil desde su ubicación y recupera la configuración guardada. Los accesos del sistema activan la instancia diaria existente. El lanzador de desarrollo usa otra instancia y otro perfil.
 - Al salir del centro, Qt detiene los temporizadores, desregistra las notificaciones de Windows y libera los efectos. Las miniapps lanzadas en procesos separados siguen su propio ciclo de vida. Ciérralas antes de mover la instalación o de trasladar sus datos.
 - Una miniapp guarda su estado en la carpeta indicada por `CICERON_APP_DATA`. Para actualizar su código, vuelve a importar el paquete con el mismo ID. Declara explícitamente sus archivos persistentes y versiona su formato. Un JSON de recordatorios, por ejemplo, lo interpreta la miniapp. El centro solo valida y traslada su archivo.

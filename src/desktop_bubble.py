@@ -1,6 +1,6 @@
 """Small click-through particle layer and lifecycle of the desktop effects."""
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QPainter, QRadialGradient
+from PySide6.QtGui import QColor, QCursor, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 
@@ -8,6 +8,7 @@ class DesktopParticles(QWidget):
     SIZE = 184
     RADIUS = 77
     GRID = 23
+    COLORS = tuple(QColor(value) for value in ('#59aadd', '#56bdab', '#9186d6', '#729fe0'))
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
@@ -15,13 +16,10 @@ class DesktopParticles(QWidget):
                          Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.pointer = QPoint(-10000, -10000)
         self.rest = 0
-        self.glow = QRadialGradient(QPointF(), 5.0)
-        self.glow.setColorAt(0, QColor(164, 217, 242, 145))
-        self.glow.setColorAt(.45, QColor(164, 217, 242, 70))
-        self.glow.setColorAt(1, QColor(164, 217, 242, 0))
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.update_pointer)
@@ -65,16 +63,11 @@ class DesktopParticles(QWidget):
                 distance = square ** .5
                 depth = 1 - distance / radius
                 push = 1 + depth * depth * 23 / max(distance, 1)
-                painter.setOpacity(.18 + depth * .78)
-                painter.save()
-                painter.translate(half + dx * push, half + dy * push)
-                painter.setBrush(self.glow)
-                painter.drawEllipse(QPointF(), 5, 5)
-                painter.setBrush(QColor('#213e55'))
-                painter.drawEllipse(QPointF(), 2.5, 2.5)
-                painter.setBrush(QColor('#f0fbff'))
-                painter.drawEllipse(QPointF(), 1.65, 1.65)
-                painter.restore()
+                color_index = ((x // grid) ^ (y // grid * 3)) % len(self.COLORS)
+                painter.setBrush(self.COLORS[color_index])
+                painter.setOpacity(.94 * min(1.0, depth / .40))
+                size = 1.15 + .85 * depth
+                painter.drawEllipse(QPointF(half + dx * push, half + dy * push), size, size)
 
     def hideEvent(self, event):
         self.timer.stop()

@@ -82,6 +82,25 @@ internal static class CiceronLauncher
         catch (IOException) { return true; }
     }
 
+    private static string BaseInterpreter(string environment, string redirector)
+    {
+        string config = Path.Combine(environment, "pyvenv.cfg");
+        if (!File.Exists(config)) return redirector;
+        foreach (string line in File.ReadLines(config))
+        {
+            int equals = line.IndexOf('=');
+            if (equals < 0 || !String.Equals(line.Substring(0, equals).Trim(), "home", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string home = line.Substring(equals + 1).Trim();
+            if (!Path.IsPathRooted(home)) return redirector;
+            string candidate = Path.GetFullPath(Path.Combine(home, Path.GetFileName(redirector)));
+            if (File.Exists(candidate) && !String.Equals(candidate, redirector, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+            break;
+        }
+        return redirector;
+    }
+
     private static ProcessStartInfo Configure(string root, bool host, string[] args)
     {
         string code = Path.Combine(root, "_internal");
@@ -99,9 +118,10 @@ internal static class CiceronLauncher
         string entry = Path.Combine(code, "src", host ? "browser_bridge.py" : "ciceron.pyw");
         string bootstrap = Path.Combine(code, "ejecutar_fuentes.py");
         if (!host && File.Exists(bootstrap)) entry = bootstrap;
-        return new ProcessStartInfo
+        string executable = BaseInterpreter(environment, interpreter);
+        var info = new ProcessStartInfo
         {
-            FileName = interpreter,
+            FileName = executable,
             WorkingDirectory = root,
             Arguments = "-E -s -B " + Quote(entry)
                 + (args.Length == 0 ? "" : " " + String.Join(" ", Array.ConvertAll(args, Quote))),
@@ -110,6 +130,11 @@ internal static class CiceronLauncher
             RedirectStandardInput = host,
             RedirectStandardOutput = host
         };
+        // Pass the same virtual interpreter path that CPython's Windows
+        // redirector sets, without keeping a second Python process waiting.
+        if (executable != interpreter)
+            info.EnvironmentVariables["__PYVENV_LAUNCHER__"] = interpreter;
+        return info;
     }
 
     private static bool Repair(string root)

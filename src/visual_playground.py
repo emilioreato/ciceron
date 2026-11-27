@@ -114,6 +114,8 @@ class EffectSwitch(QPushButton):
         self.setObjectName('effectSwitch')
         self.setFixedHeight(34)
         self.setCheckable(True)
+        self.setAutoDefault(False)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.description = description
         self.clicked.connect(command)
 

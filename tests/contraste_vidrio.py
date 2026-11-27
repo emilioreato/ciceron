@@ -663,8 +663,9 @@ white_frame.fill(QColor('white'))
 worker = Mock(latest=((bounds, white_frame), (None, None)))
 dock.backdrop = worker
 dock.progress = .8
+dock.transition_to = 1.0
 dock.capture()
-assert dock.using_glass and dock.layer.frame is white_frame
+assert not dock.using_glass and dock.layer.frame is None
 dock.progress = 1.0
 dock.capture()
 assert dock.using_glass and dock.layer.frame is white_frame
@@ -696,13 +697,13 @@ with patch('edge_dock.time.monotonic', return_value=10.0) as now:
     assert dock.layer.frame is black_frame and not dock.layer.light
 
 # Release the idle worker and texture without forgetting the last ink tone.
-dock.progress = 0.0
+dock.progress = dock.transition_to = 0.0
 worker.lens = None
 dock.release_idle_capture()
 worker.close.assert_called_once()
 assert dock.layer.frame is None and not dock.is_light()
 dock.backdrop = worker
-dock.progress = .8
+dock.progress = dock.transition_to = 1.0
 with patch('edge_dock.time.monotonic', return_value=12.0) as now:
     dock.capture()
     assert dock.layer.frame is None and not dock.is_light()
@@ -805,7 +806,7 @@ assert affinity(dock) == affinity(panel) == affinity(count) == 0
 assert dock.backdrop is None and not panel.capture_enabled
 count.close()
 dock.shutdown()
-assert dock.panel_mouse_press.hook is None
+assert dock.panel_mouse_press.thread is None and not dock.panel_mouse_press.retiring
 
 
 class OpeningDesktop(QWidget):
@@ -866,7 +867,26 @@ with (
                 light, panel.dark, panel.layer.frame, dock.backdrop.error if dock.backdrop else None)
             assert panel.layer.glass_mix == 1
             assert not panel.layer.grabFramebuffer().isNull()
+            assert dock.panel_mouse_press.thread is not None
+            assert dock.panel_fold is None and panel.mask().isEmpty()
+            # Each destination reopens from a fresh sample at its own bounds.
+            with (patch.object(panel, 'close', wraps=panel.close) as close,
+                  patch.object(panel, 'show_panel', wraps=panel.show_panel) as show):
+                for destination, size in (('browser', (290, 210)), ('settings', (410, 330))):
+                    old_frame = panel.layer.frame
+                    old_geometry = panel.geometry()
+                    content = QWidget()
+                    content.resize(*size)
+                    dock.toggle_panel(destination, lambda: content)
+                    assert dock.panel is panel and panel.key == destination
+                    assert panel.windowOpacity() == 0
+                    assert dock.opening_glass is not None and dock.opening_glass.owner is panel
+                    wait_for_opening(lambda: panel.windowOpacity() == 1)
+                    assert panel.using_glass and panel.layer.frame is not None and panel.layer.frame is not old_frame
+                    assert panel.geometry() == panel.preferred_geometry() != old_geometry
+                assert close.call_count == show.call_count == 2
             panel.close()
+            assert dock.panel_mouse_press.receiver is None
     finally:
         dock.shutdown()
         desktop.close()

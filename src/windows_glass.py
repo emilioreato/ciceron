@@ -2,6 +2,7 @@
 import ctypes as C
 from ctypes import wintypes as W
 import os
+from threading import Event, Thread
 
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QImage
@@ -200,6 +201,9 @@ mouse_hook_proc = C.WINFUNCTYPE(C.c_ssize_t, C.c_int, W.WPARAM, W.LPARAM)
 install_mouse_hook = bind(user, 'SetWindowsHookExW', W.HANDLE, C.c_int, mouse_hook_proc, W.HINSTANCE, W.DWORD)
 uninstall_mouse_hook = bind(user, 'UnhookWindowsHookEx', W.BOOL, W.HANDLE)
 next_mouse_hook = bind(user, 'CallNextHookEx', C.c_ssize_t, W.HANDLE, C.c_int, W.WPARAM, W.LPARAM)
+peek_mouse_message = bind(user, 'PeekMessageW', W.BOOL, C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT, W.UINT)
+wait_for_mouse_message = bind(user, 'MsgWaitForMultipleObjects', W.DWORD, W.DWORD,
+                              C.POINTER(W.HANDLE), W.BOOL, W.DWORD, W.DWORD)
 module_handle = bind(kernel, 'GetModuleHandleW', W.HMODULE, W.LPCWSTR)
 dwm = C.WinDLL('dwmapi')
 get_dwm_attribute = bind(dwm, 'DwmGetWindowAttribute', W.LONG, W.HWND, W.DWORD, C.c_void_p, W.DWORD)
@@ -245,26 +249,59 @@ class PanelMousePress:
     MESSAGE = 0x8351
 
     def __init__(self):
-        self.hook = None
+        self.thread = None
+        self.cancelled = None
+        self.retiring = []
         self.receiver = None
-        self.procedure = mouse_hook_proc(self.notify)
 
     def start(self, receiver, panel):
-        self.receiver = receiver
-        self.panel = panel
-        if self.hook is None:
-            self.hook = install_mouse_hook(14, self.procedure, module_handle(None), 0)  # WH_MOUSE_LL
+        self.receiver = (receiver, panel)
+        if self.thread is None or not self.thread.is_alive():
+            self.retiring = [thread for thread in self.retiring if thread.is_alive()]
+            self.cancelled = Event()
+            self.thread = Thread(target=self.run, args=(self.cancelled,), name='Ciceron-Raton', daemon=True)
+            self.thread.start()
 
     def stop(self):
         self.receiver = None
-        if self.hook is not None and uninstall_mouse_hook(self.hook):
-            self.hook = None
+        if self.thread is not None:
+            self.cancelled.set()
+            self.retiring.append(self.thread)
+            self.thread = None
 
-    def notify(self, code, message, data):
-        if self.receiver and code == 0 and message in (0x0201, 0x0204, 0x0207):
-            point = W.POINT.from_address(data)  # MSLLHOOKSTRUCT starts with the screen point.
-            post_message(self.receiver, self.MESSAGE, window_at(point) or 0, self.panel)
-        return next_mouse_hook(None, code, message, data)
+    def shutdown(self):
+        self.stop()
+        for thread in self.retiring:
+            thread.join(timeout=.1)
+        self.retiring.clear()
+
+    def run(self, cancelled):
+        @mouse_hook_proc
+        def notify(code, message, data):
+            target = self.receiver
+            if not cancelled.is_set() and target and code == 0 and message in (0x0201, 0x0204, 0x0207):
+                receiver, panel = target
+                point = W.POINT.from_address(data)  # MSLLHOOKSTRUCT starts with the screen point.
+                post_message(receiver, self.MESSAGE, window_at(point) or 0, panel)
+            return next_mouse_hook(None, code, message, data)
+
+        msg = W.MSG()
+        peek_mouse_message(C.byref(msg), None, 0, 0, 0)
+        if cancelled.is_set():
+            return
+        # Windows delivers WH_MOUSE_LL on the installing thread. Keep its
+        # message pump independent of Qt, OpenGL and window composition.
+        hook = install_mouse_hook(14, notify, module_handle(None), 0)
+        if not hook:
+            return
+        try:
+            while not cancelled.is_set():
+                while peek_mouse_message(C.byref(msg), None, 0, 0, 1):
+                    if cancelled.is_set():
+                        return
+                wait_for_mouse_message(0, None, False, 20, 0x04FF)  # QS_ALLINPUT
+        finally:
+            uninstall_mouse_hook(hook)
 
 
 def window_belongs_to(hwnd, top):

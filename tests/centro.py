@@ -631,6 +631,8 @@ with TemporaryDirectory() as temporary:
         assert not dock.apps_expanded and dock.apps_animation.target == dock.compact_height
         assert first_app.isVisible() and not first_app.isEnabled()
         dock.apps_animation.curve.setCurrentTime(45)
+        dock.update_dock()
+        assert not dock.apps_expanded
         cursor.pos.return_value = trigger_point
         dock.update_dock()
         assert dock.apps_expanded and dock.apps_animation.target > dock.compact_height
@@ -714,24 +716,11 @@ with TemporaryDirectory() as temporary:
     assert center.dock.panel.key == 'settings' and center.window.isVisible()
     center.dock.panel.close()
     dock = center.dock
-    with patch.object(dock, 'prime_initial_capture') as prime_capture:
+    with (patch('edge_dock.DockBackdropCapture') as capture_worker,
+          patch.object(dock, 'raise_') as raise_dock):
         center.show_edge_dock()
-        prime_capture.assert_called_once_with()
-    previous_glass = dock.glass_enabled
-    dock.glass_enabled = True
-    with patch('edge_dock.DockBackdropCapture') as capture_worker, \
-            patch('edge_dock.apply_capture_affinity', return_value=True), \
-            patch('edge_dock.client_bounds', return_value=(10, 20, 55, 600)), \
-            patch('edge_dock.energy_saver_active', return_value=False):
-        capture_worker.return_value.latest = None
-        dock.prime_initial_capture()
-        dock.prime_initial_capture()
-        capture_worker.assert_called_once_with()
-        capture_worker.return_value.submit.assert_called_once_with(((10, 20, 55, 600), None))
-        assert not dock.capture_timer.isActive()
-    dock.backdrop = None
-    dock.initial_capture_attempted = False
-    dock.glass_enabled = previous_glass
+        capture_worker.assert_not_called()
+        raise_dock.assert_not_called()
     dock.pure = True
     dock.progress = (dock.HANDLE_FADE_END + .76) / 2
     dock.layout_icons()
@@ -772,6 +761,11 @@ with TemporaryDirectory() as temporary:
         scale = image.devicePixelRatio()
         return image.pixelColor(round(5 * scale), round(switch.height() / 2 * scale))
 
+    def switch_chrome(switch):
+        image = switch.grab().toImage()
+        y = round(switch.height() * image.devicePixelRatio() / 2)
+        return image.pixelColor(0, y), switch_fill(switch)
+
     QTest.mouseMove(visual.particles, visual.particles.rect().center())
     app.processEvents()
     bubble_idle = switch_fill(visual.bubble)
@@ -790,11 +784,15 @@ with TemporaryDirectory() as temporary:
     fake_bubble.close.reset_mock()
     fake_water = Mock()
     fake_water.isVisible.return_value = True
+    QTest.mouseMove(visual.water, visual.water.rect().center())
+    app.processEvents()
+    water_idle = switch_chrome(visual.water)
     with patch('desktop_water.DesktopWaterTrail', return_value=fake_water), \
             patch('gpu_lens.DesktopBubble', return_value=fake_bubble):
         visual.bubble.click()
-        visual.water.click()
+        QTest.mouseClick(visual.water, module.Qt.MouseButton.LeftButton)
         assert visual.water.isChecked() and not visual.bubble.isChecked()
+        assert switch_chrome(visual.water) == water_idle
         fake_bubble.close.assert_called_once()
         visual.water.click()
         assert not visual.water.isChecked()
@@ -803,10 +801,12 @@ with TemporaryDirectory() as temporary:
     QTest.mouseMove(visual.bubble, visual.bubble.rect().center())
     app.processEvents()
     particles_idle = switch_fill(visual.particles)
+    particles_chrome = switch_chrome(visual.particles)
     fake_particles = Mock()
     with patch('desktop_bubble.DesktopParticles', return_value=fake_particles):
         QTest.mouseClick(visual.particles, module.Qt.MouseButton.LeftButton)
         assert visual.particles.isChecked()
+        assert switch_chrome(visual.particles) == particles_chrome
         QTest.mouseClick(visual.particles, module.Qt.MouseButton.LeftButton)
         QTest.mouseMove(visual.particles, visual.particles.rect().center())
         app.processEvents()
@@ -908,6 +908,9 @@ with TemporaryDirectory() as temporary:
         cursor.pos.return_value = dock.mapToGlobal(QPoint(-5, -5))
         dock.leaveEvent(QEvent(QEvent.Type.Leave))
         assert not dock.hover_timer.isActive() and not dock.animation.isActive()
+        cursor.pos.return_value = dock.mapToGlobal(QPoint(-300, -300))
+        dock.probe_hover()
+        assert dock.hover_probe.interval() == dock.HOVER_IDLE_PROBE_MS
         cursor.pos.return_value = dock.mapToGlobal(edge)
         # The cursor can be on the handle without Qt delivering a fresh Enter event.
         dock.hover_probe.timeout.emit()
@@ -992,6 +995,24 @@ with TemporaryDirectory() as temporary:
         QTest.qWait(round(dock.HIDE_DELAY * 1000) + 20)
         dock.update_dock()
     assert dock.progress == 0.0 and not dock.animation.isActive()
+    # The shrinking capsule can move under the cursor even when the mouse
+    # stays still. That must not reverse the fold or start another reveal.
+    dock.progress = dock.transition_to = 1.0
+    with (patch('edge_dock.QCursor') as cursor,
+          patch.object(dock, 'pointer_over_dock', return_value=False) as hit,
+          patch('edge_dock.time.monotonic', return_value=40.0) as now):
+        cursor.pos.return_value = dock.mapToGlobal(edge)
+        dock.leave_at = 0.0
+        dock.motion_enabled = True
+        dock.update_dock()
+        assert dock.transition_to == 0.0
+        hit.return_value = True
+        for step in range(1, 12):
+            now.return_value = 40.0 + .02 * step
+            dock.update_dock()
+        assert dock.progress == 0.0 and dock.hover_blocked
+        dock.probe_hover()
+        assert not dock.hover_timer.isActive()
     dock.motion_enabled = True
     dock.set_glass(False)
     first = Mock(side_effect=module.QWidget)

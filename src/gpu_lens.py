@@ -189,7 +189,7 @@ void main() {
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
         color = glass_tone < 0.5
             ? mix(color * min(1.0, 0.41 / max(luma, 0.001)), vec3(0.15), 0.24)
-            : mix(color, vec3(0.87, 0.92, 1.0),
+            : mix(color, vec3(0.92),
                   max(0.0, (0.64 - luma) / max(1.0 - luma, 0.001)) * smoothstep(0.10, 0.45, luma));
         if (bevel > 0.0) {
             vec3 edge_color = texture2D(backdrop, coord).rgb;
@@ -375,6 +375,7 @@ class DesktopBubble(QOpenGLWidget):
         super().__init__(None,flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         fmt=QSurfaceFormat(); fmt.setVersion(2,1); fmt.setAlphaBufferSize(8); fmt.setSwapInterval(0); self.setFormat(fmt)
         self.setWindowTitle('Burbuja de Cicerón'); self.setFixedSize(116,116)
         self.frame=None; self.program=None; self.texture=None; self.gl_error=None; self.frame_dirty=False; self.texture_size=None; self.started=time.monotonic()
@@ -496,6 +497,9 @@ class DesktopBubble(QOpenGLWidget):
             return
         self.worker.close()
         self.worker = None
+        dock = self.dock_provider() if self.dock_provider is not None else None
+        if dock is not None and self.capture_source is dock.backdrop:
+            dock.schedule_idle_capture()
 
     def capture_request(self, screen, interval):
         tile = self.geometry().adjusted(-self.MARGIN, -self.MARGIN, self.MARGIN, self.MARGIN)
@@ -573,7 +577,6 @@ class DesktopBubble(QOpenGLWidget):
             self.close()
             return
         self.native_frame = None
-        self.tick()
         self.timer.start()
 
     def paintGL(self):

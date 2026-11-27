@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -84,6 +85,43 @@ source[0, 0, 2] = 255
 new_frames, _ = dock_capture.capture_native(camera, desktop, 'test', bounds, None)
 assert new_frames[0][1] is not frames[0][1]
 assert new_frames[0][1].pixelColor(0, 0).red() == 255
+# With the rail parked, shared DXGI capture reads just the bubble's region.
+camera.grab.return_value = source[1:4, 2:5]
+lens = ((2, 1, 1.0), 3, .016, (('test', (2, 1, 5, 4), (0, 0, 3, 3)),), (2, 1))
+empty, lens_frame = dock_capture.capture_native(camera, desktop, 'test', (None, None), lens)
+assert empty == ((None, None), (None, None)) and lens_frame[2].shape == (3, 3, 4)
+assert camera.grab.call_args.kwargs['region'] == (2, 1, 5, 4)
+
+# A bubble may be the only client of the native reader once the dock folds.
+# Opening the bar again can reuse that camera on the same monitor.
+def grab_region(*, region, **_):
+    x, y, right, bottom = region
+    return np.zeros((bottom - y, right - x, 4), dtype=np.uint8)
+
+
+camera.grab.side_effect = grab_region
+fake_com = Mock(COMError=OSError)
+with (patch.dict(sys.modules, {'dxcam': SimpleNamespace(__factory=object())}),
+      patch('lens_capture.comtypes', fake_com),
+      patch.object(DockBackdropCapture, 'create_camera',
+                   return_value=(camera, desktop, 'test')) as create_camera):
+    worker = DockBackdropCapture()
+    try:
+        reader = worker.lens_reader()
+        reader.submit(lens)
+        deadline = time.monotonic() + 1
+        while reader.latest is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert reader.latest is not None and reader.backend == 'dxgi'
+        worker.submit(bounds)
+        deadline = time.monotonic() + 1
+        while (worker.latest is None or worker.latest[0][0] != bounds[0]) and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.latest is not None and worker.latest[0][0] == bounds[0]
+        create_camera.assert_called_once_with(name='test')
+    finally:
+        worker.close()
+        worker.thread.join(2)
 
 # Opening samples at identical coordinates must each read the current desktop.
 with patch('lens_capture.comtypes', None), patch('lens_capture.BackdropCapture') as source:
@@ -194,6 +232,20 @@ with (
         assert dock.progress == 1 and dock.using_glass and dock.layer.frame is actual
         assert dock.is_light() == (actual is light) and dock.layer.glass_mix == 1
 
+    # Reject an isolated color jump before the very first visible frame.
+    dock.reset_to_handle()
+    dock.hover_blocked = False
+    with patch.object(QApplication, 'platformName', return_value='windows'):
+        dock.probe_hover()
+        dock.confirm_hover()
+        for index, frame in enumerate((light, dark, dark)):
+            marker = opening_source.submit.call_args.kwargs['opening']
+            opening_source.opening_latest = marker, (int(dock.winId()), bounds[0], frame)
+            dock.capture()
+            if index < 2:
+                assert dock.progress == 0 and dock.opening_glass is not None
+        assert dock.progress == 1 and dock.layer.frame is dark and not dock.is_light()
+
     panel = dock.panel_shell()
     with (
         patch.object(panel, 'prepare_layer', side_effect=lambda enabled: enabled),
@@ -240,6 +292,25 @@ with (
         assert dock.progress == 1 and dock.layer.frame is None and not dock.is_light()
 dock.backdrop = None
 dock.opening_source = None
+dock.shutdown()
+
+dock = EdgeDock(QIcon(), lambda: None)
+dock.show()
+shared = Mock(lens=object())
+opening = Mock()
+dock.backdrop, dock.opening_source = shared, opening
+dock.schedule_idle_capture()
+shared.submit.assert_called_with((None, None))
+dock.release_idle_capture()
+opening.close.assert_called_once()
+shared.close.assert_not_called()
+assert dock.backdrop is shared and dock.opening_source is None
+assert not dock.capture_timer.isActive()
+shared.lens = None
+dock.schedule_idle_capture()
+dock.release_idle_capture()
+shared.close.assert_called_once()
+assert dock.backdrop is None
 dock.shutdown()
 
 dock = EdgeDock(QIcon(), lambda: None)

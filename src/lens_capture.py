@@ -164,6 +164,13 @@ class DockBackdropCapture:
                 bounds, opening = request or ((None, None), None)
                 dock_due = request is not last_request
                 last_request = request
+                dock_requested = any(bounds)
+                if dock_due and not dock_requested:
+                    self.latest = self.opening_latest = None
+                    for source in sources:
+                        source.close()
+                if not dock_requested and lens_request is None:
+                    continue
                 if dock_due and opening is not None:
                     # Read the current pixels before initializing DXGI or reusing
                     # any cached image from the previous opening.
@@ -191,24 +198,29 @@ class DockBackdropCapture:
                 lens_request = lens.request if lens is not None else None
                 frames, lens_frame = (), None
                 if self.factory is not None and time.perf_counter() >= retry and (
-                        dock_due or lens_request is not None) and bounds[0] is not None:
+                        (dock_due and dock_requested) or lens_request is not None):
                     try:
-                        x, y = bounds[0][:2]
-                        if camera is None or not (output_rect[0] <= x < output_rect[2] and
-                                                  output_rect[1] <= y < output_rect[3]):
-                            if camera is not None:
-                                release_camera(camera)
-                            if secondary is not None:
-                                release_camera(secondary)
-                                secondary = secondary_name = None
-                            camera, output_rect, output_name = self.create_camera(x, y)
+                        if bounds[0] is not None:
+                            x, y = bounds[0][:2]
+                            if camera is None or not (output_rect[0] <= x < output_rect[2] and
+                                                      output_rect[1] <= y < output_rect[3]):
+                                if camera is not None:
+                                    release_camera(camera)
+                                if (secondary is not None and secondary_rect[0] <= x < secondary_rect[2] and
+                                        secondary_rect[1] <= y < secondary_rect[3]):
+                                    camera, output_rect, output_name = secondary, secondary_rect, secondary_name
+                                else:
+                                    if secondary is not None:
+                                        release_camera(secondary)
+                                    camera, output_rect, output_name = self.create_camera(x, y)
+                                secondary = secondary_rect = secondary_name = None
                         if camera is not None:
                             frames, lens_frame = self.capture_native(camera, output_rect, output_name,
                                                                      bounds if dock_due else (None, None), lens_request,
                                                                      fresh=fresh_native)
                         if lens_frame is None and lens_request is not None and len(lens_request[3]) == 1:
                             name = lens_request[3][0][0]
-                            if name != output_name:
+                            if camera is None or name != output_name:
                                 try:
                                     if name != secondary_name:
                                         if secondary is not None:

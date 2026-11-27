@@ -999,7 +999,7 @@ class App:
             if self.dock.pending_panel is not None and self.dock.pending_panel[0] == 'settings':
                 return
             if self.dock.panel is None or self.dock.panel.key != 'settings':
-                self.dock.toggle_panel('settings', lambda: self.window, persistent=True)
+                self.dock.toggle_panel('settings', lambda: self.window, persistent=True, direct=True)
             else:
                 self.dock.panel.raise_()
                 self.dock.panel.activateWindow()
@@ -1009,7 +1009,6 @@ class App:
         self.window.activateWindow()
 
     def open_center(self):
-        self.show()
         self.open_page('general')
 
     def toggle_center(self):
@@ -1083,9 +1082,10 @@ class App:
         self.dock.set_glass(self.window.glass)
         self.dock.set_motion_enabled(self.cfg['dock_motion'])
         self.dock.transparency = self.window.transparency
+        if self.dock.isVisible():
+            return
         self.dock.show()
         self.dock.raise_()
-        self.dock.prime_initial_capture()
 
     def toggle_settings_panel(self):
         def settings():

@@ -382,7 +382,8 @@ class GlassBackdrop(QOpenGLWidget):
                 items.append((widget, .68))
         for widget in owner.findChildren(QPushButton):
             if widget.window() is owner and widget.isVisible():
-                active = widget.isChecked() or widget.isDown() or widget.underMouse()
+                active = widget.isDown() or (widget.objectName() != 'effectSwitch' and
+                                             (widget.isChecked() or widget.underMouse()))
                 items.append((widget, .86 if active else .72))
         for kind in (QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit):
             for widget in owner.findChildren(kind):

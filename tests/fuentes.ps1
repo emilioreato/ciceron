@@ -1,3 +1,4 @@
+param([string]$SemillaPython = '')
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $root = Join-Path ([IO.Path]::GetTempPath()) ('Ciceron-prueba-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -6,7 +7,7 @@ $profile = Join-Path $fixture 'diario'
 $key = 'HKCU:\Software\CiceronPruebaFuentes-' + [guid]::NewGuid().ToString('N')
 $run = $key + '\Run'
 $native = $key + '\Native'
-$seed = Join-Path $repository '.venv'
+$seed = if ($SemillaPython) { (Resolve-Path -LiteralPath $SemillaPython).Path } else { Join-Path $repository '.venv' }
 $env:APPDATA = Join-Path $root 'appdata'
 $env:LOCALAPPDATA = Join-Path $root 'local'
 $fakePrograms = Join-Path $root 'programas'
@@ -25,7 +26,13 @@ function Start-TestCenter {
     $process = Start-Process -FilePath $launcher -ArgumentList '--inicio-silencioso' -WindowStyle Hidden -PassThru
     if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Fallo el lanzador diario.' }
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
-        if (Test-CiceronSourceRunning $profile) { return }
+        if (Test-CiceronSourceRunning $profile) {
+            $entry = Join-Path $profile '_internal\ejecutar_fuentes.py'
+            $running = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($entry) })
+            if ($running.Count -ne 1) { throw "El centro debe usar un proceso Python; hay $($running.Count)." }
+            return
+        }
         Start-Sleep -Milliseconds 100
     }
     throw 'El centro diario no abrio.'
@@ -97,8 +104,12 @@ try {
     if (!(Test-CiceronSourceRunning $profile)) { throw 'No se abrió la copia estable.' }
     Start-Sleep -Milliseconds 750
     [IO.File]::WriteAllText($liveEntry, $source.Replace("'recarga'", "'reparado'"))
-    for ($i = 0; $i -lt 100 -and [IO.File]::ReadAllText($marker) -ne 'reparado'; $i++) { Start-Sleep -Milliseconds 100 }
-    if ([IO.File]::ReadAllText($marker) -ne 'reparado') { throw 'La copia estable no regresó al código corregido.' }
+    $repaired = $null
+    for ($i = 0; $i -lt 100 -and $repaired -ne 'reparado'; $i++) {
+        $repaired = Get-Content -LiteralPath $marker -Raw -ErrorAction SilentlyContinue
+        if ($repaired -ne 'reparado') { Start-Sleep -Milliseconds 100 }
+    }
+    if ($repaired -ne 'reparado') { throw 'La copia estable no regresó al código corregido.' }
     for ($i = 0; $i -lt 100 -and !(Test-CiceronSourceRunning $profile); $i++) { Start-Sleep -Milliseconds 100 }
     Stop-CiceronSource $profile
     [IO.File]::WriteAllText($liveEntry, $baseline)

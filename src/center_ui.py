@@ -212,14 +212,15 @@ class AppCardIdentity(QFrame):
         self.badge.setPixmap(icon.pixmap(30, 30))
 
 
-def effect_switch_state_styles(selector, *, idle_fill, hover_border, checked_fill, pressed_fill):
-    """Keep an inactive toggle's hover treatment separate from its active fill."""
+def effect_switch_state_styles(selector, *, fill, ink, border, focus_border):
+    """Keep the switch indicator as the only visual change when checked."""
     return f'''
-        {selector}:hover {{ background: {idle_fill}; border-color: {hover_border}; }}
-        {selector}:pressed {{ background: {pressed_fill}; }}
-        {selector}:checked {{ background: {checked_fill}; }}
-        {selector}:checked:hover {{ background: {checked_fill}; border-color: {hover_border}; }}
-        {selector}:checked:pressed {{ background: {pressed_fill}; }}
+        {selector}:enabled, {selector}:hover, {selector}:pressed, {selector}:checked {{
+            background: {fill}; color: {ink}; border-color: {border};
+        }}
+        {selector}:focus, {selector}:hover:focus, {selector}:checked:focus {{
+            border-color: {focus_border};
+        }}
     '''
 
 
@@ -299,8 +300,8 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
              'background: rgba(246,249,255,190); border-color: rgba(255,255,255,190);'),
     )
     styles += (effect_switch_state_styles(
-        scope + 'QPushButton#effectSwitch', idle_fill=control_surface,
-        hover_border=control_border, checked_fill=selected, pressed_fill=control_hover),)
+        scope + 'QPushButton#effectSwitch', fill=control_surface, ink=control_ink,
+        border=control_border, focus_border='#737373' if light else '#a3a3a3'),)
     return '\n'.join(styles) + timer_button_styles(scope.strip(), dark=not light, pure=True, live=live_controls)
 
 
@@ -541,8 +542,8 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
             }}
         '''
     styles += effect_switch_state_styles(
-        'QPushButton#effectSwitch', idle_fill=button_fill, hover_border=accent,
-        checked_fill=pressed, pressed_fill=pressed)
+        'QPushButton#effectSwitch', fill=button_fill, ink=button_ink,
+        border=stroke, focus_border='#a3a3a3' if dark or monochrome else '#737373')
     return styles + f'''
         QFrame[controlMaterial="true"] {{
             background: {surface}; border: 1px solid {stroke}; border-radius: 11px;
