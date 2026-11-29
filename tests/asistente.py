@@ -1,20 +1,518 @@
 """Exercise the optional assistant and notebook without using the desktop clipboard."""
+import ctypes
+from ctypes import wintypes
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.machinery
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QProcess, QThreadPool, QTimer, Qt, QUrl
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QCheckBox
 
 
 source = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(source))
+
+
+class ProviderFixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path in ('/dictado', '/dictado-silencio'):
+            self.server.audio_request = (body, self.headers['Content-Type'], self.headers['Authorization'])
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"text":""}' if self.path == '/dictado-silencio' else b'{"text":"Dictado de prueba"}')
+            return
+        if self.path == '/lectura':
+            self.server.speech_request = (json.loads(body), self.headers['Authorization'])
+            self.server.speech_requests.append(self.server.speech_request)
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.end_headers()
+            self.wfile.write(self.server.wav)
+            return
+        self.server.received.append((self.path, json.loads(body), self.headers.get('Authorization')))
+        if self.path == '/mal':
+            self.send_response(302)
+            self.send_header('Location', '/puente')
+            self.end_headers()
+            return
+        self.send_response(200)
+        if self.path == '/chat':
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"En "}}]}\n\n')
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"directo"}}]}\n\ndata: [DONE]\n\n')
+        elif self.path == '/claude':
+            self.server.anthropic_headers = (self.headers['x-api-key'], self.headers['anthropic-version'])
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            for event in ({'type': 'ping'}, {'type': 'content_block_delta', 'delta': {'type': 'thinking_delta'}},
+                          {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'Respuesta '}},
+                          {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'de Claude'}},
+                          {'type': 'message_stop'}):
+                self.wfile.write(('data: ' + json.dumps(event) + '\r\n\r\n').encode())
+        else:
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"protocol":"ciceron.assistant.v1","answer":"Respuesta del puente"}')
+
+
+def settle(*signals):
+    loop = QEventLoop()
+    for signal in signals:
+        signal.connect(loop.quit)
+    QTimer.singleShot(3000, loop, loop.quit)
+    loop.exec()
+    for signal in signals:
+        signal.disconnect(loop.quit)
+
+
+def check_provider(quick):
+    from assistant_connection import ANTHROPIC, AssistantConnection, PROTOCOL, Provider
+    from assistant_audio import AudioConnection, pcm_wave
+    from assistant_settings import AudioRoute
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), ProviderFixture) as server:
+        server.received = []
+        server.speech_requests = []
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        origin = f'http://127.0.0.1:{server.server_port}'
+        try:
+            quick.provider = Provider(origin + '/puente', PROTOCOL, token_env='CICERON_TEST_TOKEN')
+            quick.set_context('Fragmento explícito')
+            answered = QSignalSpy(quick.connection.answered)
+            with patch.dict(os.environ, {'CICERON_TEST_TOKEN': 'token-de-prueba'}):
+                quick.send()
+                settle(quick.connection.answered, quick.connection.failed)
+                assert answered.count() == 1, quick.status.text()
+            assert quick.answer.toPlainText() == 'Vos\n¿Qué significa esto?\n\nAsistente\nRespuesta del puente'
+            assert server.received == [('/puente', {'protocol': PROTOCOL, 'question': '¿Qué significa esto?',
+                                                    'context': 'Fragmento explícito', 'history': []},
+                                        'Bearer token-de-prueba')]
+            quick.provider = Provider(origin + '/chat', model='modelo-prueba')
+            quick.question.setPlainText('¿Y esto?')
+            answered = QSignalSpy(quick.connection.answered)
+            chunks = QSignalSpy(quick.connection.chunk)
+            quick.send()
+            settle(quick.connection.answered, quick.connection.failed)
+            assert answered.count() == 1 and chunks.count() == 2
+            assert quick.answer.toPlainText().endswith('Vos\n¿Y esto?\n\nAsistente\nEn directo')
+            assert 'Respuesta del puente' in quick.answer.toPlainText()
+            assert server.received[-1][1]['messages'][-2]['content'] == 'Respuesta del puente'
+            quick.provider = Provider(origin + '/mal', PROTOCOL)
+            quick.question.setPlainText('Conservar al fallar')
+            failed = QSignalSpy(quick.connection.failed)
+            quick.send()
+            settle(quick.connection.answered, quick.connection.failed)
+            assert failed.count() == 1 and 'HTTP 302' in quick.status.text()
+            assert len(server.received) == 3 and quick.question.toPlainText() == 'Conservar al fallar'
+            assert quick.answer.toPlainText().endswith('En directo') and len(quick.session.turns) == 2
+            clipboard = Mock()
+            with patch.object(QApplication, 'clipboard', return_value=clipboard):
+                quick.copy_action.trigger()
+            assert 'Respuesta del puente' in clipboard.setText.call_args.args[0]
+
+            chat = AssistantConnection()
+            answer = QSignalSpy(chat.answered)
+            chunks = QSignalSpy(chat.chunk)
+            chat.send(Provider(origin + '/claude', ANTHROPIC, 'claude-prueba'), 'Pregunta', 'Texto', [], 'clave-claude')
+            settle(chat.answered, chat.failed)
+            assert answer.at(0) == ['Respuesta de Claude'] and chunks.count() == 2
+            assert server.anthropic_headers == ('clave-claude', '2023-06-01')
+            _, payload, authorization = server.received[-1]
+            assert authorization is None and payload['max_tokens'] > 0 and payload['system']
+            assert len(payload['messages']) == 1 and payload['messages'][0]['content'].endswith('Texto')
+
+            audio = AudioConnection()
+            transcript = QSignalSpy(audio.transcript)
+            spoken = QSignalSpy(audio.audio)
+            server.wav = pcm_wave(b'\0\0' * 4000, 16_000)
+            dictate = AudioRoute('openai')
+            read = AudioRoute('xai')
+            dictate_url, model, voice = dictate.target('dictate')
+            assert dictate_url.host() == 'api.openai.com' and model == 'gpt-transcribe'
+            with patch.object(AudioRoute, 'target', return_value=(type(dictate_url)(origin + '/dictado'), model, voice)):
+                audio.start('dictate', dictate, 'clave-openai', server.wav)
+            settle(audio.transcript, audio.failed)
+            assert transcript.at(0) == ['Dictado de prueba']
+            body, content_type, authorization = server.audio_request
+            assert (authorization == 'Bearer clave-openai' and content_type.startswith('multipart/form-data;')
+                    and b'gpt-transcribe' in body and server.wav in body)
+            read_url, model, voice = read.target('read')
+            assert read_url.host() == 'api.x.ai'
+            with patch.object(AudioRoute, 'target', return_value=(type(read_url)(origin + '/lectura'), model, voice)):
+                audio.start('read', read, 'clave-xai', 'Respuesta a leer')
+            settle(audio.audio, audio.failed)
+            assert spoken.at(0) == [server.wav]
+            assert server.speech_request == ({'text': 'Respuesta a leer', 'voice_id': 'eve', 'language': 'auto',
+                                              'output_format': {'codec': 'wav', 'sample_rate': 24000}},
+                                             'Bearer clave-xai')
+            check_connection_tests(quick, server, origin)
+            check_full_reading(quick, server, origin)
+        finally:
+            server.shutdown()
+            worker.join(2)
+
+
+def check_connection_tests(quick, server, origin):
+    from assistant_connection import Provider
+    from assistant_settings import AssistantSettings, AudioRoute
+    from assistant_setup import ConnectionSetup, VOICE_SAMPLE
+
+    dialog = ConnectionSetup(quick, quick.config_path, AssistantSettings())
+    dialog.text_setup.service.setCurrentIndex(dialog.text_setup.service.findData('openai'))
+    dialog.credentials['openai'][0].setText('clave-sin-guardar')
+    preset = Provider.preset('openai')
+    local = Provider(origin + '/chat', model=preset.model).validate()
+    with patch.object(Provider, 'validate', return_value=local):
+        dialog.test_button.click()
+        assert dialog.testing and not dialog.save_button.isEnabled()
+        settle(dialog.text_check.answered, dialog.text_check.failed)
+    assert dialog.error.text() == 'El modelo respondió correctamente.'
+    _, payload, authorization = server.received[-1]
+    assert authorization == 'Bearer clave-sin-guardar' and len(payload['messages']) == 2
+    assert payload['messages'][-1]['content'] == 'Respondé solo con la palabra Hola.'
+    assert not quick.config_path.exists() and len(quick.session.turns) == 2
+    assert dialog.save_button.isEnabled() and dialog.test_button.text() == 'Probar'
+
+    dialog.dictate_setup.service.setCurrentIndex(dialog.dictate_setup.service.findData('openai'))
+    dialog.tabs.setCurrentWidget(dialog.dictate_setup)
+    url, model, voice = AudioRoute('openai').target('dictate')
+    with patch.object(AudioRoute, 'target', return_value=(type(url)(origin + '/dictado-silencio'), model, voice)), \
+            patch('assistant_voice.Microphone') as microphone:
+        dialog.test_button.click()
+        settle(dialog.dictate_check.transcript, dialog.dictate_check.failed)
+    microphone.assert_not_called()
+    assert dialog.error.text() == 'El servicio procesó la muestra de audio.'
+    assert server.audio_request[2] == 'Bearer clave-sin-guardar'
+
+    dialog.read_setup.service.setCurrentIndex(dialog.read_setup.service.findData('xai'))
+    dialog.tabs.setCurrentWidget(dialog.read_setup)
+    dialog.credentials['xai'][0].setText('clave-lectura-de-prueba')
+    url, model, voice = AudioRoute('xai').target('read')
+    with patch.object(AudioRoute, 'target', return_value=(type(url)(origin + '/lectura'), model, voice)), \
+            patch.object(dialog.voice_check.process, 'start') as playback:
+        dialog.test_button.click()
+        settle(dialog.voice_check.reading, dialog.voice_check.failed)
+        playback.assert_called_once()
+        dialog.voice_check.finish(0, QProcess.ExitStatus.NormalExit)
+    assert dialog.error.text() == 'Se completó la prueba de lectura.'
+    assert server.speech_request[0]['text'] == VOICE_SAMPLE
+    assert not quick.config_path.exists()
+
+    dialog.tabs.setCurrentWidget(dialog.text_setup)
+    with patch.object(Provider, 'validate', return_value=local):
+        dialog.test_button.click()
+        assert dialog.testing and dialog.text_check.reply is not None
+        dialog.test_button.click()
+    assert dialog.error.text() == 'Prueba detenida.' and dialog.text_check.reply is None
+    assert dialog.save_button.isEnabled()
+    dialog.reject()
+    dialog.deleteLater()
+
+
+def check_full_reading(quick, server, origin):
+    from assistant_settings import AssistantSettings, AudioRoute
+    from assistant_voice import AssistantVoice, READ_SECTION_LIMIT, reading_sections
+
+    text = 'Una oración completa.\n' * 250 + 'última palabra.'
+    parts = list(reading_sections(text))
+    assert len(parts) > 1 and ''.join(parts) == text
+    assert all(len(part) <= READ_SECTION_LIMIT for part in parts)
+    assert all(part.endswith('\n') for part in parts[:-1])
+    unbroken = 'x' * (READ_SECTION_LIMIT + 1)
+    assert ''.join(reading_sections(unbroken)) == unbroken
+
+    route = AudioRoute('xai')
+    settings = AssistantSettings(read=route)
+    url, model, name = route.target('read')
+    voice = AssistantVoice(quick)
+    progress = QSignalSpy(voice.reading)
+    baseline = len(server.speech_requests)
+    with patch.object(AudioRoute, 'target', return_value=(type(url)(origin + '/lectura'), model, name)), \
+            patch.object(voice.process, 'start') as playback:
+        assert voice.start('read', text, settings=settings, changes={'xai': 'clave-xai-prueba'})
+        for part in range(len(parts)):
+            settle(voice.reading, voice.failed)
+            assert progress.at(part) == [part + 1, len(parts)]
+            voice.finish(0, QProcess.ExitStatus.NormalExit)
+        assert voice.mode is None and voice.read_route is None
+        assert playback.call_count == len(parts)
+        assert ''.join(body['text'] for body, _ in server.speech_requests[baseline:]) == text
+
+        assert voice.start('read', text, settings=settings, changes={'xai': 'clave-xai-prueba'})
+        settle(voice.reading, voice.failed)
+        voice.stop()
+        voice.finish(0, QProcess.ExitStatus.NormalExit)
+        assert voice.mode is None and not voice.sections and voice.connection.reply is None
+        assert len(server.speech_requests[baseline:]) == len(parts) + 1
+    voice.deleteLater()
+
+
+def check_connection_setup(quick, directory):
+    from assistant_connection import PROTOCOL, Provider
+    from assistant_settings import AssistantSettings, AudioRoute
+    from assistant_setup import ConnectionSetup
+
+    settings_path = directory / 'proveedor.json'
+    settings_path.write_text(json.dumps({'url': 'http://localhost:5555/bridge', 'mode': PROTOCOL}), encoding='utf-8')
+    legacy = AssistantSettings.load(settings_path)
+    assert legacy.text.mode == PROTOCOL and legacy.dictate.service == 'windows'
+    dialog = ConnectionSetup(quick, settings_path, legacy)
+    dialog.economical_button.click()
+    assert dialog.text_setup.route() == Provider.preset('openai')
+    assert dialog.dictate_setup.route() == AudioRoute('openai') and dialog.read_setup.route() == AudioRoute()
+    assert dialog.tabs.currentIndex() == 3 and AssistantSettings.load(settings_path) == legacy
+    for tab, service in ((dialog.text_setup, 'anthropic'), (dialog.dictate_setup, 'openai'), (dialog.read_setup, 'xai')):
+        tab.service.setCurrentIndex(tab.service.findData(service))
+    for provider, (entry, _) in dialog.credentials.items():
+        entry.setText('clave-de-prueba-' + provider)
+    dialog.save()
+    assert dialog.changed_keys == {'anthropic', 'openai', 'xai'}, dialog.error.text()
+    assert 'clave-de-prueba' not in settings_path.read_text(encoding='utf-8')
+    saved = AssistantSettings.load(settings_path)
+    assert saved.text == Provider.preset('anthropic')
+    assert saved.dictate == AudioRoute('openai') and saved.read == AudioRoute('xai')
+    assert saved.token('openai') == 'clave-de-prueba-openai'
+    assert saved.token('anthropic') == 'clave-de-prueba-anthropic'
+
+    settings = saved.save(settings_path, {'xai': ''})
+    with patch.dict(os.environ, {'XAI_API_KEY': 'clave-en-entorno'}):
+        assert settings.token('xai') == 'clave-en-entorno'
+    assert settings.token('openai') == 'clave-de-prueba-openai'
+    with patch('assistant_voice.Microphone') as microphone:
+        quick.connections = settings
+        quick.dictate()
+        assert quick.dictate_button.text() == 'Terminar de hablar' and quick.stop_button.isEnabled()
+        quick.stop_button.click()
+        microphone.return_value.finish.assert_called_once_with(discard=True)
+        assert quick.dictate_button.text() == 'Hablar' and quick.voice.connection.reply is None
+        quick.connections = AssistantSettings()
+    dialog.deleteLater()
+
+
+def check_daily_flow(quick, access, dock_button, directory):
+    from assistant_connection import Provider
+    from assistant_context import CONTEXT_LIMIT
+    from assistant_settings import AssistantSettings
+
+    payroll = directory / 'pagos.txt'
+    minutes = directory / 'reunión.md'
+    unsupported = directory / 'imagen.png'
+    payroll.write_text('Pago anual y cuentas.\n' * 230 + 'La comisión de tesorería es de 17 euros.', encoding='utf-8')
+    minutes.write_text('La reunión será el sábado.', encoding='utf-8')
+    unsupported.write_bytes(bytes(12))
+    clipboard = Mock()
+    clipboard.text.return_value = 'Verificar con administración.'
+    with patch.object(QApplication, 'clipboard', return_value=clipboard):
+        dock_button.context_menu.actions()[0].trigger()
+        clipboard.text.assert_not_called()
+        dock_button.context_menu.actions()[-1].trigger()
+        clipboard.text.assert_called_once_with()
+        clipboard.text.return_value = 'Verificar con administración.'
+        QApplication.processEvents()
+        QTest.keyClick(quick.question, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        assert clipboard.text.call_count == 2
+    assert quick.session.clipboard == 'Verificar con administración.'
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path)) for path in (payroll, minutes, unsupported)])
+    quick.question.insertFromMimeData(mime)
+    assert quick.importing and not quick.send_button.isEnabled()
+    assert QThreadPool.globalInstance().waitForDone(3000)
+    QApplication.processEvents()
+    assert not quick.importing and quick.session.paths == (payroll, minutes)
+    assert 'imagen.png' in quick.status.text()
+    selected = quick.session.context_for('Cuánto es la comision de tesoreria?')
+    assert '17 euros' in selected and '[Portapapeles]' in selected and 'pagos.txt · líneas' in selected
+    assert 'reunión.md' not in selected and str(directory) not in selected
+    assert len(selected) <= CONTEXT_LIMIT
+
+    provider = Provider('http://127.0.0.1:5555/chat', model='modelo-prueba')
+    quick.provider = provider
+    quick.question.setPlainText('Cuánto es la comision de tesoreria?')
+    with patch.object(quick.connection, 'send') as send:
+        QTest.keyClick(quick.question, Qt.Key.Key_Return)
+        assert send.call_args.args[2] == selected and send.call_args.kwargs == {'detailed': False}
+    assert 'Ajustá la extensión a la pregunta' in provider.payload('Pregunta', selected, [])['messages'][0]['content']
+    quick.answer_received('Respuesta detallada de la tesorería.')
+    assert quick.session.turns[-1].context == selected and not quick.session.clipboard
+    assert len(quick.session.paths) == 2
+    quick.expand_button.click()
+    assert quick.expanded and quick.answer.height() > 180
+    quick.expand_button.click()
+    assert not quick.expanded and quick.answer.height() == 180
+
+    assert not quick.auto_read.isChecked()
+    quick.auto_read.setChecked(True)
+    quick.auto_submit_voice.setChecked(True)
+    with patch.object(quick.connection, 'send') as send:
+        quick.received_transcript('Qué día es la reunión')
+        assert send.call_args.args[1] == 'Qué día es la reunión'
+        assert 'sábado' in send.call_args.args[2]
+    with patch.object(quick.voice, 'start', return_value=True) as reading:
+        quick.answer_received('Es el sábado.')
+        reading.assert_called_once_with('read', 'Es el sábado.', settings=quick.connections)
+
+    quick.question.setPlainText('Borrador existente')
+    with patch.object(quick.connection, 'send') as send:
+        quick.received_transcript('Texto dictado')
+        send.assert_not_called()
+    assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
+    with patch.object(quick.connection, 'send'):
+        quick.send()
+    QTest.keyClick(quick.question, Qt.Key.Key_Escape)
+    assert quick.isVisible() and quick.session.pending is None
+    assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
+    QTest.keyClick(quick.question, Qt.Key.Key_Escape)
+    assert not quick.isVisible()
+    dock_button.context_menu.actions()[0].trigger()
+    assert quick.isVisible() and len(quick.session.paths) == 2
+    message = wintypes.MSG()
+    message.message = 0x0312
+    message.wParam = access.SHORTCUT_ID
+    quick.hide()
+    with patch.object(access, 'registered', True), patch.object(quick.voice, 'start') as voice, \
+            patch.object(quick, 'isActiveWindow', return_value=True):
+        assert access.nativeEventFilter(b'windows_dispatcher_MSG', ctypes.addressof(message)) == (True, 0)
+        assert access.nativeEventFilter(b'windows_dispatcher_MSG', ctypes.addressof(message)) == (True, 0)
+        QApplication.processEvents()
+        access.nativeEventFilter(b'windows_dispatcher_MSG', ctypes.addressof(message))
+        QApplication.processEvents()
+        assert quick.isVisible()
+        voice.assert_called_once_with('dictate', settings=quick.connections)
+        assert quick.compact_voice
+        orb_center = quick.speaking_orb.mapToGlobal(quick.speaking_orb.rect().center())
+        assert abs(orb_center.x() - quick.screen().availableGeometry().center().x()) <= 2
+        assert abs(orb_center.y() - quick.screen().availableGeometry().center().y()) <= 2
+        assert not quick.mask().contains(quick.rect().topLeft())
+        sphere, caption = quick.voice_material_regions()
+        assert not sphere.isEmpty() and sphere.bottom() < caption.top()
+    from gpu_lens import CLEAR_MODE_GAUSSIAN_BACKGROUND, CLEAR_MODE_LIQUID_GLASS
+    from window_glass import draw_clear_material
+    layer = Mock()
+    layer.parentWidget.return_value = quick
+    layer.width.return_value = quick.width()
+    layer.height.return_value = quick.height()
+    with patch('window_glass.paint_optic') as optic:
+        draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
+                            (quick.width(), quick.height()), 18, controls=False)
+        assert [x.kwargs['clear_mode'] for x in optic.call_args_list] == [
+            CLEAR_MODE_LIQUID_GLASS, CLEAR_MODE_GAUSSIAN_BACKGROUND]
+    quick.hide()
+    access.last_shortcut.invalidate()
+    with patch.object(quick.voice, 'start') as voice:
+        dock_button.click()
+        dock_button.click()
+        assert quick.compact_voice and quick.isVisible()
+        voice.assert_called_once_with('dictate', settings=quick.connections)
+    quick.reveal_composer()
+    with patch.object(quick.connection, 'send'), patch.object(quick.voice, 'start') as voice:
+        quick.send()
+        quick.close()
+        assert quick.session.pending and not quick.isVisible()
+        response = 'Respuesta completada mientras el panel estaba oculto.'
+        quick.append_answer(response)
+        quick.answer_received(response)
+        voice.assert_not_called()
+        assert quick.session.pending is None and 'panel estaba oculto' in quick.answer.toPlainText()
+    quick.open_at_cursor()
+    quick.apply_connections(AssistantSettings(), set())
+    assert not quick.session.paths and quick.session.turns
+    new = quick.session.begin('Consulta a otro proveedor')
+    assert not new.messages() and not new.context
+    quick.session.cancel(new.id)
+
+    quick.question.clear()
+    quick.provider = provider
+    quick.set_voice_view(True)
+    quick.direct_voice = True
+    with patch.object(quick.connection, 'send') as send:
+        quick.received_transcript('Qué día es hoy')
+        assert send.call_args.args[1] == 'Qué día es hoy' and send.call_args.kwargs['spoken']
+        assert not send.call_args.args[2]
+        assert 'tres frases cortas' in provider.payload('Pregunta', '', [], spoken=True)['messages'][0]['content']
+    with patch.object(quick.voice, 'start', return_value=True) as voice:
+        quick.append_answer('Es domingo. ')
+        assert quick.voice_caption.toPlainText() == 'Es domingo. '
+        assert quick.session.pending is not None
+        voice.assert_called_once_with('read', 'Es domingo.', settings=quick.connections)
+        quick.voice.mode = 'read'
+        quick.append_answer('Mañana es lunes.')
+        quick.answer_received('Es domingo. Mañana es lunes.')
+        assert voice.call_count == 1
+        quick.voice.mode = None
+        quick.voice.ended.emit()
+        assert voice.call_args.args == ('read', 'Mañana es lunes.')
+        assert voice.call_count == 2
+
+    quick.direct_voice = True
+    quick.set_context('Este recorte necesita revisión.')
+    with patch.object(quick.connection, 'send') as send:
+        quick.received_transcript('Revisá esto')
+        send.assert_not_called()
+    assert not quick.compact_voice and quick.session.clipboard
+    quick.set_context('')
+
+
+def check_recovery(center, quick, directory):
+    from assistant_audio import pcm_wave, usable_wav
+    from assistant_context import ContextFile
+    from assistant_settings import AssistantSettings, AudioRoute
+
+    audio = pcm_wave(bytes(3200), 16_000)
+    assert usable_wav(audio) and not usable_wav(audio[:-2]) and not usable_wav(b'RIFF1234WAVE')
+    path = directory / 'lentitud.txt'
+    path.write_text('Información que llegó tarde.', encoding='utf-8')
+    with patch.object(QThreadPool, 'globalInstance') as pool:
+        quick.add_files([path])
+        task = pool.return_value.start.call_args.args[0]
+        assert quick.importing and quick.stop_button.isVisible()
+        quick.import_timeout()
+        assert task.cancelled.is_set() and quick.send_button.isEnabled()
+        quick.add_files([path])
+        pool.return_value.start.assert_called_once()
+        quick.finish_import(task.generation, [ContextFile.read(path)], [])
+        assert not quick.session.paths and quick.import_task is None
+
+    quick.connections = AssistantSettings(dictate=AudioRoute('openai'))
+    draft = quick.question.toPlainText()
+    with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba'}), patch('assistant_voice.Microphone') as capture:
+        quick.dictate()
+        assert quick.voice.microphone is not None
+        center.assistant_access.hotkey_timer.start()
+        center.prepare_for_power_transition()
+        QApplication.processEvents()
+        capture.return_value.finish.assert_called_once_with(discard=True)
+        capture.assert_called_once()
+        assert not center.assistant_access.hotkey_timer.isActive()
+        assert not quick.isVisible() and not quick.voice.busy and quick.question.toPlainText() == draft
+        quick.voice.cloud_transcript('Transcripción atrasada')
+        assert quick.question.toPlainText() == draft
+    quick.open_at_cursor()
+    with patch.object(quick.voice.process, 'start'):
+        assert quick.voice.start('dictate')
+        quick.update_controls()
+        quick.stop()
+        assert quick.voice.busy and not quick.dictate_button.isEnabled()
+        assert not quick.voice.start('dictate')
+        quick.voice.finish(0, QProcess.ExitStatus.NormalExit)
+        assert not quick.voice.busy and quick.dictate_button.isEnabled()
+
 
 with TemporaryDirectory(dir=Path.cwd()) as temporary:
     os.environ['APPDATA'] = temporary
@@ -35,10 +533,23 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     option = next(control for control in center.window.findChildren(QCheckBox)
                   if control.accessibleName() == 'Activar el asistente local')
     option.setChecked(True)
-    assert any(entry.accessibleName() == 'Asistente' for entry in center.dock.entries)
+    assert center.assistant_access.active
+    dock_button = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Asistente')
+    assert center.dock.entries.index(dock_button) < center.dock.primary_count
     assert 'assistant_ui' not in sys.modules
-    center.open_tool('assistant')
-    panel = center.dock.panel.content
+    center.open_assistant_entry()
+    quick = center.quick_assistant
+    assert quick.isVisible() and center.dock.panel is None
+    check_connection_setup(quick, Path(temporary))
+    quick.question.setPlainText('Línea uno')
+    QTest.keyClick(quick.question, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert quick.question.document().blockCount() == 2
+    quick.question.setPlainText('¿Qué significa esto?')
+    QTest.keyClick(quick.question, Qt.Key.Key_Return)
+    assert 'Elegí un proveedor' in quick.status.text()
+    check_provider(quick)
+    center.open_assistant_notebook()
+    panel = center.assistant_panel
     assert panel is center.assistant_panel and not panel.notebook.root.exists()
 
     from assistant_data import TEXT_LIMIT, markdown
@@ -56,9 +567,9 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         clipboard.text.assert_called_once_with()
         clipboard.text.return_value = 'Otra selección'
         assert panel.context == quote
-        center.dock.panel.close()
-        center.open_tool('assistant')
-        assert center.dock.panel.content is panel and panel.text.toPlainText() == note and panel.context == quote
+        panel.close()
+        center.open_assistant_notebook()
+        assert panel.isVisible() and panel.text.toPlainText() == note and panel.context == quote
         panel.topic.setText('Mediciones')
         panel.source.setText('Conversación de obra')
         panel.text.setFocus()
@@ -113,12 +624,28 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert 'Disco no disponible' in panel.status.text()
         assert len(panel.notebook.entries()[0]) == 2
 
+    quick.open_at_cursor()
+    exported_conversation = Path(temporary) / 'conversacion.md'
+    with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(exported_conversation), '')):
+        quick.export_action.trigger()
+    document = exported_conversation.read_text(encoding='utf-8')
+    assert document.startswith('# Conversación en Cicerón\n') and 'En directo' in document
+    assert 'Fragmento explícito' not in document and 'Conservar al fallar' not in document
+    quick.save_action.trigger()
+    quick.save_action.trigger()
+    entries, _ = panel.notebook.entries()
+    assert len(entries) == 3 and not quick.save_action.isEnabled()
+    assert entries[0].text == 'Pregunta\n¿Y esto?\n\nRespuesta\nEn directo'
+
+    check_daily_flow(quick, center.assistant_access, dock_button, Path(temporary))
+    check_recovery(center, quick, Path(temporary))
     option.setChecked(False)
-    assert center.dock.panel is None and not any(button.accessibleName() == 'Asistente' for button in center.dock.entries)
-    assert len(panel.notebook.entries()[0]) == 2
+    assert center.assistant_access is None and not panel.isVisible() and not quick.isVisible()
+    assert not any(entry.accessibleName() == 'Asistente' for entry in center.dock.entries)
+    assert len(panel.notebook.entries()[0]) == 3
     center.dock.shutdown()
     center.window.close()
     center.count.close()
     center.tray.hide()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    print('Asistente local: activación, portapapeles explícito, borrador, cuaderno y exportación verificados.')
+    print('Asistente: acceso, conversación por turnos, respuesta detallada, contexto local, conexiones y cuaderno verificados.')

@@ -9,11 +9,12 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QStyleOptionButton, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from window_glass import FRAGMENT, GlassBackdrop, glass_capture_interval, glass_text_rect
@@ -63,7 +64,7 @@ window = QWidget()
 samples = []
 monitor_rate = 144
 animation = DisplayAnimation(window, samples.append, 40, QEasingCurve.Type.Linear)
-with patch.object(window, 'screen', side_effect=lambda: SimpleNamespace(refreshRate=lambda: monitor_rate)), \
+with patch('animation_timing.screen_for_widget', side_effect=lambda _: SimpleNamespace(refreshRate=lambda: monitor_rate)), \
         patch('animation_timing.time.perf_counter', return_value=1.0) as clock:
     animation.start(0.0, 1.0)
     assert animation.timer.interval() == 7
@@ -77,6 +78,16 @@ with patch.object(window, 'screen', side_effect=lambda: SimpleNamespace(refreshR
     clock.return_value += .1
     animation.advance()
     assert samples[-1] == 1.0 and not animation.running and not animation.timer.isActive()
+
+screen = app.primaryScreen()
+transient = QWidget()
+transient.show()
+transient_animation = DisplayAnimation(transient, lambda _: None, 40, QEasingCurve.Type.Linear)
+transient_animation.start(0.0, 1.0)
+transient_animation.stop()
+transient.deleteLater()
+app.sendPostedEvents(transient, QEvent.Type.DeferredDelete)
+assert isValid(screen) and app.primaryScreen() is screen
 
 window.resize(360, 250)
 layer = GlassBackdrop(window, lambda _: None)
@@ -544,6 +555,22 @@ assert sample(140, 127).lightness() < 100
 identity_over_black = sample(120, 58)
 assert contrast(QColor('white'), identity_over_black) >= 4.5
 assert identity_over_white.lightness() - identity_over_black.lightness() > 90
+
+from window_glass import paint_optic
+
+section = QFrame(window)
+section.setProperty('configurationSurface', True)
+section.setProperty('controlMaterial', True)
+section.setGeometry(12, 82, 100, 82)
+label = QLabel('Diagnóstico', section)
+label.setGeometry(5, 6, 90, 22)
+with patch('window_glass.paint_optic', wraps=paint_optic) as draw:
+    layer.grabFramebuffer()
+    previous = draw.call_count
+    section.show()
+    layer.grabFramebuffer()
+    assert draw.call_count - previous == previous + 1
+section.hide()
 
 layer.pure = False
 layer.dark = True

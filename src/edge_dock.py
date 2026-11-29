@@ -69,13 +69,17 @@ def tool_icon(name, *, light_background=False):
         path.moveTo(6, 14)
         path.lineTo(26, 14)
         path.addEllipse(QRectF(14.5, 18, 3, 3))
+    elif name == 'notes':
+        path.addRoundedRect(QRectF(7, 5, 18, 22), 3, 3)
+        for y, right in ((12, 21), (16, 21), (20, 17)):
+            path.moveTo(11, y)
+            path.lineTo(right, y)
     elif name == 'assistant':
-        path.addRoundedRect(QRectF(5.5, 6, 21, 16), 4, 4)
-        path.moveTo(11, 22)
-        path.lineTo(11, 26.5)
-        path.lineTo(17, 22)
-        for x in (11, 16, 21):
-            path.addEllipse(QRectF(x - .4, 13.6, .8, .8))
+        path.addEllipse(QRectF(5, 5, 22, 22))
+        path.moveTo(9, 18)
+        path.cubicTo(13, 13, 16, 24, 23, 13)
+        path.moveTo(12, 12)
+        path.quadTo(14, 9, 17, 10)
     elif name in ('apps', 'less'):
         if name == 'less':
             path.moveTo(10, 17)
@@ -116,12 +120,13 @@ def tool_icon(name, *, light_background=False):
 
 
 class DockIcon(QToolButton):
-    def __init__(self, parent, label, icon, action, wheel='passthrough', *, before_click=None):
+    def __init__(self, parent, label, icon, action, wheel='passthrough', panel_key=None, context_actions=(),
+                 *, before_click=None):
         super().__init__(parent)
         self.wheel = wheel
         self.gesture_mark = False
         self.row_opacity = 1.0
-        self.panel_key = ({'clock': 'clock', 'browser': 'browser', 'lens': 'effects',
+        self.panel_key = panel_key or ({'clock': 'clock', 'browser': 'browser', 'lens': 'effects',
                            'calendar': 'calendar', 'assistant': 'assistant'}.get(icon)
                           if isinstance(icon, str) else None)
         self.setToolTip(label)
@@ -133,6 +138,12 @@ class DockIcon(QToolButton):
         if before_click is not None:
             self.clicked.connect(before_click)
         self.clicked.connect(action)
+        if context_actions:
+            self.context_menu = QMenu(self)
+            for text, callback in context_actions:
+                self.context_menu.addAction(text, callback)
+            self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.customContextMenuRequested.connect(lambda point: self.context_menu.popup(self.mapToGlobal(point)))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -452,7 +463,7 @@ class AttachedPanel(QWidget):
     CORNER_RADIUS = 19
     INSET = 3
     CONTENT_MARGIN = 9
-    IDLE_CLOSE_SECONDS = 8.0
+    IDLE_CLOSE_SECONDS = 6.0
     IDLE_POINTER_MARGIN = 24
 
     def __init__(self, dock):
@@ -484,9 +495,9 @@ class AttachedPanel(QWidget):
         self.layer = DockOptics(self)
         self.layer.hide()
         self.apply_glass_tone(not dock.theme_dark)
-        outer = QVBoxLayout(self)
+        self.body = QVBoxLayout(self)
         margin = self.CONTENT_MARGIN
-        outer.setContentsMargins(margin, margin, margin, margin)
+        self.body.setContentsMargins(margin, margin, margin, margin)
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.viewport().setObjectName('attachedViewport')
@@ -494,7 +505,7 @@ class AttachedPanel(QWidget):
         self.subpanel = None
         self.scroll.setWidget(self.stack)
         self.scroll.viewport().setAutoFillBackground(False)
-        outer.addWidget(self.scroll)
+        self.body.addWidget(self.scroll)
         self.scroll.horizontalScrollBar().valueChanged.connect(self.layer.update)
         self.scroll.verticalScrollBar().valueChanged.connect(self.layer.update)
         self.resize(320, 220)
@@ -626,6 +637,17 @@ class AttachedPanel(QWidget):
             self.close()
 
     def update_scrollbars(self, *, resizing=False):
+        nested_scroll = self.content is not None and self.content.property('scrollWithinContent')
+        if nested_scroll and self.scroll.widget() is self.stack:
+            # Give self-scrolling content a fixed frame outside the scrolling viewport.
+            self.scroll.takeWidget()
+            self.scroll.hide()
+            self.body.addWidget(self.stack)
+            self.stack.show()
+        elif not nested_scroll and self.scroll.widget() is None:
+            self.body.removeWidget(self.stack)
+            self.scroll.setWidget(self.stack)
+            self.scroll.show()
         timer = self.content is not None and self.content.property('timerForm')
         policy = (Qt.ScrollBarPolicy.ScrollBarAlwaysOff if timer or resizing
                   else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -639,7 +661,12 @@ class AttachedPanel(QWidget):
             layout.activate()
         expands_down = self.content.property('expandDown')
         margin = 2 * self.CONTENT_MARGIN
-        if expands_down and layout is not None and layout.hasHeightForWidth():
+        if self.content.property('scrollWithinContent'):
+            *_, initial_size = self.original
+            minimum = self.content.minimumSizeHint().expandedTo(initial_size)
+            self.preferred_width = minimum.width() + margin
+            preferred = minimum.height()
+        elif expands_down and layout is not None and layout.hasHeightForWidth():
             if self.content.property('timerForm'):
                 *_, initial_size = self.original
                 minimum = self.content.minimumSizeHint().width()
@@ -1071,8 +1098,8 @@ class AppWheelFilter(QAbstractNativeEventFilter):
 
 class EdgeDock(QWidget):
     CAPSULE_WIDTH = 46
-    EDGE_INSET = 5  # Visible gap from the aligned monitor edge, in Qt logical pixels.
-    WIDTH = CAPSULE_WIDTH + EDGE_INSET + 8
+    EDGE_INSET = 4  # Visible gap from the aligned monitor edge, in Qt logical pixels.
+    WIDTH = CAPSULE_WIDTH + EDGE_INSET + 9
     HANDLE_WIDTH = 26
     HANDLE_HEIGHT = DockHandle.HIT_HEIGHT + DockHandle.VERTICAL_MARGIN
     PANEL_GAP = 6
@@ -1083,8 +1110,7 @@ class EdgeDock(QWidget):
     HOVER_PROBE_MS = 40
     HOVER_IDLE_PROBE_MS = 120
     CAPTURE_IDLE_MS = 350
-    APPS_HOVER_MS = 70
-    APPS_LEAVE_DELAY = .135
+    APPS_LEAVE_DELAY = .165
     APPS_GESTURE_HEIGHT = 11
     OPENING_POLL_MS = 8
     OPENING_CAPTURE_SECONDS = GLASS_OPENING_SECONDS
@@ -1148,6 +1174,7 @@ class EdgeDock(QWidget):
         self.apps_library = DockIcon(self, 'Todas las aplicaciones', 'apps', lambda: self.open_library())
         self.apps_hover_timer = QTimer(self, timerType=Qt.TimerType.PreciseTimer, singleShot=True)
         self.apps_hover_timer.timeout.connect(self.open_apps_on_hover)
+        self.apps_hover_pointer = None
         self.apps_toggle.installEventFilter(self)
         self.apps_toggle.hide()
         self.apps_library.hide()
@@ -1164,7 +1191,7 @@ class EdgeDock(QWidget):
         self.monochrome = False
         self.pure = False
         self.motion_enabled = True
-        self.apps_animation = DisplayAnimation(self.layer, self.set_capsule_height, 170, QEasingCurve.Type.OutCubic)
+        self.apps_animation = DisplayAnimation(self.layer, self.set_capsule_height, 150, QEasingCurve.Type.OutCubic)
         self.apps_animation.finished.connect(self.finish_apps_animation)
         self.transparency = 0.0
         self.progress = 0.0
@@ -1288,22 +1315,40 @@ class EdgeDock(QWidget):
 
     def eventFilter(self, watched, event):
         if watched is self.apps_toggle:
-            if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.MouseButtonPress):
+            if event.type() in (QEvent.Type.Hide, QEvent.Type.MouseButtonPress):
                 self.apps_hover_timer.stop()
             elif (event.type() == QEvent.Type.Enter and self.apps_expand_mode == 'hover'
                   and not self.apps_expanded):
-                self.apps_hover_timer.start(self.APPS_HOVER_MS)
+                # Defer changing the rows until Qt delivers the enter event.
+                self.apps_hover_timer.start(0)
         return super().eventFilter(watched, event)
 
     def open_apps_on_hover(self):
         if (self.apps_expand_mode == 'hover' and not self.apps_expanded and self.apps_toggle.isVisible()
-                and not self.apps_retracting
-                and not self.apps_toggle.isDown()
-                and self.apps_toggle.rect().contains(self.apps_toggle.mapFromGlobal(QCursor.pos()))):
+                and not self.apps_retracting and QApplication.mouseButtons() == Qt.MouseButton.NoButton
+                and not self.apps_toggle.isDown()):
             self.toggle_apps()
+
+    def probe_apps_crossing(self, pointer):
+        if (self.apps_expand_mode != 'hover' or self.apps_expanded or self.apps_retracting
+                or not self.apps_toggle.isVisible()):
+            self.apps_hover_pointer = None
+            return
+        previous = self.apps_hover_pointer
+        self.apps_hover_pointer = pointer
+        target = self.apps_toggle.geometry()
+        y = target.center().y()
+        if (previous is None or not self.gear.geometry().contains(previous)
+                or not previous.y() < y < pointer.y() <= target.bottom() + self.STEP):
+            return
+        # An abrupt downward pass can skip every mouse position inside the rebaje.
+        x = previous.x() + (pointer.x() - previous.x()) * (y - previous.y()) / (pointer.y() - previous.y())
+        if target.left() <= x <= target.right() and target.left() <= pointer.x() <= target.right():
+            self.apps_hover_timer.start(0)
 
     def set_apps_expanded(self, expanded):
         self.apps_hover_timer.stop()
+        self.apps_hover_pointer = None
         self.apps_leave_at = None
         if self.apps_expanded == expanded:
             return False
@@ -1847,6 +1892,7 @@ class EdgeDock(QWidget):
             return
         now = time.monotonic()
         pointer = QCursor.pos()
+        self.probe_apps_crossing(self.mapFromGlobal(pointer))
         over_dock = self.pointer_over_dock()
         if self.transition_to == 0:
             if self.progress == 0 and self.hover_blocked:
@@ -1919,6 +1965,15 @@ class EdgeDock(QWidget):
 
     def update_apps_hover(self, now):
         if self.apps_expand_mode != 'hover' or not (self.apps_expanded or self.apps_retracting):
+            return
+        if self.apps_expanded and self.apps_animation.running:
+            return
+        panel_key = self.panel.key if self.panel is not None else None
+        next_key = self.pending_panel[0] if self.pending_panel is not None else self.navigation_key
+        if self.apps_expanded and any(entry.panel_key is not None and entry.panel_key in (panel_key, next_key)
+                                      for entry in self.entries[self.primary_count:]):
+            # Hover only controls discovery. Keep the launching row while its panel is open.
+            self.apps_leave_at = None
             return
         position = QCursor.pos()
         pointer = self.mapFromGlobal(position)
@@ -2494,7 +2549,7 @@ class EdgeDock(QWidget):
             return
         # A shortcut can open a panel while the folded bar has no capture worker.
         live = self.can_capture_opening() and (self.backdrop is not None or self.ensure_backdrop())
-        if not persistent:
+        if not persistent or content.property('scrollWithinContent'):
             panel.fit_content()
         if not self.navigation_is_current(generation) or self.panel is not panel:
             if self.panel is panel:

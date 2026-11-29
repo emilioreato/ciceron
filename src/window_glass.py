@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QPushButton, QStyle, QStyleOptionButton, QWidget
 )
 
+from animation_timing import screen_for_widget
 from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADIUS
 from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_GAUSSIAN_BACKGROUND,
                       CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
@@ -124,6 +125,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
     ui_version = app.property('ciceronUIVersion') if app is not None else ''
     v3_controls = ui_version == 'v3'
     v4_window = ui_version == 'v4'
+    voice_overlay = owner is not None and bool(owner.property('voiceOverlay'))
     width, height = layer.width(), layer.height()
     sx, sy = physical[0] / rect.width(), physical[1] / rect.height()
 
@@ -145,8 +147,15 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
                     clear_mode=mode, glass_tone=float(light), glass_opacity=opacity, glass_mix=glass_mix,
                     provisional=provisional)
-    window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
-    draw(rect, radius, window_mode)
+    if voice_overlay:
+        sphere, caption = owner.voice_material_regions()
+        if not sphere.isEmpty():
+            draw(sphere, sphere.width() / 2, CLEAR_MODE_LIQUID_GLASS)
+        if not caption.isEmpty():
+            draw(caption, 18, CLEAR_MODE_GAUSSIAN_BACKGROUND)
+    else:
+        window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
+        draw(rect, radius, window_mode)
     if not controls:
         return
     viewport = GL.glGetIntegerv(GL.GL_VIEWPORT)
@@ -181,6 +190,10 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
             frost = owner.property('frostControls')
             parent = widget.parentWidget()
             while parent is not None and parent is not owner and not clip.isEmpty():
+                if parent.property('configurationSurface'):
+                    # The block supplies the backing for its text and controls.
+                    clip = QRect()
+                    break
                 frost = frost or parent.property('frostControls')
                 clip = clip.intersected(QRect(parent.mapTo(owner, QPoint()), parent.size()))
                 parent = parent.parentWidget()
@@ -190,7 +203,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                 text_surfaces.append((area, clip, APP_CARD_IDENTITY_RADIUS if grouped else 12))
                 continue
             scissor(clip)
-            control_mode = CLEAR_MODE_GAUSSIAN_FROST if v3_controls or v4_window else (3 if frost else 2)
+            control_mode = CLEAR_MODE_GAUSSIAN_FROST if v3_controls or v4_window or voice_overlay else (3 if frost else 2)
             draw(QRectF(area), V3_CONTROL_RADIUS, control_mode)
         for area, clip, corner in text_surfaces:
             scissor(clip)
@@ -298,7 +311,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.update()
 
     def capture_interval(self):
-        screen = self.window().screen()
+        screen = screen_for_widget(self.window())
         if self.opening_opacity is not None:
             return 8
         return glass_capture_interval(screen.refreshRate() if screen is not None else 60.0)
@@ -406,7 +419,7 @@ class GlassBackdrop(QOpenGLWidget):
         items = []
         for widget in owner.findChildren(QFrame):
             if widget.window() is owner and widget.isVisible() and widget.objectName() in (
-                'sidebar', 'card', 'timeCard', 'libraryBanner'
+                'sidebar', 'card', 'timeCard', 'libraryBanner', 'configurationSection'
             ):
                 items.append((widget, .68))
         for widget in owner.findChildren(QPushButton):

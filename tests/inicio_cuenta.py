@@ -51,14 +51,20 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
     settings_page = center.pages.widget(center.page_ids['settings'])
     content = settings_page.widget()
     labels = content.findChildren(module.QLabel)
-    for section, card_title in (('Apariencia', 'Interfaz'), ('Inicio', 'Windows y enfoque'),
-                                ('Capturas', 'Incluir Cicerón en capturas'),
-                                ('Datos', 'Trasladar datos de aplicaciones')):
+    for section, card_title in (('Apariencia', 'Estilo de la interfaz'),
+                                ('Inicio y enfoque', 'Inicio con Windows y avisos del Timer'),
+                                ('Privacidad y capturas', 'Incluir Cicerón en capturas'),
+                                ('Datos y respaldo', 'Trasladar datos de aplicaciones')):
         heading = next(label for label in labels if label.text() == section)
         title = next(label for label in labels if label.text() == card_title)
         heading_ink = heading.mapTo(center.window, module.QPoint(heading.contentsMargins().left(), 0))
         title_ink = title.mapTo(center.window, module.QPoint())
         assert abs(heading_ink.x() - title_ink.x()) <= 1, (section, heading_ink, title_ink)
+        assert heading.property('plainMaterial') and title.parentWidget().parentWidget().property('configurationSurface')
+    bar = settings_page.verticalScrollBar()
+    first_section = content.findChild(module.QFrame, 'configurationSection')
+    assert bar.mapTo(center.window, QPoint()).x() - first_section.mapTo(
+        center.window, QPoint(first_section.width(), 0)).x() >= 5
     frame = center.version_control.parentWidget()
     assert frame.layout().contentsMargins().left() == 12
     assert frame.layout().contentsMargins().top() == 10

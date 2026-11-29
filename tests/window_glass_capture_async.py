@@ -57,6 +57,37 @@ with patch('lens_capture.client_bounds', return_value=captured_bounds), \
     worker.thread.join(1)
     assert not worker.thread.is_alive()
 
+follow_frames = []
+two_follow_frames = threading.Event()
+
+
+def follow_bounds(_hwnd):
+    return (captured_bounds[0] + len(follow_frames), *captured_bounds[1:])
+
+
+def follow_frame(bounds, *, reserve, divisor):
+    assert reserve and divisor == WindowBackdropCapture.MOTION_DIVISOR
+    follow_frames.append(bounds)
+    if len(follow_frames) == 2:
+        two_follow_frames.set()
+    return QImage(bounds[2], bounds[3], QImage.Format.Format_RGB32)
+
+
+source = Mock()
+source.capture_reduced.side_effect = follow_frame
+with (patch('lens_capture.client_bounds', side_effect=follow_bounds),
+      patch('lens_capture.virtual_desktop_bounds', return_value=(8, 18, 30, 20)),
+      patch('lens_capture.BackdropCapture', return_value=source)):
+    follower = WindowBackdropCapture(reduced=True, frame_filter=lambda image: image.convertToFormat(
+        QImage.Format.Format_Grayscale8))
+    follower.submit(123, interval=.016, padding=3)
+    assert two_follow_frames.wait(1)
+    follower.close()
+    follower.thread.join(1)
+    assert not follower.thread.is_alive()
+    assert follow_frames[:2] == [(8, 18, 9, 8), (8, 18, 10, 8)]
+    assert follower.latest[2].format() == QImage.Format.Format_Grayscale8
+
 opening_frames = []
 for color in ('white', 'black', 'black'):
     sample = QImage(4, 3, QImage.Format.Format_RGB32)

@@ -1,17 +1,18 @@
 """Opt-in local workspace for collecting questions and notes."""
-from PySide6.QtCore import QIODevice, QItemSelectionModel, QSaveFile, QSignalBlocker, Qt
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
-from assistant_data import Entry, FIELDS, TEXT_LIMIT, markdown
+from assistant_data import Entry, FIELDS, TEXT_LIMIT, markdown, write_markdown
 from center_ui import ExpandableDialog, PreferenceBox, static_panel_title
 
 
 class AssistantDialog(ExpandableDialog):
     def __init__(self, parent, notebook):
-        super().__init__(parent, attached=True)
+        super().__init__(parent)
+        self.setWindowFlag(Qt.WindowType.Tool)
         self.setWindowTitle('Asistente de Cicerón')
         self.notebook = notebook
         self.context = ''
@@ -266,9 +267,9 @@ class AssistantDialog(ExpandableDialog):
         path, _ = QFileDialog.getSaveFileName(self, 'Exportar cuaderno', 'cuaderno-ciceron.md', 'Markdown (*.md)')
         if not path:
             return
-        payload = markdown(selected).encode('utf-8')
-        output = QSaveFile(path)
-        if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(payload) != len(payload) or not output.commit():
+        try:
+            write_markdown(path, markdown(selected))
+        except OSError:
             self.status.setText(f'No se pudo exportar. {output.errorString()}')
             return
         self.status.setText('Cuaderno exportado.')

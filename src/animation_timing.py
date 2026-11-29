@@ -3,6 +3,12 @@ import math
 import time
 
 from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtWidgets import QApplication
+
+
+def screen_for_widget(widget):
+    # A transient QWidget's screen() can tie the shared PySide wrapper to its lifetime.
+    return QApplication.screenAt(widget.window().frameGeometry().center()) or QApplication.primaryScreen()
 
 
 def display_period(screen):
@@ -69,7 +75,7 @@ class DisplayAnimation(QObject):
         self.timer.stop()
 
     def schedule(self, now):
-        period = display_period(self.widget.screen())
+        period = display_period(screen_for_widget(self.widget))
         self.timer.start(self.pacing.next_interval(period, now))
 
     def advance(self):

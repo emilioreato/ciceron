@@ -249,9 +249,9 @@ def clear_styles(scope='', light=False, frost_controls=False, live_controls=Fals
         rule('QLabel#title[plainMaterial="true"]',
              f'color: {label_color}; background: transparent; border: none;'),
         rule('QCheckBox', f'color: {label_color}; background: transparent;'),
-        rule('QFrame#settingsCard, QFrame#statusCard, QWidget[inlineForm="true"]',
+        rule('QFrame#configurationSection, QWidget[inlineForm="true"]',
              f'background: {form_surface}; border: 1px solid {form_rim}; border-radius: 12px;'),
-        rule('QFrame#sidebar, QFrame#card, QFrame#timeCard, QFrame#centerTabs, QFrame#clockCard, QFrame#browserCard, QFrame#effectsCard, QFrame#appCard',
+        rule('QFrame#sidebar, QFrame#card, QFrame#timeCard, QFrame#centerTabs, QFrame#clockCard, QFrame#browserCard, QFrame#effectsCard, QFrame#notesCard, QFrame#appCard',
              'background: transparent; border-color: transparent;'),
         rule('QFrame#appCardIdentity', f'border-radius: {APP_CARD_IDENTITY_RADIUS}px; '
              f'background: {control_surface};'),
@@ -382,17 +382,19 @@ def stylesheet(dark=False, glass=True, monochrome=False, neutral=False):
     QLabel#heroDetail {{ color: #e3eaff; font-size: 14px; }}
     QLabel#brand {{ font-size: 21px; font-weight: 650; }}
     QFrame#sidebar, QFrame#card, QFrame#timeCard, QFrame#clockCard, QFrame#browserCard,
-    QFrame#effectsCard, QFrame#appCard {{
+    QFrame#effectsCard, QFrame#notesCard, QFrame#appCard {{
         background: {surface}; border: 1px solid {rim}; border-radius: 20px;
     }}
     QFrame#timeCard {{ border-color: {stroke}; }}
-    QFrame#settingsCard, QFrame#statusCard, QWidget[inlineForm="true"] {{
+    QFrame#configurationSection, QWidget[inlineForm="true"] {{
         background: {surface}; border: 1px solid {rim}; border-radius: 12px;
     }}
+    QFrame[sectionDivider="true"] {{ border-top: 1px solid {rim}; }}
     QPushButton {{
         background: {button_fill}; color: {button_ink}; border: 1px solid {stroke}; border-radius: 14px;
         padding: 7px 14px; min-height: 18px; font-weight: 550;
     }}
+    QFrame#configurationSection QPushButton {{ padding: 5px 10px; }}
     QPushButton:hover {{ background: {highlight}; border-color: {accent}; }}
     QPushButton:pressed {{ background: {pressed}; }}
     QPushButton:checked {{ background: {pressed}; }}
@@ -916,50 +918,60 @@ def static_panel_title(text):
     return title
 
 
+class SmoothWheelScroll(DisplayAnimation):
+    def __init__(self, area, step):
+        bar = area.verticalScrollBar()
+        super().__init__(area, bar.setValue, 160, QEasingCurve.Type.OutCubic)
+        self.bar = bar
+        bar.setSingleStep(step)
+        bar.actionTriggered.connect(self.stop)
+        bar.rangeChanged.connect(self.stop)
+        bar.sliderPressed.connect(self.stop)
+
+    def handle(self, event):
+        bar = self.bar
+        pixels = event.pixelDelta().y()
+        angle = event.angleDelta().y()
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier or bar.maximum() == bar.minimum():
+            event.ignore()
+            return True
+        if pixels or event.phase() != Qt.ScrollPhase.NoScrollPhase:
+            self.stop()
+            if not pixels:
+                return False
+            bar.setValue(bar.value() - pixels)
+            event.accept()
+            return True
+        if not angle:
+            event.ignore()
+            return True
+        current = bar.value()
+        target = self.target if self.running else current
+        if (target - current) * angle > 0:
+            target = current
+        steps = QApplication.styleHints().wheelScrollLines()
+        destination = round(target - angle / 120 * bar.singleStep() * steps)
+        destination = max(bar.minimum(), min(bar.maximum(), destination))
+        self.stop()
+        if destination != current:
+            self.start(current, destination)
+        event.accept()
+        return True
+
+
 class CenterPage(QScrollArea):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName('centerPage')
-        bar = self.verticalScrollBar()
-        bar.setSingleStep(22)
-        self.wheel_animation = DisplayAnimation(self, bar.setValue, 160, QEasingCurve.Type.OutCubic)
-        bar.actionTriggered.connect(self.wheel_animation.stop)
-        bar.rangeChanged.connect(self.wheel_animation.stop)
+        self.wheel_animation = SmoothWheelScroll(self, 22)
 
     def hideEvent(self, event):
         self.wheel_animation.stop()
         super().hideEvent(event)
 
     def wheelEvent(self, event):
-        bar = self.verticalScrollBar()
-        animation = self.wheel_animation
-        pixels = event.pixelDelta().y()
-        angle = event.angleDelta().y()
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier or bar.maximum() == 0:
-            event.ignore()
-            return
-        if pixels or event.phase() != Qt.ScrollPhase.NoScrollPhase:
-            animation.stop()
-            if pixels:
-                bar.setValue(bar.value() - pixels)
-                event.accept()
-            else:
-                super().wheelEvent(event)
-            return
-        if not angle:
-            event.ignore()
-            return
-        current = bar.value()
-        target = animation.target if animation.running else current
-        if (target - current) * angle > 0:
-            target = current
-        steps = QApplication.styleHints().wheelScrollLines()
-        destination = round(target - angle / 120 * bar.singleStep() * steps)
-        destination = max(bar.minimum(), min(bar.maximum(), destination))
-        animation.stop()
-        if destination != current:
-            animation.start(current, destination)
-        event.accept()
+        if not self.wheel_animation.handle(event):
+            super().wheelEvent(event)
 
 
 def scrolled_page(parent):
@@ -972,9 +984,7 @@ def scrolled_page(parent):
     contents = QWidget()
     contents.setObjectName('pageContent')
     layout = QVBoxLayout(contents)
-    # The scroll area's viewport already reserves the scrollbar width.
-    # A second right inset made cards overflow the 340 px minimum window.
-    layout.setContentsMargins(0, 0, 0, 4)
+    layout.setContentsMargins(0, 0, 5, 4)
     layout.setSpacing(8)
     layout.setAlignment(Qt.AlignmentFlag.AlignTop)
     scroll.setWidget(contents)

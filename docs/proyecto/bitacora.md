@@ -13,6 +13,14 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 29 de noviembre de 2026 · Proveedores del asistente
+
+Texto, dictado y lectura se eligen por separado para combinar servicios sin cambiar el acceso rápido. Las claves se asocian al proveedor y Windows las cifra para la cuenta que las guarda. El dictado se revisa antes de enviar una pregunta y la lectura remota se solicita desde el botón de lectura. [Configuración y contrato de conexión](asistente-ia.md#elegir-el-modelo-de-texto-y-la-voz)
+
+Se separó la sesión del panel para que una futura aplicación compañera o independiente pueda reutilizar el manejo de turnos y fuentes. La aplicación que aloja el asistente conserva el control del micrófono, los atajos, las credenciales y los datos. [Opciones de integración](asistente-ia.md#cómo-puede-vivir-el-asistente)
+
+El cierre y la suspensión cancelan el audio sin borrar el borrador. Los eventos duplicados de voz y los resultados tardíos de un archivo se descartan. La matriz de pruebas distingue esas recuperaciones de las comprobaciones con dispositivos y aplicaciones reales. [Matriz de resistencia](asistente-resistencia.md)
+
 ### 26 de noviembre de 2026 · Gesto de despliegue de la barra
 
 La comparación conserva el primer rebaje, el compacto recortado y la flecha original. El recorte y la línea adicional se veían separados en modo oscuro. El diseño vigente recupera la mueca continua del primer rebaje con menos altura y una transición de luz en el mismo borde. [Variantes del despliegue](barra-despliegue.md)

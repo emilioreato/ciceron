@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize
-from PySide6.QtGui import QEnterEvent, QKeyEvent, QWheelEvent
-from PySide6.QtTest import QTest
+from PySide6.QtGui import QColor, QEnterEvent, QFont, QImage, QKeyEvent, QPalette, QWheelEvent
+from PySide6.QtTest import QSignalSpy, QTest
 
 
 root = Path(__file__).resolve().parents[1]
@@ -209,6 +209,35 @@ with TemporaryDirectory() as temporary:
         menu_actions = [action.text() for menu in center.dock.panel.content.findChildren(module.QMenu)
                         for action in menu.actions()]
         assert 'Exportar CSV…' in menu_actions and 'Iniciar con Windows' not in menu_actions
+    center.dock.panel.close()
+    with patch.dict(center.cfg, {'dock_expand_mode': 'hover'}):
+        center.show_edge_dock()
+        dock = center.dock
+        dock.progress = dock.transition_to = 1.0
+        for _ in range(2):
+            dock.set_apps_expanded(True)
+            dock.position_on_edge()
+            birthday_icon = next(entry for entry in dock.rows if entry.panel_key == item['package']['id'])
+            with patch('edge_dock.QCursor') as cursor:
+                cursor.pos.return_value = birthday_icon.mapToGlobal(birthday_icon.rect().center())
+                birthday_icon.click()
+                opened = dock.panel
+                assert opened.content is center.birthday_host.agenda
+                assert dock.panel_anchor(opened.key) is birthday_icon
+                cursor.pos.return_value = opened.frameGeometry().center()
+                dock.update_apps_hover(10)
+                dock.update_apps_hover(11)
+                assert dock.apps_expanded and dock.panel is opened
+                cursor.pos.return_value = dock.gear.mapToGlobal(dock.gear.rect().center())
+                dock.update_apps_hover(12)
+                dock.update_apps_hover(12 + dock.APPS_LEAVE_DELAY + .01)
+                assert dock.apps_expanded and dock.panel is opened
+                birthday_icon.click()
+                assert dock.panel is None
+                dock.update_apps_hover(13)
+                dock.update_apps_hover(13 + dock.APPS_LEAVE_DELAY + .01)
+                assert not dock.apps_expanded and dock.panel is None
+    center.show_edge_dock()
     center.open_page('general')
     row = center.library_rows.itemAt(0).widget()
     options = next(button.menu() for button in row.findChildren(module.QPushButton) if button.menu())
@@ -240,14 +269,67 @@ with TemporaryDirectory() as temporary:
         notes = center.notes_dialog
         assert notes.isVisible() and notes.editor.toPlainText() == 'Nota existente'
         assert notes.windowType() == module.Qt.WindowType.Tool
-        assert len(notes.findChildren(module.QPushButton)) == 2
+        button = notes.minimize_button
+        assert notes.findChildren(module.QPushButton) == [button]
+        assert button.isVisible() and notes.childAt(button.geometry().center()) is button
+        assert not button.hitButton(QPoint()) and button.hitButton(button.rect().center())
+        assert button.size() == QSize(30, 30) and button.hitButton(QPoint(2, 15)), (button.size(), button.mask().boundingRect())
+        assert button.y() == notes.width() - button.x() - button.width() == 6
+        assert notes.editor.pos() == QPoint(13, 13)
+        assert notes.editor.font().weight() == QFont.Weight.Normal
+        assert notes.editor.palette().color(QPalette.ColorRole.Text).name() == '#ffffff'
+        notes.editor.setPlainText('W' * 260)
+        app.processEvents()
+        document = notes.editor.document()
+        block = document.firstBlock()
+        document.documentLayout().blockBoundingRect(block)
+        lines = [block.layout().lineAt(i) for i in range(block.layout().lineCount())]
+        assert lines[0].width() < lines[-1].width() and len(lines) > 3
+        assert notes.editor.horizontalScrollBar().maximum() == 0
+        assert not notes.editor.horizontalScrollBar().isVisible()
+        assert notes.editor.toPlainText() == 'W' * 260
+        notes.editor.setPlainText('Nota existente')
+        sample = QImage(10, 10, QImage.Format.Format_Grayscale8)
+        sample.fill(QColor('#fafafa'))
+        notes.confirm_material(sample)
+        assert notes.light_material and notes.material_tint().red() > notes.material_tint().blue() > 220
+        assert notes.editor.palette().color(QPalette.ColorRole.Text).name() == '#171614'
+        sample.fill(QColor('#222222'))
+        notes.confirm_material(sample)
+        assert not notes.light_material and notes.editor.palette().color(QPalette.ColorRole.Text).name() == '#ffffff'
+        indicator = notes.scroll_indicator
+        assert indicator.testAttribute(module.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert indicator.position() is None
+        notes.editor.setPlainText('Línea\n' * 50)
+        app.processEvents()
+        scroll = notes.editor.verticalScrollBar()
+        assert scroll.maximum() > 0 and not scroll.isVisible()
+        assert indicator.height() == 30 and indicator.geometry().top() > button.geometry().bottom()
+        assert indicator.position() == 0
+        viewport = notes.editor.viewport()
+        pointer = QPoint(15, 25)
+        for pixels, angle, phase in ((QPoint(), QPoint(0, -120), module.Qt.ScrollPhase.NoScrollPhase),
+                                      (QPoint(0, -65), QPoint(), module.Qt.ScrollPhase.ScrollUpdate)):
+            scroll.setValue(scroll.minimum())
+            position = indicator.position()
+            wheel = QWheelEvent(QPointF(pointer), QPointF(viewport.mapToGlobal(pointer)), pixels, angle,
+                                module.Qt.MouseButton.NoButton, module.Qt.KeyboardModifier.NoModifier, phase, False)
+            app.sendEvent(viewport, wheel)
+            assert scroll.value() > scroll.minimum()
+            assert indicator.position() > position
+        with patch.object(notes, 'start_window_move', return_value=True) as move:
+            QTest.mouseClick(notes.editor.viewport(), module.Qt.MouseButton.LeftButton,
+                             module.Qt.KeyboardModifier.ControlModifier, QPoint(12, 30))
+            QTest.mouseClick(button, module.Qt.MouseButton.LeftButton,
+                             module.Qt.KeyboardModifier.ControlModifier, button.rect().center())
+            assert move.call_count == 2 and notes.isVisible()
         notes.editor.setPlainText('Guardada automáticamente')
         assert notes.autosave.isActive()
         notes.autosave.timeout.emit()
         assert note_path.read_text(encoding='utf-8') == 'Guardada automáticamente'
         notes.editor.setPlainText('Guardada al minimizar')
-        notes.minimize()
-        assert not notes.isVisible() and not notes.refresh.isActive()
+        notes.minimize_button.click()
+        assert not notes.isVisible() and center.notes_dialog is notes
         assert note_path.read_text(encoding='utf-8') == 'Guardada al minimizar'
         center.launch(notes_item)
         assert center.notes_dialog is notes and notes.isVisible()
@@ -258,6 +340,25 @@ with TemporaryDirectory() as temporary:
     with patch.object(module, 'confirm_uninstall', return_value=True):
         center.remove(notes_item)
     assert not center.managed_apps and note_path.is_file()
+
+    notes_card = center.window.findChild(module.QFrame, 'notesCard')
+    notes_card.findChild(module.QPushButton).click()
+    notes = center.notes_dialog
+    assert notes.isVisible() and notes.editor.toPlainText() == 'Guardada al cerrar'
+    assert notes.windowFlags() & module.Qt.WindowType.WindowStaysOnTopHint
+    shortcut = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Notas')
+    shortcut.click()
+    assert center.notes_dialog is notes
+    notes.editor.setPlainText('Borrador')
+    with patch.object(notes.autosave, 'start', wraps=notes.autosave.start) as restart:
+        notes.editor.setPlainText('Borrador breve')
+        restart.assert_not_called()
+    notes.minimize_button.click()
+    assert center.notes_dialog is notes and not notes.isVisible()
+    assert note_path.read_text(encoding='utf-8') == 'Borrador breve'
+    shortcut.click()
+    assert center.notes_dialog is notes and notes.isVisible()
+    assert center.close_notes()
 
     for name, index in center.page_ids.items():
         center.nav.button(index).click()
@@ -557,7 +658,7 @@ with TemporaryDirectory() as temporary:
     assert center.theme_control.isEnabled()
     assert center.dock.geometry().right() == center.dock.screen.availableGeometry().right()
     assert [entry.accessibleName() for entry in center.dock.entries] == [
-        'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Editor']
+        'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Notas', 'Editor']
     dock = center.dock
     assert dock.apps_toggle in dock.rows and dock.entries[-1] not in dock.rows
     assert not any(button.panel_key == 'calendar' for button in dock.rows)
@@ -607,7 +708,8 @@ with TemporaryDirectory() as temporary:
     key = center.dock_app_key(center.apps[0])
     center.set_dock_pin(key, True)
     assert any(button.accessibleName() == 'Editor' for button in dock.rows)
-    assert dock.apps_toggle in dock.rows and dock.entries[-1].panel_key == 'calendar'
+    assert dock.apps_toggle in dock.rows
+    assert any(entry.panel_key == 'calendar' and entry not in dock.rows for entry in dock.entries)
     assert key in module.read(module.CONFIG, {})[0]['dock_pins']
     center.set_dock_pin(key, False)
     assert dock.entries[-1] not in dock.rows
@@ -629,16 +731,24 @@ with TemporaryDirectory() as temporary:
     assert trigger.gesture_mark and trigger.height() < dock.gear.height()
     assert trigger.y() - dock.gear.geometry().bottom() == 2
     assert dock.childAt(dock.mapFromGlobal(trigger_point)) is trigger
+    beyond = QPoint(trigger.geometry().center().x(), trigger.geometry().bottom() + 3)
+    dock.probe_apps_crossing(dock.gear.geometry().center())
+    dock.probe_apps_crossing(beyond + QPoint(trigger.width(), 0))
+    assert not dock.apps_hover_timer.isActive()
+    dock.probe_apps_crossing(dock.gear.geometry().center())
+    dock.probe_apps_crossing(beyond)
+    assert dock.apps_hover_timer.isActive()
+    dock.apps_hover_timer.stop()
     point = trigger.rect().center()
     with patch('edge_dock.QCursor') as cursor:
         cursor.pos.return_value = trigger.mapToGlobal(point)
         enter = QEnterEvent(QPointF(point), QPointF(point), QPointF(cursor.pos.return_value))
         app.sendEvent(trigger, enter)
         assert dock.apps_hover_timer.isActive() and not dock.apps_expanded
-        assert dock.apps_hover_timer.interval() < 100
+        assert dock.apps_hover_timer.interval() == 0
+        cursor.pos.return_value = trigger.mapToGlobal(QPoint(point.x(), trigger.height() + 5))
         app.sendEvent(trigger, QEvent(QEvent.Type.Leave))
-        assert not dock.apps_hover_timer.isActive() and not dock.apps_expanded
-        app.sendEvent(trigger, enter)
+        assert dock.apps_hover_timer.isActive() and not dock.apps_expanded
         for _ in range(35):
             if dock.apps_expanded and not dock.apps_animation.running:
                 break
@@ -898,7 +1008,7 @@ with TemporaryDirectory() as temporary:
         with patch('edge_dock.QCursor') as cursor:
             cursor.pos.return_value = dock.mapToGlobal(edge_margin)
             assert dock.pointer_over_dock()
-    assert dock.width() - dock.optic_rect().right() == dock.width() - dock.material_rect().right() == 5
+    assert dock.width() - dock.optic_rect().right() == dock.width() - dock.material_rect().right() == 4
     assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
     frame = dock.grab().toImage()
     assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 0
@@ -1107,9 +1217,10 @@ with TemporaryDirectory() as temporary:
         with patch.object(panel.resize_wait_timer, 'start') as restart_wait:
             panel.fit_content()
             restart_wait.assert_not_called()
+        resized = QSignalSpy(panel.resize_animation.finished)
         panel.resize_wait_timer.timeout.emit()
         assert panel.resize_animation.running
-        QTest.qWait(210)
+        assert resized.wait(650)
         assert panel.geometry() == target and panel.pending_geometry is None and panel.capture_tile is None
         assert panel.scroll.verticalScrollBarPolicy() == module.Qt.ScrollBarPolicy.ScrollBarAsNeeded
         size_hint.return_value = QSize(260, initial_height + 10)
@@ -1310,6 +1421,35 @@ with TemporaryDirectory() as temporary:
     dock.progress = 1.0
     dock.toggle_panel('emilioreato.happy-birthday', lambda: content, persistent=True)
     assert dock.panel is not None and dock.panel.content is content
+    original_records = content.records
+    content.records = birthday_model.State(birthday_entries + tuple(
+        birthday_model.Birthday.new(f'Persona {index}', (8, 9, None)) for index in range(18)))
+    content.render()
+    app.processEvents()
+    rows = content.rows
+    inner_scroll = rows.verticalScrollBar()
+    assert dock.panel.scroll.isHidden() and dock.panel.stack.parentWidget() is dock.panel
+    assert inner_scroll.maximum() > 0 and rows.viewport().rect().contains(rows.visualItemRect(rows.item(4)))
+    title = next(label for label in content.findChildren(module.QLabel) if label.text() == 'Happy Birthday')
+    header = title.mapTo(dock.panel, QPoint())
+    wheel = QWheelEvent(QPointF(8, 8), QPointF(rows.viewport().mapToGlobal(QPoint(8, 8))),
+                        QPoint(), QPoint(0, -120), module.Qt.MouseButton.NoButton,
+                        module.Qt.KeyboardModifier.NoModifier, module.Qt.ScrollPhase.NoScrollPhase, False)
+    scrolled = QSignalSpy(rows.wheel_animation.finished)
+    app.sendEvent(rows.viewport(), wheel)
+    assert wheel.isAccepted() and rows.wheel_animation.running and inner_scroll.value() == 0
+    assert scrolled.wait(650)
+    assert inner_scroll.value() > 0 and title.mapTo(dock.panel, QPoint()) == header
+    assert content.search.isHidden()
+    search_top = rows.geometry().top()
+    content.search_button.click()
+    content.search.setText('Lucía')
+    app.processEvents()
+    assert content.search.isVisible() and rows.count() == 1 and rows.geometry().top() == search_top
+    QTest.keyClick(content.search, module.Qt.Key.Key_Escape)
+    assert content.search.isHidden() and rows.count() == len(content.records.entries) and dock.panel.content is content
+    content.records = original_records
+    content.render()
     assert content.example_timer.isActive()
     assert content.name.placeholderText() == 'Ej. Gabriel Jiménez'
     examples = set()
@@ -1321,6 +1461,21 @@ with TemporaryDirectory() as temporary:
     content.example_timer.timeout.emit()
     assert content.name.text() == 'En edición' and content.name.placeholderText() == 'Ej. Gabriel Jiménez'
     content.name.clear()
+
+    app.processEvents()
+    form_top = content.day.geometry().top()
+    QTest.mouseClick(content.submit_button, module.Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert content.feedback.isVisible() and content.feedback.text() == 'Ingresá una fecha.'
+    assert content.day.geometry().top() == form_top
+    assert content.feedback.geometry().top() > content.day.geometry().bottom()
+    assert content.feedback.width() > content.day.width() + content.name.width()
+    assert content.records == original_records
+    content.day.setText('fecha inválida')
+    QTest.keyClick(content.day, module.Qt.Key.Key_Return)
+    assert content.feedback.text().startswith('Usá día-mes-año')
+    content.clear_form()
+    assert content.feedback.isHidden()
 
     export_path = birthday_path.with_name('agenda.csv')
     more = next(button for button in content.findChildren(module.QPushButton) if button.text() == 'Más')

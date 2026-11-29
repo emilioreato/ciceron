@@ -108,6 +108,13 @@ class BitmapHeader(C.Structure):
                 ('used', W.DWORD), ('important', W.DWORD)]
 
 
+get_system_metrics = bind(user, 'GetSystemMetrics', C.c_int, C.c_int)
+
+
+def virtual_desktop_bounds():
+    return tuple(get_system_metrics(metric) for metric in (76, 77, 78, 79))
+
+
 def client_bounds(hwnd):
     rect, origin = W.RECT(), W.POINT()
     if not get_rect(hwnd, C.byref(rect)) or not screen_origin(hwnd, C.byref(origin)):
@@ -161,25 +168,28 @@ class BackdropCapture:
         return QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32).convertToFormat(
             QImage.Format.Format_RGBA8888)
 
-    def capture_reduced(self, bounds):
-        pixels = self.read_bgra(*bounds, reduced=True)
+    def capture_reduced(self, bounds, *, reserve=False, divisor=2):
+        pixels = self.read_bgra(*bounds, reduced=True, reserve=reserve, divisor=divisor)
+        width, height = ((axis + divisor - 1) // divisor for axis in bounds[2:])
         if pixels is None:
             pixels = self.read_bgra(*bounds)
+            width, height = self.size
         if pixels is None:
             return QImage()
-        width, height = self.size
         # Publish an image owned by Qt to consumers on the GUI thread.
-        return QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32).copy()
+        return QImage(pixels, width, height, self.size[0] * 4, QImage.Format.Format_RGB32).copy()
 
-    def read_bgra(self, x, y, width, height, include_layered=False, reduced=False):
+    def read_bgra(self, x, y, width, height, include_layered=False, reduced=False, *, reserve=False, divisor=2):
         if width < 1 or height < 1:
             return None
         source = get_dc(None)
         if not source:
             return None
         try:
-            size = ((width + 1) // 2, (height + 1) // 2) if reduced else (width, height)
-            if self.size != size and not self.prepare(source, *size):
+            size = tuple((axis + divisor - 1) // divisor for axis in (width, height)) if reduced else (width, height)
+            # During resize, keep the same DIB across small changes in the requested rectangle.
+            buffer_size = tuple((axis + 31) // 32 * 32 for axis in size) if reserve and reduced else size
+            if self.size != buffer_size and not self.prepare(source, *buffer_size):
                 return None
             operation = 0x00CC0020 | (0x40000000 if include_layered else 0)
             if reduced:
@@ -189,7 +199,7 @@ class BackdropCapture:
                 copied = blit(self.dc, 0, 0, width, height, source, x, y, operation)
             if not copied:
                 return None
-            return C.string_at(self.data, size[0] * size[1] * 4)
+            return C.string_at(self.data, buffer_size[0] * size[1] * 4)
         finally:
             release_dc(None, source)
 

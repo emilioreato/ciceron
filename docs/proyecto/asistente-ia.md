@@ -1,10 +1,143 @@
 # Asistente IA para Cicerón
 
-Documento de trabajo para evaluar después de la actualización en curso. Recoge la visión discutida el 23 de noviembre de 2026, las referencias investigadas y una propuesta de implementación. Las prioridades y los objetivos de rendimiento todavía se deben validar con un prototipo.
+La versión actual vive en Cicerón. Las decisiones de producto y los próximos pasos incluyen el uso como aplicación compañera, producto independiente y cliente de otros asistentes.
+
+## Primera integración · 29 de noviembre de 2026
+
+Activá **Ajustes → Experimental → Asistente de Cicerón**. El icono **Asistente** aparece entre los accesos principales de la barra de Cicerón. Un clic abre la esfera de voz y empieza el dictado. El menú de clic derecho ofrece **Escribir** y **Consultar el portapapeles**. Desde **General → Asistente** también podés abrir el compositor.
+
+| Si quiero… | Recorrido |
+| --- | --- |
+| Preguntar por voz | Pulsá el icono de la barra o **Ctrl+Shift+Espacio**. En el centro del monitor aparece una esfera con los subtítulos debajo. Con dictado remoto, repetí el gesto o pulsá **Terminar**. Windows local termina al reconocer la frase. Si hay un borrador o fuentes preparados, el compositor los presenta antes de enviar. |
+| Escribir una consulta | Elegí **Escribir** en el menú del icono, en la vista de voz o entrá desde **General → Asistente**. Pulsá **Enter** para enviar o **Shift+Enter** para agregar una línea. |
+| Escuchar mientras sigo trabajando | Pulsá **Leer en voz alta** después de recibir una respuesta o activá **Leer las respuestas al llegar** en **Conversación** para toda la sesión. |
+| Leer una explicación larga | Pedí el detalle en tu pregunta si te hace falta. El modelo ajusta la extensión al pedido. **Ampliar** permite ganar espacio y podés ocultar el panel mientras llega la respuesta. |
+| Consultar lo que tengo abierto | Copiá la selección en la aplicación de origen y usá **Consultar el portapapeles** en el menú del icono, o **Ctrl+Shift+V** dentro del asistente. |
+| Consultar varios documentos | Arrastrá archivos de texto al panel o elegí **Contexto → Añadir archivos de texto…**. Preguntá sobre ellos y, si querés comprobar lo que se enviará, abrí **Revisar y quitar fuentes…**. |
+
+**Escape** detiene la operación activa. Una segunda pulsación oculta el panel. Si ocultás el panel mientras se genera texto, la respuesta sigue llegando y queda disponible cuando volvés. Ocultarlo durante el dictado o la lectura detiene el audio. La lectura automática requiere que el panel esté visible cuando llega la respuesta.
+
+El recorrido de voz usa turnos de dictado y síntesis. El texto se actualiza conforme llegan los fragmentos del proveedor y la lectura puede empezar cuando llega la primera frase completa. Si el proveedor entrega todo en un solo bloque, la lectura empieza en ese momento. La tarjeta usa el material Gaussian blur existente y conserva una superficie opaca cuando la captura queda deshabilitada.
+
+La esfera refracta el fondo con Liquid Glass. Su superficie y sus ondas se mueven durante la consulta y reaccionan a la amplitud de la voz sintetizada. El Gaussian blur se aplica a los subtítulos. La animación se detiene cuando la esfera queda inactiva o se oculta.
+
+### Contexto de cada pregunta
+
+Solo se toma el texto del portapapeles al elegirlo. Los archivos seleccionados se leen en segundo plano y quedan disponibles para repreguntar durante la sesión. Cicerón busca coincidencias de palabras en tu equipo y prepara extractos con nombre de archivo y líneas. La vista previa usa la pregunta actual y permite quitar una fuente antes del envío. El texto copiado se limpia después de una respuesta completa. Cambiar la conexión de texto o iniciar **Nueva consulta** vacía las fuentes de la consulta.
+
+Se admiten hasta 16 archivos de 256 kB cada uno en TXT, Markdown, CSV, TSV, JSON, LOG o RST, como texto UTF-8 o UTF-16 con marca inicial. El proveedor recibe hasta 16.000 caracteres de contexto por pregunta. Los archivos se conservan en memoria durante la sesión. **Cuaderno** permite guardar manualmente un intercambio con los fragmentos usados.
+
+El panel conserva los intercambios completos de la sesión, incluso al cerrarlo y volver a abrirlo. Si una respuesta se interrumpe o falla, el borrador y el texto adjunto quedan listos para reintentar. **Copiar conversación** copia preguntas y respuestas como Markdown, sin los adjuntos. **Guardar último intercambio** guarda la pregunta, respuesta y contexto elegido en el cuaderno. **Nueva consulta** pide confirmación antes de limpiar el panel. Si cambiás de proveedor, los turnos anteriores siguen visibles y el próximo envío empieza con contexto de conversación vacío.
+
+### Elegir el modelo de texto y la voz
+
+Abrí **Conexiones** en el panel del asistente. Elegí los servicios en las pestañas **Texto**, **Dictado** y **Lectura**. En **Claves API**, pegá la clave de cada servicio que vayas a usar y pulsá **Guardar**. Cada proveedor comparte su clave entre las funciones que admite. Los modelos y las voces se pueden cambiar desde la pestaña correspondiente.
+
+**OpenAI económico** prepara Luna para responder, `gpt-transcribe` para dictar y la voz local de Windows. Pegá la clave en el campo enfocado y guardá. Para el acceso rápido de voz, Luna recibe un límite de 192 tokens de salida y usa el nivel de razonamiento `none`. La lectura local usa una voz en español de Windows cuando está disponible. [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe)
+
+Podés pulsar **Probar** antes de guardar para comprobar el modelo de texto, el dictado remoto o la lectura con la configuración que estás editando. Se usan una pregunta de ejemplo, dos segundos de silencio para el dictado y una frase breve para la lectura. La prueba de dictado remoto deja el micrófono libre. Las pruebas remotas pueden consumir saldo y **Detener prueba** cancela la que está en curso.
+
+| Función | Servicios disponibles |
+| --- | --- |
+| Texto | OpenAI (`gpt-6-luna`), Claude (`claude-haiku-5-5`), Grok (`grok-4.7`), un servidor compatible o el Puente Cicerón. |
+| Dictado | Windows local, OpenAI (`gpt-transcribe`), Grok (`grok-voice-transcribe-2.0`) o un servidor compatible. |
+| Lectura | Windows local, Grok (voz `eve`) o un servidor compatible con el protocolo de síntesis `/audio/speech`. |
+
+Podés usar Claude para responder, OpenAI para pasar tu voz a texto y Grok para leer. El dictado remoto se envía al pulsar **Terminar de hablar** o al alcanzar 20 segundos. **Detener** y ocultar el panel descartan la grabación en curso. **Leer en voz alta** lee completa la última respuesta. Para respuestas largas, Cicerón busca puntos de corte entre frases, indica el progreso y envía cada parte al terminar la anterior. **Detener** cancela el audio y las partes pendientes. La grabación y el audio de respuesta se procesan en memoria. [Modelos de texto de OpenAI](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Modelo de Claude](https://platform.claude.com/docs/en/models/haiku-5-5/overview) · [Dictado de OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text) · [Dictado de Grok](https://docs.x.ai/developers/model-capabilities/audio/speech-to-text) · [Voces de Grok](https://docs.x.ai/developers/model-capabilities/audio/text-to-speech)
+
+Windows cifra las claves guardadas para tu cuenta mediante DPAPI. Al mover el perfil a otra cuenta de Windows, volvé a ingresar las claves. Podés reemplazarlas o quitarlas desde **Claves API**. Los perfiles oficiales también leen `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` y `XAI_API_KEY` del entorno de Cicerón cuando el proveedor carece de una clave guardada. Los proveedores compatibles permiten configurar la variable que corresponda a su servidor.
+
+### Usar un servidor compatible
+
+Cicerón admite HTTPS y HTTP en localhost y rechaza las redirecciones. Para **Texto**, seleccioná Chat Completions, Mensajes de Claude o Puente Cicerón e indicá la URL completa. Un ejemplo de Chat Completions es `http://127.0.0.1:11434/v1/chat/completions` con un modelo instalado en Ollama. En **Dictado** se envía un WAV mono PCM por multipart con un campo `model` y se espera un JSON con `text`. En **Lectura** se solicitan bytes WAV con los campos `model`, `input`, `voice` y `response_format`.
+
+La configuración queda en `datos/datos-apps/ciceron.asistente/proveedor.json`. Se puede leer el formato anterior de texto y las preferencias nuevas se escriben juntas al guardar. Si cambiás la conexión de texto o su clave guardada, el próximo envío empieza sin la conversación anterior ni el fragmento adjunto. El historial visible sigue disponible para copiar, exportar o guardar.
+
+### Contrato de interoperabilidad
+
+El adaptador recibe un `POST` con `Content-Type: application/json` y, si se configuró una clave, `Authorization: Bearer <clave>`. El cuerpo tiene esta forma.
+
+```json
+{
+  "protocol": "ciceron.assistant.v1",
+  "question": "¿Qué significa esta frase?",
+  "context": "Texto que el usuario adjuntó",
+  "history": [
+    {"role": "user", "content": "Pregunta anterior"},
+    {"role": "assistant", "content": "Respuesta anterior"}
+  ]
+}
+```
+
+Respondé con HTTP 200 y el siguiente cuerpo JSON codificado en UTF-8.
+
+```json
+{"protocol":"ciceron.assistant.v1","answer":"Respuesta breve del asistente."}
+```
+
+`context` es una cadena vacía si no hay adjunto. `history` contiene hasta tres turnos previos en orden y omite los adjuntos originales. El cliente limita el envío a 6.000 caracteres de pregunta y 16.000 de contexto. El puente tiene hasta 60 segundos y la respuesta visible admite hasta 24.000 caracteres. El servicio que implemente el puente decide la extensión de su respuesta. Usá HTTP 4xx o 5xx para errores.
+
+El puente puede delegar en otro asistente o en un host que use MCP. El adaptador controla autenticación, selección de conversación, herramientas y permisos de su propio servicio. El contrato de Cicerón solo transporta una pregunta explícita y su respuesta. El repositorio `emilioreato/asistente-operacional` tiene su propia API de conversaciones y autenticación. Su conexión requiere identificar el servicio de Assistive y acordar el adaptador que exponga este contrato. [Especificación MCP](https://modelcontextprotocol.io/specification/) · [Compatibilidad de Ollama](https://docs.ollama.com/openai)
+
+### Abrir una selección de Cicerón en otro asistente por MCP
+
+Seleccioná las entradas en **Cuaderno** y pulsá **Exportar Markdown…**, o pulsá **Exportar…** en la conversación. Indicá ese archivo al servidor MCP, que se ejecuta por `stdio` como proceso hijo del asistente que lo consume. Sus comandos y argumentos de ejemplo son:
+
+```json
+{
+  "mcpServers": {
+    "cuaderno-ciceron": {
+      "command": "uv",
+      "args": [
+        "run", "--script",
+        "C:/Central/Programas/Ciceron/scripts/asistente_mcp.py",
+        "--exportacion", "C:/ruta/a/tu/seleccion.md"
+      ]
+    }
+  }
+}
+```
+
+Ajustá las rutas y usá el formato de configuración de tu cliente MCP si es distinto. El conector requiere `uv` y Python 3.12 o posterior. `uv` prepara un entorno aislado para el SDK oficial, separado del entorno de Cicerón.
+
+El cliente puede leer el recurso `ciceron://cuaderno/seleccion` o llamar a `leer_seleccion` para leer por partes. El servidor lee una sola exportación de hasta 512 KB al arrancar. Para compartir otra selección, cambiá el archivo indicado y reiniciá el conector. Elegí qué entradas exportar según el asistente que vaya a recibirlas. [Servidor local por stdio](https://py.sdk.modelcontextprotocol.io/run/) · [Recursos MCP](https://py.sdk.modelcontextprotocol.io/servers/resources/)
+
+## Cómo puede vivir el asistente
+
+La decisión de producto sigue abierta. Desde el punto de vista de quien lo usa, los gestos deben ser reconocibles en cualquier presentación. **Hablar** abre un turno de voz, **Escribir** deja el teclado listo, **Contexto** muestra las fuentes y **Detener** cancela el trabajo activo. La aplicación que recibe el gesto indica quién está escuchando y qué conexión responde.
+
+| Presentación | Qué pertenece a cada aplicación | Qué se valida antes de adoptarla |
+| --- | --- | --- |
+| Integrado en Cicerón | Cicerón registra el acceso, presenta el panel, administra sus preferencias y aloja la sesión. Es la presentación actual. | Apertura rápida, convivencia con la barra, cierre y consumo en reposo. |
+| Aplicación compañera | La compañera aloja la sesión, el audio y el panel. Cicerón puede invocarla o compartir una selección explícita. Un solo proceso registra cada atajo global. | Uso con Cicerón cerrado, prevención de dos micrófonos activos y bloqueo de peticiones duplicadas al reabrir. |
+| Producto independiente | Puede reutilizar el núcleo con otra interfaz, rutas de datos y proveedores. Puede integrarse con Cicerón como un cliente más. | Arranque y uso sin instalar Cicerón. Importar o exportar conversaciones por decisión de la persona. |
+| Integración con Asis Op u otras apps | Un adaptador pasa la pregunta y el contexto elegido a la cuenta y conversación de destino. En Asis Op también debe respetar la empresa activa. Las credenciales de operaciones y el estado de las acciones pertenecen al servicio que las ejecuta. | Distinguir respuesta, propuesta, confirmación y resultado. Probar permisos, cambio de empresa o cuenta, reintentos y respuestas tardías antes de permitir operaciones. |
+
+### Límite entre el núcleo y cada aplicación
+
+[`assistant_session.py`](../../src/assistant_session.py) concentra los turnos, la selección para cada consulta y el historial acotado. [`assistant_context.py`](../../src/assistant_context.py) prepara los extractos de archivos de texto. Ambos usan la biblioteca estándar de Python. Se pueden probar sin Qt, Windows, instalación de Cicerón ni credenciales.
+
+La aplicación anfitriona toma el borrador y las fuentes que eligió la persona. `AssistantSession.begin()` devuelve una solicitud inmutable con identificador, pregunta, contexto e historial. La anfitriona la envía por su transporte y devuelve la respuesta con `complete(id, respuesta)`, o cancela mediante `cancel(id)`. Una respuesta de una consulta cancelada o reemplazada se descarta por su identificador. Al cambiar de conexión, se conservan los intercambios visibles y se vacían el historial que se reenviaría y las fuentes elegidas.
+
+El anfitrión decide cómo mostrar respuestas parciales, capturar audio, registrar atajos y guardar sus datos. Cicerón usa su adaptador Qt para esas tareas y conserva sus claves con DPAPI. Su contrato HTTP `ciceron.assistant.v1` permite delegar consultas y el servidor MCP comparte exportaciones elegidas. Una futura compañera puede empezar reutilizando el núcleo en su propio proceso. Si necesita aceptar invocaciones externas, el siguiente diseño debe definir el descubrimiento, la autorización, las capacidades y la cancelación entre procesos antes de compartir sesiones o credenciales.
+
+## Siguientes pasos para cerrar el producto
+
+La [matriz de resistencia del asistente](asistente-resistencia.md) reúne casos de concurrencia, recuperación y pruebas pendientes de escritorio.
+
+| Prioridad | Qué se incorpora | Cuándo se da por terminado |
+| --- | --- | --- |
+| 1 · Uso cotidiano | Verificar acceso en navegadores, editores y apps a pantalla completa. Añadir reasignación de atajos si existen conflictos y permitir probar el micrófono desde la configuración. | Abrir, hablar, editar el dictado, enviar y volver a la aplicación anterior usando teclado, ratón y Narrador. Medir inicio en frío y probar español, cambiar de micrófono y recuperarse de una red desconectada. |
+| 2 · Voz en tiempo real | Añadir transcripción parcial como ruta opcional. Probar después un modo **Conversar** con sesión de voz explícita, subtítulos e interrupción de la lectura para repreguntar. Mantener la pregunta por turnos para texto largo y conexiones personalizadas. | El estado indica cuándo está abierto el micrófono. Detener, ocultar o perder conexión lo libera. Una sesión desconectada recupera el borrador editable. Comparar tiempo desde la última palabra hasta el primer texto y el primer audio, fidelidad y costo frente al turno actual. |
+| 3 · Navegador y aplicaciones | Primero, una acción **Enviar selección a Cicerón** de Chromium, con título, URL y texto seleccionado mediante acceso temporal a la pestaña. Para otras apps, recuperar la selección accesible con UI Automation donde el programa exponga su texto y llevarla a la misma vista previa. El portapapeles cubre las apps que no expongan una selección. | La consulta identifica la fuente y permite quitarla antes de enviar. Validar Chrome, Edge y Brave, un editor de Windows, campos protegidos, ventanas elevadas y páginas internas. [Acceso temporal en Chromium](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) · [Texto accesible de Windows](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingtextandtextrange) |
+| 4 · Material de trabajo | Persistir colecciones locales elegidas por la persona, conservar referencias a archivo y página e incorporar PDF de texto y DOCX tras validar los extractores. Usar el mismo selector para quitar un archivo, actualizarlo y decidir qué fuentes recibe cada conversación. | Una consulta recupera la cita y la ubicación correctas de archivos similares. Se puede ver, actualizar o borrar una colección desde Cicerón y confirmar qué texto sale al proveedor. |
+| 5 · Integraciones | Conectar el puente de Assistive a una cuenta y conversación explícitas, y seguir exportando selecciones al cliente MCP. Ampliar desde lectura y consulta hacia acciones solo con confirmación en la app que las ejecuta. | Probar autenticación, selección de conversación, revocación del acceso y reintentos en ambos extremos con datos de prueba. |
+
+La prueba de producto compara estos recorridos con abrir un chat desde cero. Usar una duda corta mientras se lee, dos repreguntas por micrófono, una explicación escrita larga y una pregunta sobre varios documentos. Registrar pasos, latencia, correcciones requeridas y si la persona pudo prever qué material se iba a compartir.
 
 ## Base experimental · 24 de noviembre de 2026
 
-La rama experimental ofrece un panel de texto y cuaderno, desactivado por defecto. Se habilita en **Ajustes → Experimental → Asistente local**. Desde el centro, `Ctrl+Shift+A` o el icono del dock abre el panel. El borrador se conserva en memoria al salir y volver durante la misma sesión.
+La primera rama experimental ofrecía un panel de texto y un cuaderno, desactivados por defecto. El borrador se conservaba en memoria al salir y volver durante la misma sesión.
 
 **Consulta** y **Nota** son tipos distintos. El texto del portapapeles se lee al pulsar **Usar texto copiado** y puede quitarse antes de guardar. **Guardar** crea una entrada local con ID estable, fecha, texto, contexto elegido, tema y origen opcionales. **Cuaderno** puede previsualizar, copiar o exportar a Markdown las entradas seleccionadas. Las consultas exportadas se identifican como pendientes y el contexto se presenta separado del texto escrito. Los datos viven en `datos/datos-apps/ciceron.asistente/cuaderno/` y se guardan de forma atómica por entrada.
 

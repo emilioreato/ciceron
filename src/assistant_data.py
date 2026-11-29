@@ -121,3 +121,12 @@ def markdown(entries):
             parts.extend(('Contexto elegido como referencia', literal(entry.context)))
         sections.append('\n\n'.join(parts))
     return '\n\n'.join(sections) + '\n'
+
+
+def write_markdown(path, text):
+    from PySide6.QtCore import QIODevice, QSaveFile
+
+    data = text.encode('utf-8')
+    output = QSaveFile(str(path))
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data) or not output.commit():
+        raise OSError(output.errorString())

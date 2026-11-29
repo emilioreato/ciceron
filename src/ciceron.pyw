@@ -205,9 +205,25 @@ def caption(text,kind=None):
 
 def add_section_heading(content, title):
     heading = caption(title, 'sectionHeading')
+    heading.setProperty('plainMaterial', True)
     heading.setContentsMargins(12, 8, 0, 1)
     content.addWidget(heading)
     return heading
+
+
+def configuration_section(content, title=None):
+    if title is not None:
+        add_section_heading(content, title)
+    frame = QFrame()
+    frame.setObjectName('configurationSection')
+    frame.setProperty('configurationSurface', True)
+    frame.setProperty('controlMaterial', True)
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    content.addWidget(frame)
+    return layout
+
 
 class ResponsiveCard(QFrame):
     """Stack a card control only when its measured row cannot fit."""
@@ -415,6 +431,8 @@ class App:
         self.notes_dialog = None
         self.agenda_panel = None
         self.assistant_panel = None
+        self.quick_assistant = None
+        self.assistant_access = None
         self._app_notification_callback = None
         self.package_error = None
         try:
@@ -478,6 +496,8 @@ class App:
         if self.cfg['show_timer'] and target(self.cfg): self._show_count()
         if self.broken_config: QMessageBox.warning(self.window,'Configuración','No se pudo leer la configuración; se conservó el archivo original.')
         self.show_edge_dock()
+        self.update_assistant_access()
+        QApplication.instance().aboutToQuit.connect(self.stop_assistant)
     def save(self):
         if self.broken_config:
             QMessageBox.warning(self.window, 'Configuración no disponible',
@@ -568,12 +588,11 @@ class App:
         self.window.setWindowTitle('Cicerón · desarrollo' if development_mode() else 'Cicerón')
         self.window.resize(418, 400)
         self.window.setMinimumSize(340, 315)
-        QShortcut(QKeySequence('Ctrl+Shift+A'), self.window, activated=lambda: self.open_tool('assistant'))
         outer = QVBoxLayout(self.window)
-        outer.setContentsMargins(11, 10, 6, 8)
+        outer.setContentsMargins(11, 10, 2, 8)
         outer.setSpacing(10)
         tab_header = QHBoxLayout()
-        tab_header.setContentsMargins(0, 0, 12, 0)
+        tab_header.setContentsMargins(0, 0, 16, 0)
         selector = QFrame()
         selector.setObjectName('centerTabs')
         selector.setAccessibleName('Secciones de Cicerón')
@@ -714,12 +733,15 @@ class App:
         self.builtin_cards = []
         for key, title, description, tags in (
             ('clock', 'Timer y enfoque', '', ('temporizador', 'cuenta atrás', 'exámenes', 'productividad')),
+            ('assistant', 'Asistente', 'Preguntas por voz o texto y consultas sobre archivos.',
+             ('IA', 'dictado', 'micrófono', 'portapapeles', 'ChatGPT')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
             ('effects', 'Gadgets', 'Burbuja, partículas y estela de agua', ('Liquid Glass', 'lente', 'animación')),
             ('calendar', 'Agenda', 'Eventos, cumpleaños y objetivo del Timer', ('almanaque', 'calendario', 'fechas')),
+            ('notes', 'Notas', 'Un borrador rápido', ('nota', 'texto', 'borrador')),
         ):
-            detail = self.card(content, title, description,
-                               [('Abrir', lambda checked=False, tool=key: self.open_tool(tool))],
+            action = self.open_assistant_entry if key == 'assistant' else lambda checked=False, tool=key: self.open_tool(tool)
+            detail = self.card(content, title, description, [('Abrir', action)],
                                image=tool_icon('lens' if key == 'effects' else key),
                                style=key + 'Card')
             self.builtin_cards.append((detail.parentWidget().parentWidget(),
@@ -741,9 +763,9 @@ class App:
 
     def build_settings(self, content):
         def row(title, detail='', actions=(), control=None):
-            return self.card(content, title, detail, actions, control, style='settingsCard')
+            return self.card(section, title, detail, actions, control, style='settingsCard')
 
-        add_section_heading(content, 'Apariencia')
+        section = configuration_section(content, 'Apariencia')
         version = PreferenceBox()
         self.version_control = version
         version.setAccessibleName('Versión de la interfaz')
@@ -752,7 +774,7 @@ class App:
         version.setCurrentIndex(version.findData(self.cfg['ui_version']))
         version.currentIndexChanged.connect(
             lambda index: self.change_preference('ui_version', version.itemData(index), version))
-        row('Interfaz', control=version)
+        row('Estilo de la interfaz', 'Elige el material de las ventanas y los controles.', control=version)
         theme = PreferenceBox()
         theme.setAccessibleName('Tema')
         self.theme_control = theme
@@ -761,14 +783,14 @@ class App:
         theme.setCurrentIndex(max(0, theme.findData(self.cfg['theme'])))
         theme.currentIndexChanged.connect(
             lambda index: self.change_preference('theme', theme.itemData(index), theme))
-        row('Tema', control=theme)
+        row('Tema', 'Claro, oscuro o según Windows en la interfaz V2.', control=theme)
         glass = ClearCheckBox()
         glass.setFixedSize(28, 28)
         glass.setAccessibleName('Material Liquid Glass')
         glass.setChecked(bool(self.cfg['glass']))
         self.glass_control = glass
         glass.toggled.connect(lambda checked: self.change_preference('glass', checked, glass))
-        row('Liquid Glass', control=glass)
+        row('Liquid Glass', 'Activa la refracción del fondo en la interfaz V2.', control=glass)
         clarity = PreferenceBox()
         self.clarity_control = clarity
         clarity.setAccessibleName('Transparencia del vidrio')
@@ -780,9 +802,8 @@ class App:
             self.cfg['ui_version'] == 'v2' and glass.isChecked()))
         clarity.currentIndexChanged.connect(
             lambda index: self.change_preference('clarity', clarity.itemData(index), clarity))
-        row('Transparencia', control=clarity)
-        content.addSpacing(4)
-        add_section_heading(content, 'Barra lateral')
+        row('Transparencia del vidrio', control=clarity)
+        section = configuration_section(content, 'Barra lateral')
         arrangement = PreferenceBox()
         self.arrangement_control = arrangement
         arrangement.setAccessibleName('Aplicaciones en la barra')
@@ -791,7 +812,7 @@ class App:
         arrangement.setCurrentIndex(arrangement.findData(self.cfg['dock_group_apps']))
         arrangement.currentIndexChanged.connect(lambda index: self.change_preference(
             'dock_group_apps', arrangement.itemData(index), arrangement))
-        row('Aplicaciones en la barra', control=arrangement)
+        row('Aplicaciones en la barra', 'Decide cuándo aparecen las apps secundarias.', control=arrangement)
         expansion = PreferenceBox()
         self.dock_expand_control = expansion
         expansion.setAccessibleName('Cómo desplegar las aplicaciones')
@@ -801,20 +822,12 @@ class App:
         expansion.setEnabled(self.cfg['dock_group_apps'])
         expansion.currentIndexChanged.connect(lambda index: self.change_preference(
             'dock_expand_mode', expansion.itemData(index), expansion))
-        row('Despliegue', control=expansion)
-        content.addSpacing(4)
-        add_section_heading(content, 'Experimental')
-        assistant = ClearCheckBox()
-        assistant.setFixedSize(28, 28)
-        assistant.setAccessibleName('Activar el asistente local')
-        assistant.setChecked(self.cfg['assistant_enabled'])
-        assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
-        row('Asistente local', 'Preguntas, notas y cuaderno en este equipo.', control=assistant)
-        content.addSpacing(4)
-        add_section_heading(content, 'Inicio')
-        row('Windows y enfoque', actions=[('Opciones', self.options)])
-        content.addSpacing(4)
-        add_section_heading(content, 'Capturas')
+        row('Cómo desplegar las aplicaciones', control=expansion)
+        section = configuration_section(content, 'Inicio y enfoque')
+        row('Inicio con Windows y avisos del Timer',
+            'Configura el arranque, las palabras de aviso y la posición del contador.',
+            actions=[('Opciones', self.options)])
+        section = configuration_section(content, 'Privacidad y capturas')
         capture = ClearCheckBox()
         capture.setFixedSize(28, 28)
         capture.setAccessibleName('Incluir Cicerón en capturas')
@@ -824,12 +837,19 @@ class App:
         row('Incluir Cicerón en capturas',
             'V1 se incluye siempre. Con Liquid Glass, la bandeja permite mostrar Cicerón durante 20 segundos.',
             control=capture)
-        content.addSpacing(4)
-        add_section_heading(content, 'Datos')
-        row('Trasladar datos de aplicaciones', actions=[
+        section = configuration_section(content, 'Datos y respaldo')
+        row('Trasladar datos de aplicaciones', 'Crea una copia o recupera datos de otra instalación.', actions=[
             ('Exportar', lambda: self.transfer_data(export=True)),
             ('Importar', self.transfer_data),
         ])
+        section = configuration_section(content, 'Experimental')
+        assistant = ClearCheckBox()
+        self.assistant_option = assistant
+        assistant.setFixedSize(28, 28)
+        assistant.setAccessibleName('Activar el asistente local')
+        assistant.setChecked(self.cfg['assistant_enabled'])
+        assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
+        row('Asistente de Cicerón', 'Ctrl+Shift+Espacio abre la conversación por voz.', control=assistant)
 
     def transfer_data(self, *, export=False):
         parent = self.window.window()
@@ -877,6 +897,7 @@ class App:
     def build_status(self, content):
         header = QHBoxLayout()
         title = caption('Windows', 'sectionHeading')
+        title.setProperty('plainMaterial', True)
         title.setContentsMargins(12, 0, 0, 0)
         header.addWidget(title, 1)
         refresh = button('Volver a comprobar', self.refresh_status)
@@ -884,6 +905,7 @@ class App:
         header.addWidget(refresh)
         content.addLayout(header)
         self.status_fields = {}
+        section = configuration_section(content)
         for name, title, actions in (
             ('program', 'Instalación de Cicerón', [('Abrir carpeta', self.open_install_folder)] +
              ([('Reparar integración', self.repair_integration)] if not development_mode() else [])),
@@ -894,8 +916,10 @@ class App:
             ('browser', 'Integración con el navegador', [('Abrir', lambda: self.open_tool('browser'))]),
         ):
             if name == 'data':
-                add_section_heading(content, 'Servicios de Cicerón')
-            self.status_fields[name] = self.card(content, title, '', actions, style='statusCard')
+                section = configuration_section(content, 'Datos de Cicerón')
+            elif name == 'glass':
+                section = configuration_section(content, 'Material y navegador')
+            self.status_fields[name] = self.card(section, title, '', actions, style='statusCard')
 
     @staticmethod
     def card(content, name, description, actions=(), control=None, image=None, style='card'):
@@ -903,6 +927,8 @@ class App:
         frame.setObjectName(style)
         outer = QVBoxLayout(frame)
         form_card = style in ('settingsCard', 'statusCard')
+        if form_card and content.count():
+            frame.setProperty('sectionDivider', True)
         outer.setContentsMargins(*(12, 10, 12, 10) if form_card else (11, 8, 9, 8))
         outer.setSpacing(6)
         box = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -944,6 +970,7 @@ class App:
                 actions_row.addWidget(action)
         if control is not None:
             box.addWidget(control)
+        if control is not None or (form_card and actions and actions_row is box):
             frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             frame.set_responsive_row(box, text_width)
         content.addWidget(frame)
@@ -969,11 +996,7 @@ class App:
             self.refresh_dock()
             return
         if key == 'assistant_enabled':
-            if not value and self.dock is not None:
-                if self.dock.pending_panel is not None and self.dock.pending_panel[0] == 'assistant':
-                    self.dock.cancel_pending_panel()
-                if self.dock.panel is not None and self.dock.panel.key == 'assistant':
-                    self.dock.panel.close()
+            self.update_assistant_access()
             self.refresh_dock()
             return
         if key == 'ui_version' and value != previous:
@@ -1029,6 +1052,10 @@ class App:
         self.open_center()
 
     def prepare_for_power_transition(self):
+        if self.assistant_access is not None:
+            self.assistant_access.cancel_pending()
+        if self.quick_assistant is not None:
+            self.quick_assistant.pause_for_system()
         dock = self.dock
         if dock is not None:
             pending = dock.pending_panel
@@ -1099,8 +1126,9 @@ class App:
         dock_apps = [item for item in self.library_apps()
                      if not item.get('package') or item['package']['dock']['visible']]
         pins = set(self.cfg['dock_pins'])
+        has_notes_package = self.installed_notes() is not None
         signature = (self.cfg['dock_group_apps'], self.cfg['dock_expand_mode'], tuple(self.cfg['dock_pins']),
-                     self.cfg['assistant_enabled'],
+                     has_notes_package, self.cfg['assistant_enabled'],
                      tuple((entry['name'], entry['path'], entry.get('icon'),
                             (entry.get('package') or {}).get('dock')) for entry in dock_apps))
         if signature == self.dock_signature:
@@ -1111,13 +1139,18 @@ class App:
             ('Gadgets', 'lens', lambda: self.open_tool('effects')),
         ]
         if self.cfg['assistant_enabled']:
-            entries.append(('Asistente', 'assistant', lambda: self.open_tool('assistant')))
+            entries.append(('Asistente', 'assistant', self.open_assistant_voice,
+                            'passthrough', 'assistant',
+                            (('Escribir', self.open_quick_assistant),
+                             ('Consultar el portapapeles', lambda: self.open_quick_assistant(clipboard=True)))))
         featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
         secondary = []
         for entry in dock_apps:
             spec = entry.get('package')
             wheel = spec['dock']['wheel'] if spec else 'passthrough'
-            button = (entry['name'], self.app_icon(entry), lambda checked=False, item=entry: self.launch(item), wheel)
+            panel_key = BIRTHDAY_PACKAGE if spec and spec['id'] == BIRTHDAY_PACKAGE else None
+            button = (entry['name'], self.app_icon(entry), lambda checked=False, item=entry: self.launch(item),
+                      wheel, panel_key)
             if self.dock_app_key(entry) in pins:
                 entries.append(button)
             elif spec and spec['id'] in featured:
@@ -1128,6 +1161,8 @@ class App:
         entries.extend(featured[NOTES_ID])
         entries.extend(featured[BIRTHDAY_PACKAGE])
         entries.append(('Agenda', 'calendar', lambda: self.open_tool('calendar')))
+        if not has_notes_package and not featured[NOTES_ID]:
+            entries.append(('Notas', 'notes', lambda: self.open_tool('notes')))
         entries.extend(secondary)
         self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
                               expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'))
@@ -1151,14 +1186,23 @@ class App:
         self.render()
 
     def open_tool(self, key, *, from_start=False):
-        if key == 'assistant' and not self.cfg['assistant_enabled']:
+        if key == 'assistant':
+            self.open_quick_assistant()
+            return
+        if key == 'notes':
+            if item := self.installed_notes():
+                self.launch(item)
+            else:
+                try:
+                    self.open_notes()
+                except (OSError, ValueError) as error:
+                    QMessageBox.warning(self.window, 'No se pudo abrir Notas', str(error))
             return
         factories = {
             'clock': lambda: self.goal_dialog(attached=True),
             'browser': lambda: BrowserDialog(self.window, attached=True),
             'effects': lambda: VisualDialog(self.window, attached=True, dock_provider=lambda: self.dock),
             'calendar': self.calendar_dialog,
-            'assistant': self.assistant_dialog,
         }
         factory = factories.get(key)
         if factory is None:
@@ -1170,7 +1214,7 @@ class App:
             return
         if from_start and self.dock.pending_panel is not None and self.dock.pending_panel[0] == key:
             return
-        self.dock.toggle_panel(key, factory, persistent=key in ('calendar', 'assistant'))
+        self.dock.toggle_panel(key, factory, persistent=key == 'calendar')
         if from_start and self.dock.panel is not None:
             self.dock.panel.activateWindow()
 
@@ -1212,13 +1256,57 @@ class App:
         self.dock.toggle_panel('clock', lambda: self.goal_dialog(
             attached=True, initial_date=day, initial_name=title, from_agenda=True))
 
-    def assistant_dialog(self):
+    def update_assistant_access(self):
+        if not self.cfg['assistant_enabled']:
+            self.stop_assistant()
+            return
+        if self.assistant_access is None:
+            from assistant_access import AssistantAccess
+            self.assistant_access = AssistantAccess(self.open_quick_assistant)
+            self.assistant_access.start()
+
+    def stop_assistant(self):
+        if self.assistant_access is not None:
+            self.assistant_access.stop()
+            self.assistant_access = None
+        if self.quick_assistant is not None:
+            self.quick_assistant.pause_for_system()
+        if self.assistant_panel is not None:
+            self.assistant_panel.close()
+
+    def open_assistant_entry(self):
+        if self.cfg['assistant_enabled']:
+            self.open_quick_assistant()
+            return
+        self.open_page('settings')
+        page = self.pages.widget(self.page_ids['settings'])
+        QTimer.singleShot(0, page, lambda: page.ensureWidgetVisible(self.assistant_option))
+
+    def open_assistant_voice(self):
+        if self.assistant_access is not None:
+            self.assistant_access.dispatch()
+
+    def open_quick_assistant(self, *, dictate=False, clipboard=False, shortcut=False):
+        if not self.cfg['assistant_enabled']:
+            return
+        if self.quick_assistant is None:
+            from assistant_data import APP_ID
+            from assistant_quick import QuickAssistant
+            path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
+            self.quick_assistant = QuickAssistant(self.window, path, self.open_assistant_notebook)
+        self.quick_assistant.open_at_cursor(dictate=dictate, clipboard=clipboard, shortcut=shortcut)
+
+    def open_assistant_notebook(self):
+        if self.quick_assistant is not None:
+            self.quick_assistant.close()
         if self.assistant_panel is None:
             from assistant_data import APP_ID, Notebook
             from assistant_ui import AssistantDialog
 
             self.assistant_panel = AssistantDialog(self.window, Notebook(DATA / 'datos-apps' / APP_ID / 'cuaderno'))
-        return self.assistant_panel
+        self.assistant_panel.show()
+        self.assistant_panel.raise_()
+        self.assistant_panel.activateWindow()
 
     def render(self):
         t = target(self.cfg)
@@ -1258,8 +1346,9 @@ class App:
             return all(word in text for word in query)
 
         builtin_matches = False
+        has_notes_package = self.installed_notes() is not None
         for card, search_text in self.builtin_cards:
-            visible = matches_query(search_text)
+            visible = (not has_notes_package or card.objectName() != 'notesCard') and matches_query(search_text)
             card.setVisible(visible)
             builtin_matches |= visible
         matches = []
@@ -1533,6 +1622,8 @@ class App:
             lens.update_capture_mode()
         if self.dock is not None:
             self.dock.update_capture_mode()
+        if self.notes_dialog is not None:
+            self.notes_dialog.update_capture_mode()
         for widget in app.topLevelWidgets():
             material = getattr(widget, 'material', None)
             if material is not None and widget.isVisible() and widget.isWindow():
@@ -1580,24 +1671,28 @@ class App:
         except (OSError, ValueError):
             return None
 
-    def open_notes(self, item):
+    def installed_notes(self):
+        return next((item for item in self.managed_apps if item['package']['id'] == NOTES_ID), None)
+
+    def open_notes(self, item=None):
+        from animation_timing import screen_for_widget
         from notes_ui import NotesDialog
 
         if self.notes_dialog is None:
-            spec = item['package']
-            data = self.packages.data_folder(spec).resolve()
+            spec = item['package'] if item is not None else None
+            data = self.packages.data_folder({'id': NOTES_ID}).resolve()
             if not data.is_relative_to(self.packages.data.resolve()):
                 raise ValueError('La carpeta de Notas apunta fuera de Cicerón.')
-            settings = self.packages.settings(spec)
-            if spec['version'] in ('1.0.0', '1.1.0', '1.2.0') and settings.get('letra') == 14:
+            settings = self.packages.settings(spec) if spec else {}
+            if spec and spec['version'] in ('1.0.0', '1.1.0', '1.2.0') and settings.get('letra') == 14:
                 settings['letra'] = 13
-            lease = self.packages.data_lease(spec['id'], exclusive=False)
+            lease = self.packages.data_lease(NOTES_ID, exclusive=False)
             lease.__enter__()
             try:
                 dialog = NotesDialog(data / 'nota.txt', settings)
                 dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
                 screen = (self.dock.current_screen() if self.dock is not None and self.dock.isVisible()
-                          else self.window.screen())
+                          else screen_for_widget(self.window))
                 if screen is not None:
                     dialog.setScreen(screen)
                     dialog.move(screen.availableGeometry().center() - dialog.rect().center())

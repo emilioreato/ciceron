@@ -1,0 +1,117 @@
+"""Conversation state shared by hosts. Each host owns its UI and transport."""
+from dataclasses import dataclass
+from uuid import uuid4
+
+from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, context_for
+
+
+QUESTION_LIMIT = 6000
+TURN_LIMIT = 32
+HISTORY_TURNS = 3
+
+
+@dataclass(frozen=True)
+class TurnRequest:
+    id: str
+    question: str
+    context: str
+    history: tuple
+    detailed: bool
+
+    def messages(self):
+        return [{'role': role, 'content': content} for role, content in self.history]
+
+
+@dataclass(frozen=True)
+class Exchange:
+    question: str
+    answer: str
+    context: str
+
+
+class AssistantSession:
+    def __init__(self):
+        self._turns = []
+        self._files = {}
+        self._clipboard = ''
+        self._history_start = 0
+        self._pending = None
+        self._pending_clipboard = ''
+
+    @property
+    def turns(self):
+        return tuple(self._turns)
+
+    @property
+    def paths(self):
+        return tuple(self._files)
+
+    @property
+    def clipboard(self):
+        return self._clipboard
+
+    @property
+    def pending(self):
+        return self._pending
+
+    def set_clipboard(self, text):
+        text = text.strip()
+        if len(text) > CONTEXT_LIMIT:
+            raise ValueError('El texto copiado admite hasta 16.000 caracteres.')
+        self._clipboard = text
+
+    def add_files(self, files):
+        added = {file.path: file for file in files}
+        if len(self._files.keys() | added.keys()) > FILE_LIMIT:
+            raise ValueError(f'Podés reunir hasta {FILE_LIMIT} archivos por consulta.')
+        self._files.update(added)
+
+    def remove_file(self, path):
+        self._files.pop(path, None)
+
+    def context_for(self, question):
+        return context_for(question, self._clipboard, self._files.values())
+
+    def begin(self, question, *, detailed=False):
+        question = question.strip()
+        if self._pending is not None:
+            raise ValueError('Ya hay una pregunta en curso.')
+        if not question:
+            raise ValueError('Escribí o dictá una pregunta.')
+        if len(question) > QUESTION_LIMIT:
+            raise ValueError('La pregunta admite hasta 6.000 caracteres. Podés adjuntar un fragmento más largo.')
+        if len(self._turns) >= TURN_LIMIT:
+            raise ValueError('Llegaste a 32 intercambios. Podés copiar la conversación antes de empezar otra.')
+        history = []
+        for turn in self._turns[max(self._history_start, len(self._turns) - HISTORY_TURNS):]:
+            history.extend((('user', turn.question), ('assistant', turn.answer[:QUESTION_LIMIT])))
+        self._pending_clipboard = self._clipboard
+        self._pending = TurnRequest(uuid4().hex, question, self.context_for(question), tuple(history), detailed)
+        return self._pending
+
+    def complete(self, request_id, answer):
+        request = self._pending
+        if request is None or request.id != request_id:
+            return None
+        exchange = Exchange(request.question, answer, request.context)
+        self._turns.append(exchange)
+        if self._clipboard == self._pending_clipboard:
+            self._clipboard = ''
+        self.cancel(request_id)
+        return exchange
+
+    def cancel(self, request_id):
+        if self._pending is not None and self._pending.id == request_id:
+            self._pending = None
+            self._pending_clipboard = ''
+
+    def switch_connection(self):
+        self._pending = None
+        self._pending_clipboard = ''
+        self._history_start = len(self._turns)
+        self._clipboard = ''
+        self._files.clear()
+
+    def reset(self):
+        self._turns.clear()
+        self.switch_connection()

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDi
                                QListWidgetItem, QMenu, QMessageBox, QPushButton, QTableWidget,
                                QScrollArea, QStyle, QStyledItemDelegate, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
+from center_ui import SmoothWheelScroll
 from miniapp_ui import MiniappDialog, panel, stylesheet
 if __package__:
     from . import birthdays as model, startup, windows_tray
@@ -61,6 +62,8 @@ def agenda_heading(role, text):
 
 
 class BirthdayList(QListWidget):
+    ROW_HEIGHT = 31
+
     def __init__(self):
         super().__init__()
         self.setProperty('controlMaterial', True)
@@ -71,13 +74,36 @@ class BirthdayList(QListWidget):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setUniformItemSizes(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.wheel_animation = SmoothWheelScroll(self, self.ROW_HEIGHT)
         self.setStyleSheet("""
             QListWidget { border-radius: 11px; padding: 5px 6px 7px; font-size: 12px; }
             QListWidget::item { min-height: 20px; padding: 2px 5px; border-radius: 6px; }
         """)
+
+    def hideEvent(self, event):
+        self.wheel_animation.stop()
+        super().hideEvent(event)
+
+    def wheelEvent(self, event):
+        if not self.wheel_animation.handle(event):
+            super().wheelEvent(event)
+
+
+class SearchButton(QPushButton):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(self.palette().buttonText().color())
+            pen.setWidthF(1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.translate(self.width() / 2 - 1, self.height() / 2 - 1)
+            painter.drawEllipse(QRectF(-5, -5, 10, 10))
+            painter.drawLine(4, 4, 7, 7)
 
 
 class MonthTable(QTableWidget):
@@ -141,6 +167,7 @@ class BirthdayRow(QWidget):
 class Agenda(MiniappDialog):
     def __init__(self, path, state, host=None):
         super().__init__(attached=host is not None)
+        self.setProperty('scrollWithinContent', True)
         self.host = host
         self.path, self.records = path, state
         self.trace_id = f'{time.time_ns():x}'
@@ -154,7 +181,7 @@ class Agenda(MiniappDialog):
             self.setWindowFlag(Qt.WindowType.Tool)
         self.setWindowTitle('Happy Birthday')
         self.setWindowIcon(QIcon(str(HERE / 'icono.ico')))
-        self.resize(455, 310)
+        self.resize(455, 365)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -189,17 +216,7 @@ class Agenda(MiniappDialog):
 
         entry = QVBoxLayout()
         entry.setSpacing(3)
-        form_heading = QHBoxLayout()
-        form_heading.addWidget(agenda_heading('heading', 'Nuevo cumpleaños'))
-        form_heading.addStretch()
-        self.feedback = panel('muted', '')
-        self.feedback.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.feedback.setWordWrap(True)
-        self.feedback.setMinimumWidth(0)
-        self.feedback.setMaximumWidth(190)
-        self.feedback.setToolTip('')
-        form_heading.addWidget(self.feedback)
-        entry.addLayout(form_heading)
+        entry.addWidget(agenda_heading('heading', 'Nuevo cumpleaños'))
         form = QHBoxLayout()
         form.setSpacing(8)
         self.day = QLineEdit()
@@ -215,18 +232,41 @@ class Agenda(MiniappDialog):
         form.addWidget(self.name, 3)
         self.submit_button = action(form, 'Añadir', self.submit, 'primary')
         entry.addLayout(form)
+        self.feedback = panel('muted', '')
+        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
+        self.feedback.setWordWrap(True)
+        entry.addWidget(self.feedback)
         layout.addLayout(entry)
         self.feedback.hide()
         self.feedback_timer = QTimer(self, singleShot=True)
         self.feedback_timer.timeout.connect(lambda: self.set_feedback(''))
 
-        layout.addWidget(agenda_heading('heading', 'Próximos cumpleaños'), alignment=Qt.AlignmentFlag.AlignLeft)
+        upcoming_bar = QWidget()
+        upcoming_bar.setFixedHeight(30)
+        upcoming_header = QHBoxLayout(upcoming_bar)
+        upcoming_header.setContentsMargins(0, 0, 0, 0)
+        upcoming_header.setSpacing(6)
+        upcoming_header.addWidget(agenda_heading('heading', 'Próximos cumpleaños'), 1)
         self.search = QLineEdit()
         self.search.setAccessibleName('Buscar cumpleaños')
         self.search.setPlaceholderText('Buscar cumpleaños')
-        for control in (self.day, self.name, self.submit_button, self.search):
+        self.search.setFixedHeight(28)
+        self.search.setMaximumWidth(170)
+        self.search.setClearButtonEnabled(True)
+        self.search.hide()
+        upcoming_header.addWidget(self.search)
+        self.search_button = SearchButton()
+        self.search_button.setObjectName('quiet')
+        self.search_button.setFixedSize(30, 28)
+        self.search_button.setAccessibleName('Buscar cumpleaños')
+        self.search_button.setToolTip('Buscar cumpleaños (Ctrl+F)')
+        self.search_button.setCheckable(True)
+        self.search_button.setAutoDefault(False)
+        self.search_button.toggled.connect(self.set_search_open)
+        upcoming_header.addWidget(self.search_button)
+        layout.addWidget(upcoming_bar)
+        for control in (self.day, self.name, self.submit_button):
             control.setFixedHeight(34)
-        layout.addWidget(self.search)
         self.rows = BirthdayList()
         self.rows.setAccessibleName('Cumpleaños próximos')
         layout.addWidget(self.rows, 1)
@@ -239,7 +279,7 @@ class Agenda(MiniappDialog):
         self.day.returnPressed.connect(self.submit)
         self.name.returnPressed.connect(self.submit)
         QShortcut(QKeySequence('Ctrl+N'), self, activated=self.clear_form)
-        QShortcut(QKeySequence('Ctrl+F'), self, activated=self.search.setFocus)
+        QShortcut(QKeySequence('Ctrl+F'), self, activated=self.focus_search)
         QShortcut(QKeySequence('Ctrl+L'), self, activated=self.open_year)
         self.render()
         self.trace('agenda-init', module=str(Path(__file__).resolve()), host=host is not None,
@@ -329,6 +369,7 @@ class Agenda(MiniappDialog):
         return removed_widgets
 
     def render(self):
+        self.rows.wheel_animation.stop()
         removed_widgets = self.clear_rows()
         today = date.today()
         needle = fold(self.search.text())
@@ -351,7 +392,7 @@ class Agenda(MiniappDialog):
             row.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             row.setToolTip(row_text)
             row.setData(Qt.ItemDataRole.UserRole, birthday)
-            row.setSizeHint(QSize(0, 31))
+            row.setSizeHint(QSize(0, self.rows.ROW_HEIGHT))
             self.rows.addItem(row)
             row_widget = BirthdayRow(
                 self.rows,
@@ -362,7 +403,6 @@ class Agenda(MiniappDialog):
             )
             self.rows.setItemWidget(row, row_widget)
             rows_rendered += 1
-        self.search.setVisible(bool(self.records.entries))
         self.empty.setText('No hay resultados.' if needle and self.records.entries else 'Todavía no hay cumpleaños guardados.')
         self.empty.setVisible(self.rows.count() == 0)
         self.rows.setVisible(self.rows.count() != 0)
@@ -374,6 +414,18 @@ class Agenda(MiniappDialog):
                        previous_row_widgets_removed=removed_widgets,
                        display_text_sources=rows_rendered, row_widgets=rows_rendered,
                        row_widget_text_labels=0)
+
+    def set_search_open(self, opened):
+        self.search.setVisible(opened)
+        if opened:
+            self.search.setFocus()
+        else:
+            self.search.clear()
+
+    def focus_search(self):
+        if self.search_button.isVisible():
+            self.search_button.setChecked(True)
+            self.search.setFocus()
 
     def clear_form(self, *, focus=True):
         self.editing = None
@@ -411,6 +463,13 @@ class Agenda(MiniappDialog):
         super().hideEvent(event)
 
     def eventFilter(self, widget, event):
+        if (widget is self.search and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.key() == Qt.Key.Key_Escape):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.search_button.setChecked(False)
+                self.search_button.setFocus()
+            return True
         if event.type() != QEvent.Type.MouseButtonPress or not isinstance(widget, QWidget):
             return False
         if self.editing is None and self.selected() is None:
@@ -426,8 +485,18 @@ class Agenda(MiniappDialog):
         return False
 
     def submit(self):
+        date_text = self.day.text()
+        if not date_text.strip():
+            self.set_feedback('Ingresá una fecha.')
+            self.day.setFocus()
+            return
         try:
-            parts = parse_date(self.day.text())
+            parts = parse_date(date_text)
+        except ValueError as error:
+            self.set_feedback(str(error))
+            self.day.setFocus()
+            return
+        try:
             name = clean_name(self.name.text(), optional=True)
         except ValueError as error:
             self.set_feedback(str(error))
