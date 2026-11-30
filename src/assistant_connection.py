@@ -49,12 +49,13 @@ def connection_error(status, body=b''):
         try:
             error = json.loads(body).get('error', {})
             if error.get('code') in ('insufficient_quota', 'credit_balance_exhausted'):
-                return 'HTTP 429. El proyecto no tiene créditos de API disponibles. Revisá su facturación.'
+                return 'Sin saldo de API.'
         except (ValueError, AttributeError, TypeError):
             pass
+        return 'Límite de solicitudes. Probá más tarde.'
     hints = {
         401: 'Revisá la clave API.', 403: 'Revisá los permisos de la clave y el acceso al servicio.',
-        404: 'Revisá la URL o el modelo.', 429: 'Revisá el saldo y los límites del proveedor.',
+        404: 'Revisá la URL o el modelo.',
     }
     if not status:
         return 'No se pudo conectar al proveedor.'

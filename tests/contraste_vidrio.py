@@ -1068,7 +1068,7 @@ previous_capture = app.property('captureMode')
 app.setProperty('captureMode', True)
 try:
     with TemporaryDirectory() as temporary:
-        voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json', lambda: None)
+        voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json')
         voice.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         voice.open_at_cursor(shortcut=True)
         wait_for_opening(lambda: voice.windowOpacity() > .98 and not voice.fade.running)
@@ -1095,13 +1095,14 @@ try:
         source.fill(QColor('#e85136'))
         painter = QPainter(source)
         painter.fillRect(center.x() + 22, 0, source.width(), source.height(), QColor('#167dbe'))
-        painter.fillRect(center.x() + 71, 0, source.width(), source.height(), QColor('#1bd477'))
+        painter.fillRect(center.x() + 96, 0, source.width(), source.height(), QColor('#1bd477'))
         for y in range(int(caption.top()), source.height(), 2):
             painter.fillRect(0, y, source.width(), 1, QColor('white'))
             painter.fillRect(0, y + 1, source.width(), 1, QColor('black'))
         painter.end()
         layer.set_frame(source)
         voice.set_live(True)
+        app.processEvents()
         frame = layer.grabFramebuffer()
         scale = frame.width() / voice.width()
         probe = QPoint(round((center.x() + 28) * scale), round(center.y() * scale))
@@ -1115,6 +1116,10 @@ try:
         orb = voice.speaking_orb
         assert layer.capture_interval() == 40
         orb.set_active(True)
+        resting_motion = orb.optical_motion()
+        QTest.qWait(68)
+        assert not orb.timer.isActive() and orb.optical_motion() == resting_motion
+        assert layer.grabFramebuffer().pixelColor(probe) == frame.pixelColor(probe)
         voice.voice.level_changed.emit(.9)
         QTest.qWait(68)
         assert orb.level > .4
@@ -1123,18 +1128,31 @@ try:
         assert orb.wave >= 0 and voice.voice_waving
         assert voice.voice_material_regions()[0].width() == orb.WAVE_SIZE
         assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
-        outer = QPoint(round((center.x() + 74) * scale), round(center.y() * scale))
+        outer = QPoint(round((center.x() + 102) * scale), round(center.y() * scale))
         assert frame.pixelColor(outer).alpha() == 0
-        orb.wave = .50
+        orb.wave = .20
+        assert layer.grabFramebuffer().pixelColor(outer).alpha() < 30
+        orb.wave = .56
         ripple = layer.grabFramebuffer().pixelColor(outer)
         assert ripple.alpha() > 70 and ripple.blue() > 145, ripple.name()
-        orb.set_active(False)
-        wait_for_opening(lambda: orb.wave < 0 and not orb.timer.isActive())
+        voice.voice.level_changed.emit(0)
+        QTest.qWait(orb.WAVE_MS + 80)
+        assert orb.wave < 0 and not orb.timer.isActive()
         assert voice.voice_material_regions()[0] == sphere and not voice.voice_waving
         assert layer.grabFramebuffer().pixelColor(outer).alpha() == 0
         voice.open_at_cursor()
         assert voice.isVisible() and not voice.compact_voice and voice.shows == 1 and voice.hides == 0
-        voice.close()
+        assert voice.material is layer and voice.speaking_orb.isVisible() and voice.geometry() == geometry
+        start_panel = voice.voice_material_regions()[1]
+        wait_for_opening(lambda: not voice.composer_reveal.running)
+        end_panel = voice.voice_material_regions()[1]
+        assert abs(start_panel.center().x() - end_panel.center().x()) <= 1
+        assert end_panel.width() > start_panel.width() and start_panel.top() == end_panel.top()
+        close = voice.close_button
+        hit = close.mapTo(voice, close.rect().center())
+        assert close.isVisible() and voice.mask().contains(hit) and voice.childAt(hit) is close
+        QTest.mouseClick(close, Qt.MouseButton.LeftButton)
+        assert not voice.isVisible()
         assert voice.hides == 1
 finally:
     app.setProperty('captureMode', previous_capture)

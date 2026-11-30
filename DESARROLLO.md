@@ -114,4 +114,6 @@ El asistente incorpora su capa OpenGL antes de mostrar la ventana por primera ve
 
 La onda y la deformación por audio reutilizan la última textura del escritorio. La vista de voz pide un recorte cada 40 ms después de confirmar el primer fotograma, y anima el shader con su propio temporizador mientras hay voz u onda. El fondo de los subtítulos usa un Gaussian blur de cinco muestras sin borde refractivo. Conserva la separación entre la cadencia de captura y la de animación para que las pulsaciones y la llegada de texto no fuercen nuevas capturas.
 
+El editor se revela dentro del mismo diálogo de la gota, usando el mismo capturador y la misma superficie OpenGL. La máscara recorta la zona visible del editor durante la apertura. El contorno de la gota se estabiliza cuando la señal de voz vuelve a silencio, incluso si hay un dictado abierto o una respuesta pendiente.
+
 Al desplegar la barra, el vidrio aparece con su ancho completo desde el primer fotograma visible. Así el borde izquierdo conserva su posición mientras sube la opacidad. Si la captura tarda, la flecha sigue visible y la primera imagen válida se conserva hasta terminar el fundido.

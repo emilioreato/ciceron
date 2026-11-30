@@ -11,12 +11,43 @@ SOURCE_SUFFIXES = {'.txt', '.md', '.csv', '.tsv', '.json', '.log', '.rst'}
 PASSAGE_SIZE = 1500
 STOP_WORDS = set('para sobre como cuando quiero puedes cual cuales esto esta estos estas donde desde '
                  'with about from what when this these that please explain contame dime resumen archivos'.split())
+QUOTED_TEXT = re.compile(r'```[\s\S]*?```|`[^`]*`|"[^"]*"|“[^”]*”|«[^»]*»')
+COPIED_TEXT_REFERENCE = re.compile(
+    r"\b(?:"
+    r"(?:lo|esto|eso|texto|fragmento|mensaje|contenido|enlace) que "
+    r"(?:recien )?(?:copie|acabo de copiar|tengo copiado)"
+    r"|lo (?:de mi|del) portapapeles"
+    r"|(?:lo|texto|fragmento|contenido) que (?:hay|tengo|esta) en (?:mi |el )?portapapeles"
+    r"|(?:lee|mira|usa|revisa|analiza|traduce|traduci|resume|resumi|consulta|mostrame|dime)\s+"
+    r"(?:el texto (?:de|del) |el contenido (?:de|del) )?(?:(?:mi|el) )?portapapeles"
+    r"|(?:que (?:hay|tengo|dice)|que texto (?:hay|tengo)) en (?:mi |el )?portapapeles"
+    r"|(?:what|the text|the link|the content) i (?:just )?copied"
+    r"|(?:what(?:'s| is)|the text) (?:on|in) (?:my |the )?clipboard"
+    r"|(?:read|use|check|summarize|translate|analyze) (?:my |the )?clipboard"
+    r")\b"
+)
+COPIED_TEXT_EXCLUSION = re.compile(
+    r"\b(?:no|sin|don't|do not|never)\s+(?:(?:me|lo)\s+)?"
+    r"(?:uses?|usar|leas?|leer|mires?|mirar|consultes?|consultar|revises?|revisar|tomes?|tomar|"
+    r"resumas|resumir|traduzcas|traducir|analices|analizar|envies|enviar|toques|tocar|"
+    r"read|use|check|summarize|translate|analyze|send|access)\b"
+    r"[^.!?\n]{0,80}\b(?:portapapeles|clipboard|copie|copiar|copied)\b"
+)
+
+
+def fold_text(text):
+    folded = unicodedata.normalize('NFKD', text.casefold())
+    return ''.join(character for character in folded if not unicodedata.combining(character))
+
+
+def refers_to_copied_text(question):
+    plain = fold_text(QUOTED_TEXT.sub(' ', question)).replace('’', "'")
+    plain = ' '.join(plain.split())
+    return bool(COPIED_TEXT_REFERENCE.search(plain) and not COPIED_TEXT_EXCLUSION.search(plain))
 
 
 def terms(text):
-    folded = unicodedata.normalize('NFKD', text.casefold())
-    plain = ''.join(character for character in folded if not unicodedata.combining(character))
-    return set(re.findall(r'[^\W_]{3,}', plain)) - STOP_WORDS
+    return set(re.findall(r'[^\W_]{3,}', fold_text(text))) - STOP_WORDS
 
 
 @dataclass(frozen=True)

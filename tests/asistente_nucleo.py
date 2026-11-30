@@ -5,9 +5,16 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from assistant_context import ContextFile
+from assistant_context import ContextFile, refers_to_copied_text
 from assistant_session import AssistantSession
 
+for question in ('Resumí lo que copié', '¿Qué significa el texto que acabo de copiar?',
+                 'Mirá mi portapapeles', 'Resumime esto que copié', 'Explicame lo del portapapeles',
+                 'Translate what I just copied'):
+    assert refers_to_copied_text(question), question
+for question in ('¿Cómo funciona el portapapeles?', 'Resumí esto', 'No leas lo que copié', 'No me leas lo que copié',
+                 'Sin usar el portapapeles, ¿qué significa lo que copié?', 'Explicá la frase «mirá mi portapapeles»'):
+    assert not refers_to_copied_text(question), question
 
 with TemporaryDirectory() as temporary:
     file = Path(temporary) / 'acta.txt'
@@ -38,6 +45,11 @@ with TemporaryDirectory() as temporary:
     assert session.turns == (turn,) and not session.paths and not session.clipboard
     another = session.begin('Pregunta que se manda a otra conexión')
     assert another.messages() == [] and not another.context
+    session.cancel(another.id)
+    copied = session.begin('Resumí lo que copié', copied_text='Texto para este turno.')
+    assert copied.context == 'Texto para este turno.' and not session.clipboard
+    session.cancel(copied.id)
+    assert not session.begin('Pregunta independiente').context
     session.reset()
     assert not session.turns and session.pending is None
 

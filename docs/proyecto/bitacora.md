@@ -15,7 +15,7 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ### 30 de noviembre de 2026 · La gota del asistente
 
-La voz abre una gota que desvía los píxeles capturados del escritorio. La misma gota termina el dictado, detiene una respuesta o abre la revisión cuando hay fuentes adjuntas. El acceso de escritura va directo a la pregunta. Cuaderno y Conexiones quedan en el menú. [Recorridos del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
+La voz abre una gota que desvía los píxeles capturados del escritorio. La misma gota termina el dictado, detiene una respuesta o abre la revisión cuando hay archivos adjuntos. El acceso de escritura va directo a la pregunta. Cuaderno y Conexiones quedan en Ajustes. La × y Escape liberan el audio y ocultan ambas vistas. El texto copiado se toma al enviar una pregunta que se refiera a él, para que copiar algo y preguntar sea un solo recorrido. [Recorridos del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
 
 El toque desplaza el fondo alrededor de la gota y la amplitud del audio mueve su contorno. El desenfoque de los subtítulos se simplificó para que la animación de voz y el texto puedan avanzar sobre la última captura. [Cadencia de la captura y el primer fotograma](../../DESARROLLO.md#primer-fotograma-de-liquid-glass)
 

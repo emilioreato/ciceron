@@ -856,6 +856,15 @@ class App:
         assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
         self.assistant_shortcut_detail = row('Asistente de Cicerón', 'Ctrl+Shift+Espacio abre la conversación por voz.',
                                              control=assistant)
+        self.assistant_tools = QWidget()
+        tools_layout = QHBoxLayout(self.assistant_tools)
+        tools_layout.setContentsMargins(0, 0, 0, 0)
+        for label, action in (('Conexiones', self.configure_assistant), ('Cuaderno', self.open_assistant_notebook)):
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            tools_layout.addWidget(button)
+        self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
+        row('Herramientas del asistente', control=self.assistant_tools)
         self.assistant_mouse_controls = []
         for key, title, action in (
             ('assistant_back', 'Botón Atrás', 'Abrir la voz al pulsarlo con la tecla elegida.'),
@@ -1162,9 +1171,7 @@ class App:
         ]
         if self.cfg['assistant_enabled']:
             entries.append(('Asistente', 'assistant', self.open_assistant_voice,
-                            'passthrough', 'assistant',
-                            (('Escribir', self.open_quick_assistant),
-                             ('Consultar el portapapeles', lambda: self.open_quick_assistant(clipboard=True)))))
+                            'passthrough', 'assistant', (('Escribir', self.open_quick_assistant),)))
         featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
         secondary = []
         for entry in dock_apps:
@@ -1279,6 +1286,7 @@ class App:
             attached=True, initial_date=day, initial_name=title, from_agenda=True))
 
     def update_assistant_access(self):
+        self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
         for control in self.assistant_mouse_controls:
             control.setEnabled(self.cfg['assistant_enabled'])
         if not self.cfg['assistant_enabled']:
@@ -1328,15 +1336,22 @@ class App:
         else:
             self.open_quick_assistant(shortcut=True)
 
-    def open_quick_assistant(self, *, dictate=False, clipboard=False, shortcut=False):
+    def open_quick_assistant(self, *, dictate=False, shortcut=False):
         if not self.cfg['assistant_enabled']:
             return
+        self.assistant_window().open_at_cursor(dictate=dictate, shortcut=shortcut)
+
+    def assistant_window(self):
         if self.quick_assistant is None:
             from assistant_data import APP_ID
             from assistant_quick import QuickAssistant
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
-            self.quick_assistant = QuickAssistant(self.window, path, self.open_assistant_notebook)
-        self.quick_assistant.open_at_cursor(dictate=dictate, clipboard=clipboard, shortcut=shortcut)
+            self.quick_assistant = QuickAssistant(self.window, path)
+        return self.quick_assistant
+
+    def configure_assistant(self):
+        if self.cfg['assistant_enabled']:
+            self.assistant_window().configure(parent=self.window.window())
 
     def open_assistant_notebook(self):
         if self.quick_assistant is not None:

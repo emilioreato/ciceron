@@ -8,8 +8,8 @@ from PySide6.QtWidgets import QAbstractButton
 
 class SpeakingOrb(QAbstractButton):
     SIZE = 132
-    WAVE_SIZE = 190
-    WAVE_MS = 510
+    WAVE_SIZE = 264
+    WAVE_MS = 880
     optics_changed = Signal()
 
     def __init__(self):
@@ -20,7 +20,6 @@ class SpeakingOrb(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty('plainMaterial', True)
         self.level = self.target = self.phase = 0.0
-        self.breath = 0.0
         self.reveal = 1.0
         self.active = self.backdrop = False
         self.glyph = 'mic'
@@ -32,7 +31,8 @@ class SpeakingOrb(QAbstractButton):
         self.pressed.connect(self.launch_wave)
 
     def set_level(self, level):
-        self.target = max(0.0, min(1.0, level))
+        self.target = max(0.0, min(1.0, level)) if self.active else 0.0
+        self.wake_animation()
 
     def set_reveal(self, progress):
         self.reveal = progress
@@ -52,7 +52,7 @@ class SpeakingOrb(QAbstractButton):
         self.wake_animation()
 
     def wake_animation(self):
-        should_move = self.active or self.wave >= 0.0 or max(self.breath, self.level) >= .008
+        should_move = self.wave >= 0.0 or max(self.target, self.level) >= .008
         if should_move and self.backdrop and self.isVisible() and not self.timer.isActive():
             self.clock.start()
             self.timer.start()
@@ -63,7 +63,7 @@ class SpeakingOrb(QAbstractButton):
             self.timer.stop()
             self.wave_clock.invalidate()
             self.wave = -1.0
-            self.level = self.breath = 0.0
+            self.level = 0.0
         self.wake_animation()
         self.update()
 
@@ -80,16 +80,16 @@ class SpeakingOrb(QAbstractButton):
         self.clock.restart()
         damping = .047 if self.target > self.level else .095
         self.level += (self.target - self.level) * (1.0 - exp(-seconds / damping))
-        self.breath += (float(self.active) - self.breath) * (1.0 - exp(-seconds / .075))
-        self.phase = (self.phase + seconds * (2.1 + self.level * 3.2)) % (5 * tau)
+        if self.level >= .008:
+            self.phase = (self.phase + seconds * (1.6 + self.level * 4.0)) % (5 * tau)
         if self.wave_clock.isValid():
             elapsed = self.wave_clock.elapsed() / self.WAVE_MS
             self.wave = elapsed if elapsed < 1.0 else -1.0
             if self.wave < 0:
                 self.wave_clock.invalidate()
-        if not self.active and self.wave < 0 and max(self.level, self.breath) < .008:
+        if self.wave < 0 and max(self.level, self.target) < .008:
             self.timer.stop()
-            self.level = self.breath = 0.0
+            self.level = 0.0
         self.optics_changed.emit()
 
     def showEvent(self, event):
@@ -100,15 +100,15 @@ class SpeakingOrb(QAbstractButton):
         self.timer.stop()
         self.wave_clock.invalidate()
         self.wave = -1.0
-        self.target = self.level = self.breath = 0.0
+        self.target = self.level = 0.0
         super().hideEvent(event)
 
     def optical_motion(self):
-        return QPointF(self.level, self.breath), self.phase
+        return QPointF(self.level, 0.0), self.phase
 
     def hitButton(self, point):
         relative = QPointF(point) - QRectF(self.rect()).center()
-        return relative.x() ** 2 + relative.y() ** 2 <= (self.SIZE * .34) ** 2
+        return relative.x() ** 2 + relative.y() ** 2 <= (self.SIZE * .37) ** 2
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -136,8 +136,10 @@ class SpeakingOrb(QAbstractButton):
                 painter.drawLine(QPointF(-5.5, -1.5), QPointF(0, -7))
                 painter.drawLine(QPointF(0, -7), QPointF(5.5, -1.5))
             elif self.glyph == 'stop':
-                painter.drawLine(QPointF(-3.5, -5.5), QPointF(-3.5, 5.5))
-                painter.drawLine(QPointF(3.5, -5.5), QPointF(3.5, 5.5))
+                painter.drawRoundedRect(QRectF(-5, -5, 10, 10), 2, 2)
+            elif self.glyph == 'edit':
+                painter.drawLine(QPointF(-5, 5), QPointF(5, -5))
+                painter.drawLine(QPointF(-5, 5), QPointF(-5, 1))
             elif self.glyph == 'setup':
                 painter.drawLine(QPointF(-6, -4), QPointF(6, -4))
                 painter.drawLine(QPointF(-6, 4), QPointF(6, 4))

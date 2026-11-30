@@ -5,18 +5,18 @@ import re
 from threading import Event
 
 from PySide6.QtCore import QObject, QEasingCurve, QPoint, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QCursor, QFont, QKeySequence, QPainterPath, QRegion, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QCursor, QFont, QPainterPath, QRegion, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFileDialog,
                                QFrame, QHBoxLayout, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from animation_timing import DisplayAnimation
-from assistant_connection import AssistantConnection, TEXT_PRESETS
-from assistant_context import FILE_LIMIT, ContextFile
+from assistant_connection import AssistantConnection
+from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, ContextFile, refers_to_copied_text
 from assistant_data import Entry, Notebook, literal, write_markdown
 from assistant_orb import SpeakingOrb
 from assistant_session import AssistantSession
-from assistant_settings import AssistantSettings, KEY_PROVIDERS
+from assistant_settings import AssistantSettings
 from assistant_voice import AssistantVoice
 from center_ui import GlassDialog
 
@@ -78,20 +78,24 @@ class ContextImport(QRunnable):
 
 
 class QuickAssistant(GlassDialog):
-    VOICE_TOP = 12
+    VOICE_TOP = 8
+    OPTICS_HEIGHT = 134
     VOICE_SIZE = QSize(478, 323)
     material_opening_opacity = .995
 
-    def __init__(self, owner, settings, open_notebook):
+    def __init__(self, owner, settings):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
                             Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle('Asistente de Cicerón')
+        self.setProperty('voiceOverlay', True)
+        self.setProperty('pureGlass', True)
         self.setAcceptDrops(True)
         self.owner = owner
         self.config_path = settings
         self.config_error = ''
+        self.connection_dialog = None
         try:
             self.connections = AssistantSettings.load(settings)
         except (KeyError, OSError, TypeError, ValueError):
@@ -104,7 +108,7 @@ class QuickAssistant(GlassDialog):
         self.import_task = None
         self.import_deadline = QTimer(self, singleShot=True, interval=12_000)
         self.import_deadline.timeout.connect(self.import_timeout)
-        self.read_when_ready = False
+        self.copied_text = None
         self.direct_voice = False
         self.voice_review = False
         self.compact_voice = False
@@ -116,6 +120,8 @@ class QuickAssistant(GlassDialog):
         self.saved_turn = 0
         self.awaiting_reveal = False
         self.fade = DisplayAnimation(self, self.apply_reveal, 185, QEasingCurve.Type.OutCubic)
+        self.composer_progress = 1.0
+        self.composer_reveal = DisplayAnimation(self, self.apply_composer_reveal, 240, QEasingCurve.Type.OutCubic)
         self.connection = AssistantConnection(self)
         self.voice = AssistantVoice(self)
         self.connection.answered.connect(self.answer_received)
@@ -133,17 +139,10 @@ class QuickAssistant(GlassDialog):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        self.composer = QWidget()
-        self.composer.setStyleSheet('''
-            QPushButton[assistantAction="true"] {
-                padding: 7px;
-                min-width: 20px;
-                min-height: 20px;
-                border-radius: 17px;
-            }
-            QPushButton[assistantAction="true"]::menu-indicator { width: 0; }
-        ''')
-        root.addWidget(self.composer)
+        self.composer_clip = QWidget()
+        self.composer = QWidget(self.composer_clip)
+        self.composer.setObjectName('assistantComposer')
+        self.composer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(self.composer)
         layout.setContentsMargins(12, 10, 12, 10)
         self.answer = QPlainTextEdit(readOnly=True)
@@ -160,15 +159,15 @@ class QuickAssistant(GlassDialog):
         self.question.setFixedHeight(47)
         self.question.submitted.connect(self.send)
         self.question.files_dropped.connect(self.add_files)
+        self.question.textChanged.connect(self.forget_copied_text)
         self.attach_button = QPushButton('+')
         self.attach_button.setAutoDefault(False)
-        self.attach_button.setAccessibleName('Adjuntar contexto')
-        self.attach_button.setToolTip('Adjuntar contexto')
+        self.attach_button.setAccessibleName('Archivos')
+        self.attach_button.setToolTip('Archivos')
         prompt.addWidget(self.attach_button)
         context_menu = QMenu(self.attach_button)
-        context_menu.addAction('Adjuntar portapapeles', self.attach)
         context_menu.addAction('Añadir archivos de texto…', self.choose_files)
-        self.inspect_context = context_menu.addAction('Revisar y quitar fuentes…', self.preview_context)
+        self.inspect_context = context_menu.addAction('Revisar archivos…', self.preview_context)
         self.attach_button.setMenu(context_menu)
         prompt.addWidget(self.question, 1)
         self.send_button = self.add_button(prompt, '↑', self.send)
@@ -176,25 +175,11 @@ class QuickAssistant(GlassDialog):
         self.send_button.setToolTip('Enviar pregunta (Enter)')
         self.send_button.setObjectName('primary')
         self.stop_button = self.add_button(prompt, '■', self.stop)
+        self.stop_button.setProperty('assistantStop', True)
         self.stop_button.setAccessibleName('Detener operación')
-        self.stop_button.setToolTip('Detener (Esc)')
-        more = QPushButton('⋯')
-        more.setAutoDefault(False)
-        more.setAccessibleName('Acciones del asistente')
-        more.setToolTip('Acciones del asistente')
-        for button in (self.attach_button, self.send_button, self.stop_button, more):
+        self.stop_button.setToolTip('Detener operación')
+        for button in (self.attach_button, self.send_button, self.stop_button):
             button.setProperty('assistantAction', True)
-        prompt.addWidget(more)
-        actions = QMenu(more)
-        more.setMenu(actions)
-        self.dictate_button = actions.addAction('Hablar', self.dictate)
-        self.auto_submit_voice = actions.addAction('Enviar al terminar de dictar')
-        self.auto_submit_voice.setCheckable(True)
-        self.auto_read = actions.addAction('Leer las respuestas al llegar')
-        self.auto_read.setCheckable(True)
-        actions.addSeparator()
-        actions.addAction('Cuaderno', open_notebook)
-        self.provider_button = actions.addAction('Conexiones…', self.configure)
         layout.addLayout(prompt)
         self.attached = QLabel()
         self.attached.setTextFormat(Qt.TextFormat.PlainText)
@@ -202,24 +187,29 @@ class QuickAssistant(GlassDialog):
         self.attached.hide()
         layout.addWidget(self.attached)
         footer = QHBoxLayout()
-        initial_status = '' if self.provider.url else (self.config_error or 'Elegí un proveedor en Conexiones.')
+        initial_status = '' if self.provider.url else (self.config_error or 'Elegí un proveedor en Ajustes.')
         self.status = QLabel(initial_status)
         self.status.setAccessibleName('Estado del asistente')
         self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.status, 1)
         self.expand_button = self.add_button(footer, 'Ampliar', self.toggle_expanded)
         self.expand_button.setAccessibleName('Cambiar tamaño de la conversación')
         self.expand_button.hide()
         self.speak_button = self.add_button(footer, 'Leer en voz alta', self.speak)
-        conversation = actions.addMenu('Conversación')
+        self.history_button = QPushButton('⋯')
+        self.history_button.setAutoDefault(False)
+        self.history_button.setProperty('assistantAction', True)
+        self.history_button.setAccessibleName('Acciones de la conversación')
+        self.history_button.setToolTip('Acciones de la conversación')
+        footer.addWidget(self.history_button)
+        conversation = QMenu(self.history_button)
+        self.history_button.setMenu(conversation)
         self.reset_action = conversation.addAction('Nueva consulta', self.reset)
         conversation.addSeparator()
         self.copy_action = conversation.addAction('Copiar conversación', self.copy_conversation)
         self.export_action = conversation.addAction('Exportar Markdown…', self.export_conversation)
         self.save_action = conversation.addAction('Guardar último intercambio', self.save_exchange)
-        actions.addSeparator()
-        actions.addAction('Ocultar', self.close)
         layout.addLayout(footer)
         self.voice_card = QWidget()
         self.voice_card.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -233,11 +223,10 @@ class QuickAssistant(GlassDialog):
         self.speaking_orb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         voice_menu = QMenu(self.speaking_orb)
         voice_menu.addAction('Abrir conversación', self.reveal_composer)
-        voice_menu.addAction('Ocultar', self.close)
         self.speaking_orb.customContextMenuRequested.connect(
             lambda point: voice_menu.popup(self.speaking_orb.mapToGlobal(point)))
         optics = QWidget()
-        optics.setFixedHeight(SpeakingOrb.WAVE_SIZE)
+        optics.setFixedHeight(self.OPTICS_HEIGHT)
         optics_layout = QHBoxLayout(optics)
         optics_layout.setContentsMargins(0, 0, 0, 0)
         optics_layout.addWidget(self.speaking_orb, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -267,9 +256,16 @@ class QuickAssistant(GlassDialog):
         self.voice_status = QLabel()
         self.voice_status.setObjectName('voicePhase')
         self.voice_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.voice_status.setWordWrap(True)
+        self.voice_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.voice_status.setProperty('plainMaterial', True)
-        info.addWidget(self.voice_status)
+        phase_row = QHBoxLayout()
+        phase_row.setSpacing(8)
+        phase_row.addWidget(self.voice_status, 1)
+        self.voice_action = self.add_button(phase_row, '', self.speaking_orb.click)
+        self.voice_action.setObjectName('voiceAction')
+        self.voice_action.setFixedWidth(66)
+        self.voice_action.hide()
+        info.addLayout(phase_row)
         self.voice_transcript = QLabel()
         self.voice_transcript.setObjectName('voiceTranscript')
         self.voice_transcript.setAccessibleName('Lo que dijiste')
@@ -280,14 +276,28 @@ class QuickAssistant(GlassDialog):
         info.addWidget(self.voice_transcript)
         info.addWidget(self.voice_caption)
         card.addWidget(self.voice_info, alignment=Qt.AlignmentFlag.AlignHCenter)
+        card.addWidget(self.composer_clip, alignment=Qt.AlignmentFlag.AlignHCenter)
         card.addStretch()
-        self.voice_card.hide()
+        self.close_button = QPushButton('×', self.voice_card)
+        self.close_button.setAccessibleName('Cerrar asistente')
+        self.close_button.setToolTip('Cerrar asistente (Esc)')
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.setAutoDefault(False)
+        self.close_button.setFixedSize(26, 26)
+        self.close_button.setStyleSheet('''
+            QPushButton { color: #242320; background: rgba(247, 244, 236, 220);
+                          border: 0; border-radius: 13px; font-size: 19px; padding: 0;
+                          min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; }
+            QPushButton:hover, QPushButton:focus { background: #fffaf0; }
+            QPushButton:pressed { background: #e0d9ce; }
+        ''')
+        self.close_button.clicked.connect(self.close)
         root.addWidget(self.voice_card)
-        self.setMinimumWidth(420)
-        self.clipboard_shortcut = QShortcut(QKeySequence('Ctrl+Shift+V'), self, activated=self.attach)
-        self.describe_connections()
+        self.voice_info.hide()
+        self.setFixedSize(self.VOICE_SIZE)
         self.refresh_context()
         self.update_controls()
+        self.fit_composer()
 
     @staticmethod
     def add_button(layout, text, action):
@@ -297,7 +307,7 @@ class QuickAssistant(GlassDialog):
         layout.addWidget(button)
         return button
 
-    def open_at_cursor(self, *, dictate=False, clipboard=False, shortcut=False):
+    def open_at_cursor(self, *, dictate=False, shortcut=False):
         modal = QApplication.activeModalWidget()
         if modal is not None:
             modal.raise_()
@@ -312,7 +322,7 @@ class QuickAssistant(GlassDialog):
         if not was_visible:
             self.dark = self.owner.dark
             windows = QApplication.platformName() == 'windows'
-            self.glass = self.owner.glass or (self.compact_voice and windows)
+            self.glass = self.owner.glass or windows
             # Adding the first QOpenGLWidget to a visible Windows dialog can
             # recreate its native window, closing and reopening it in Qt.
             if self.glass or windows:
@@ -332,8 +342,6 @@ class QuickAssistant(GlassDialog):
         self.raise_()
         self.activateWindow()
         (self.speaking_orb if self.compact_voice else self.question).setFocus()
-        if clipboard:
-            self.attach()
         if was_visible and shortcut and self.compact_voice and (direct or self.voice.microphone is not None):
             self.speaking_orb.launch_wave()
         if direct:
@@ -344,34 +352,44 @@ class QuickAssistant(GlassDialog):
     def set_voice_view(self, compact):
         if self.compact_voice == compact:
             return
-        if self.material is not None:
-            self.material.stop()
         self.compact_voice = compact
-        self.setProperty('voiceOverlay', compact)
-        self.setProperty('pureGlass', compact or bool(QApplication.instance().property('pureGlass')))
-        self.composer.setVisible(not compact)
-        self.voice_card.setVisible(compact)
+        self.composer_reveal.stop()
         if compact:
+            self.composer_clip.hide()
             self.setFixedSize(self.VOICE_SIZE)
-        else:
-            self.setMinimumSize(420, 0)
-            self.setMaximumSize(16_777_215, 16_777_215)
-        self.adjustSize()
-        if compact:
             self.update_voice_caption()
         else:
-            self.clearMask()
-        if self.isVisible():
-            self.glass = self.owner.glass or (compact and QApplication.platformName() == 'windows')
-            self.set_live(False)
-            if self.screen() is not None:
-                self.position_assistant(self.screen())
-            self.enable_material(self.glass, self.dark)
+            self.voice_info.hide()
+            self.composer_clip.show()
+            self.fit_composer()
+            if self.isVisible():
+                self.speaking_orb.launch_wave()
+                self.composer_reveal.start(0.0, 1.0)
+            else:
+                self.apply_composer_reveal(1.0)
+
+    def fit_composer(self):
+        if self.compact_voice:
+            return
+        width = max(self.VOICE_SIZE.width(), self.answer.width() + 36) if self.expanded else self.VOICE_SIZE.width()
+        height = self.composer.layout().sizeHint().height()
+        self.composer.resize(width - 12, height)
+        self.setFixedSize(width, max(self.VOICE_SIZE.height(), self.OPTICS_HEIGHT + height + 10))
+        self.apply_composer_reveal(self.composer_progress)
+
+    def apply_composer_reveal(self, progress):
+        self.composer_progress = progress
+        width = max(1, round(self.composer.width() * (.22 + .78 * progress)))
+        height = max(1, round(self.composer.height() * progress))
+        self.composer_clip.setFixedSize(width, height)
+        self.composer.move((width - self.composer.width()) // 2, 0)
+        self.voice_card.layout().activate()
+        self.update_voice_mask()
+        self.redraw_voice_material()
 
     def apply_reveal(self, opacity):
         self.setWindowOpacity(opacity)
-        if self.compact_voice:
-            self.speaking_orb.set_reveal(opacity / self.material_opening_opacity)
+        self.speaking_orb.set_reveal(opacity / self.material_opening_opacity)
 
     def present_material_opening(self, opacity):
         if not self.isVisible():
@@ -379,8 +397,9 @@ class QuickAssistant(GlassDialog):
         if self.awaiting_reveal:
             self.awaiting_reveal = False
             self.fade.start(0.0, opacity)
-            if self.compact_voice:
-                self.speaking_orb.launch_wave()
+            self.speaking_orb.launch_wave()
+            if not self.compact_voice:
+                self.composer_reveal.start(0.0, 1.0)
         elif not self.fade.running:
             self.apply_reveal(opacity)
 
@@ -388,33 +407,48 @@ class QuickAssistant(GlassDialog):
         super().set_live(live)
         if not hasattr(self, 'speaking_orb'):
             return
-        self.speaking_orb.set_backdrop(live and self.compact_voice)
-        if self.compact_voice:
-            if self.voice_waving and not live:
-                self.update_voice_mask()
-            dark = self.dark and not self.has_light_glass()
-            fill = ('rgba(18, 18, 19, 160)' if dark else 'rgba(252, 252, 250, 145)') if live else (
-                'rgba(32, 32, 34, 240)' if dark else 'rgba(246, 246, 244, 245)')
-            ink = '#f9f9f9' if dark else '#171717'
-            self.setStyleSheet(self.styleSheet() + f'''
-                QDialog[voiceOverlay="true"] {{ background: transparent; border: none; }}
-                QFrame#voiceInfo {{ background: {fill}; border: none; border-radius: 16px; }}
-                QFrame#voiceInfo QLabel {{ background: transparent; color: {ink}; padding: 0; border: none; }}
-                QPlainTextEdit#voiceCaption {{ color: {ink}; }}
-                QLabel#voiceTranscript {{ font-size: 13px; }}
-                QLabel#voicePhase {{ font-size: 12px; }}
-            ''')
+        self.speaking_orb.set_backdrop(live)
+        if self.voice_waving and not live:
+            self.update_voice_mask()
+        fill = 'rgba(250, 247, 239, 68)' if live else 'rgba(247, 244, 236, 245)'
+        self.setStyleSheet(self.styleSheet() + f'''
+            QDialog[voiceOverlay="true"] {{ background: transparent; border: none; }}
+            QFrame#voiceInfo {{ background: {fill}; border: none; border-radius: 16px; }}
+            QFrame#voiceInfo QLabel {{ background: transparent; color: #242323; padding: 0; border: none; }}
+            QPlainTextEdit#voiceCaption {{ color: #242323; }}
+            QLabel#voiceTranscript {{ font-size: 13px; }}
+            QLabel#voicePhase {{ font-size: 12px; }}
+        ''')
+        self.voice_action.setStyleSheet('''
+            QPushButton { color: #fcfaf4; background: #44413d; border: none;
+                          border-radius: 10px; padding: 3px 9px; font-size: 12px; min-height: 16px; }
+            QPushButton:hover, QPushButton:focus { background: #252421; }
+            QPushButton:pressed { background: #151413; }
+        ''')
+        self.composer.setStyleSheet(f'''
+            QWidget#assistantComposer {{ background: {fill}; border-radius: 16px; }}
+            QLabel {{ background: transparent; color: #242323; }}
+            QPlainTextEdit {{ background: rgba(253, 251, 247, 130); color: #242323;
+                              placeholder-text-color: #55524c; border: 1px solid rgba(32, 30, 26, 42); }}
+            QPlainTextEdit:focus {{ border-color: #777267; }}
+            QPushButton {{ color: #242323; background: rgba(253, 251, 247, 165);
+                          border: 1px solid rgba(32, 30, 26, 45); }}
+            QPushButton:hover, QPushButton:focus {{ background: #fbf8f1; border-color: #766f62; }}
+            QPushButton#primary, QPushButton[assistantStop="true"] {{ background: #44413d; color: #fcfaf4; }}
+            QPushButton#primary:hover, QPushButton[assistantStop="true"]:hover {{ background: #252421; }}
+            QPushButton[assistantAction="true"] {{ padding: 6px 8px; min-width: 20px;
+                                                  min-height: 20px; border-radius: 16px; }}
+            QPushButton[assistantAction="true"]::menu-indicator {{ width: 0; }}
+        ''')
+        self.fit_composer()
 
     def position_assistant(self, screen):
         area = screen.availableGeometry()
-        if self.compact_voice:
-            self.layout().activate()
-            target = QPoint(area.center().x() - self.width() // 2, area.top() + self.VOICE_TOP)
-            if target != self.pos():
-                self.move(target)
-            self.update_voice_mask()
-        else:
-            self.move(area.center().x() - self.width() // 2, area.top() + 26)
+        self.layout().activate()
+        target = QPoint(area.center().x() - self.width() // 2, area.top() + self.VOICE_TOP)
+        if target != self.pos():
+            self.move(target)
+        self.update_voice_mask()
 
     def voice_material_regions(self):
         sphere = QRectF(self.speaking_orb.rect().translated(self.speaking_orb.mapTo(self, QPoint())))
@@ -422,14 +456,20 @@ class QuickAssistant(GlassDialog):
             extra = (SpeakingOrb.WAVE_SIZE - SpeakingOrb.SIZE) / 2
             sphere.adjust(-extra, -extra, extra, extra)
         caption = QRectF()
-        if not self.voice_info.isHidden():
-            caption = QRectF(self.voice_info.rect().translated(self.voice_info.mapTo(self, QPoint())))
+        surface = self.voice_info if self.compact_voice else self.composer_clip
+        if not surface.isHidden():
+            caption = QRectF(surface.rect().translated(surface.mapTo(self, QPoint())))
         return sphere, caption
 
     def update_voice_mask(self):
         sphere, caption = self.voice_material_regions()
         self.voice_waving = self.speaking_orb.wave >= 0.0
         region = QRegion(sphere.toRect(), QRegion.RegionType.Ellipse)
+        orb = self.speaking_orb.geometry()
+        anchor = self.speaking_orb.parentWidget().mapTo(self.voice_card, orb.center())
+        self.close_button.move(anchor + QPoint(52, -38))
+        close_rect = self.close_button.rect().translated(self.close_button.mapTo(self, QPoint()))
+        region = region.united(QRegion(close_rect, QRegion.RegionType.Ellipse))
         if not caption.isEmpty():
             path = QPainterPath()
             path.addRoundedRect(caption, 16, 16)
@@ -438,7 +478,7 @@ class QuickAssistant(GlassDialog):
             self.setMask(region)
 
     def redraw_voice_material(self):
-        if self.live and self.compact_voice and self.material is not None:
+        if self.live and self.material is not None:
             if self.voice_waving != (self.speaking_orb.wave >= 0.0):
                 self.update_voice_mask()
             self.material.update()
@@ -457,8 +497,9 @@ class QuickAssistant(GlassDialog):
         self.voice_caption.setVisible(has_answer)
         self.voice_transcript.setVisible(has_transcript)
         self.voice_info.setVisible(bool(phase or has_answer or has_transcript))
+        action_width = 0 if self.voice_action.isHidden() else self.voice_action.width() + 8
         width = self.width() - 12 if has_answer or has_transcript else min(
-            self.width() - 12, max(110, self.voice_status.fontMetrics().horizontalAdvance(phase) + 32))
+            300, max(110, self.voice_status.fontMetrics().horizontalAdvance(phase) + 32 + action_width))
         self.voice_status.setAlignment(Qt.AlignmentFlag.AlignLeft if has_answer or has_transcript
                                        else Qt.AlignmentFlag.AlignHCenter)
         self.voice_info.setFixedWidth(width)
@@ -488,17 +529,19 @@ class QuickAssistant(GlassDialog):
             self.reveal_composer()
         elif not self.provider.url:
             self.configure_voice()
+        elif not self.compact_voice:
+            self.dictate()
         else:
             self.start_voice_turn()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.compact_voice and self.isVisible() and self.screen() is not None:
+        if self.isVisible() and self.screen() is not None:
             self.position_assistant(self.screen())
 
     def reveal_composer(self):
         self.direct_voice = False
-        self.read_when_ready = False
+        self.voice_review = False
         if self.voice.mode == 'dictate':
             self.voice.stop()
             self.set_status('Dictado detenido.')
@@ -511,8 +554,8 @@ class QuickAssistant(GlassDialog):
         self.update_controls()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and (self.session.pending is not None or self.voice.mode is not None or self.importing):
-            self.stop()
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -531,17 +574,23 @@ class QuickAssistant(GlassDialog):
             self.answer.setMinimumWidth(0)
             self.answer.setMaximumWidth(16_777_215)
             self.answer.setFixedHeight(180)
-        self.adjustSize()
-        if self.isVisible() and screen is not None:
-            self.move(screen.availableGeometry().center().x() - self.width() // 2, self.y())
+        self.fit_composer()
 
-    def configure(self):
+    def configure(self, *, parent=None):
         from assistant_setup import ConnectionSetup
 
-        dialog = ConnectionSetup(self, self.config_path, self.connections)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.apply_connections(dialog.settings, dialog.changed_keys)
-        dialog.deleteLater()
+        parent = self if parent is None else parent
+        if self.session.pending is not None or self.voice.busy or self.importing:
+            QMessageBox.information(parent, 'Conexiones', 'Detené la consulta en curso para cambiar la conexión.')
+            return
+        dialog = ConnectionSetup(parent, self.config_path, self.connections)
+        self.connection_dialog = dialog
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.apply_connections(dialog.settings, dialog.changed_keys)
+        finally:
+            self.connection_dialog = None
+            dialog.deleteLater()
 
     def configure_voice(self):
         self.reveal_composer()
@@ -556,32 +605,24 @@ class QuickAssistant(GlassDialog):
             self.connection.cancel()
             self.session.switch_connection()
             self.cancel_import()
-        self.describe_connections()
         self.status.setText('Conexiones guardadas.')
 
-    def describe_connections(self):
-        name = TEXT_PRESETS.get(self.provider.profile, ('Servicio personalizado',))[0]
-        self.provider_button.setToolTip(f'Texto · {name}' if self.provider.url else 'Configurar texto y voz')
-        for button, route, action in ((self.dictate_button, self.connections.dictate, 'Hablar'),
-                                      (self.speak_button, self.connections.read, 'Leer en voz alta')):
-            service = KEY_PROVIDERS.get(route.service, ('Windows' if route.service == 'windows' else 'Otro servicio',))[0]
-            button.setToolTip(f'{action} con {service}')
+    def forget_copied_text(self):
+        self.copied_text = None
 
-    def attach(self):
-        if self.session.pending is not None or self.voice.mode is not None:
-            return
-        context = QApplication.clipboard().text().strip()
-        if not context:
-            self.show_error('Copiá un fragmento de texto para adjuntarlo.')
-            return
-        try:
-            self.set_context(context)
-        except ValueError as error:
-            self.show_error(str(error))
-
-    def set_context(self, context):
-        self.session.set_clipboard(context)
-        self.refresh_context()
+    def clipboard_for(self, question):
+        if not refers_to_copied_text(question):
+            return None
+        if self.copied_text is not None:
+            return self.copied_text
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            raise ValueError('No hay texto copiado.')
+        if len(text) > CONTEXT_LIMIT:
+            marker = '\n[Texto copiado recortado]'
+            text = text[:CONTEXT_LIMIT - len(marker)] + marker
+        self.copied_text = text
+        return text
 
     def cancel_import(self):
         self.import_generation += 1
@@ -597,17 +638,11 @@ class QuickAssistant(GlassDialog):
         self.show_error('El archivo tardó demasiado. Podés seguir escribiendo o usar el portapapeles.')
 
     def refresh_context(self):
-        labels = []
-        clipboard = self.session.clipboard
-        if clipboard:
-            labels.append('Portapapeles · ' + ' '.join(clipboard[:85].split()) + ('…' if len(clipboard) > 85 else ''))
-        if self.session.paths:
-            count = len(self.session.paths)
-            labels.append('1 archivo' if count == 1 else f'{count} archivos')
-        self.attached.setText('   ·   '.join(labels))
-        self.attached.setVisible(bool(labels))
-        self.inspect_context.setEnabled(bool(labels))
-        self.adjustSize()
+        count = len(self.session.paths)
+        self.attached.setText('1 archivo' if count == 1 else f'{count} archivos' if count else '')
+        self.attached.setVisible(bool(count))
+        self.inspect_context.setEnabled(bool(count))
+        self.fit_composer()
 
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Añadir fuentes de texto', '',
@@ -679,8 +714,6 @@ class QuickAssistant(GlassDialog):
 
         def refresh():
             sources.clear()
-            if self.session.clipboard:
-                sources.addItem('Portapapeles')
             for path in self.session.paths:
                 sources.addItem(path.name)
                 sources.item(sources.count() - 1).setData(Qt.ItemDataRole.UserRole, str(path))
@@ -690,10 +723,7 @@ class QuickAssistant(GlassDialog):
         def discard():
             for item in sources.selectedItems():
                 path = item.data(Qt.ItemDataRole.UserRole)
-                if path is None:
-                    self.session.set_clipboard('')
-                else:
-                    self.session.remove_file(Path(path))
+                self.session.remove_file(Path(path))
             self.refresh_context()
             refresh()
 
@@ -725,8 +755,9 @@ class QuickAssistant(GlassDialog):
             return
         try:
             token = self.connections.token(self.provider.profile)
-            request = self.session.begin(question)
-        except ValueError as error:
+            copied_text = self.clipboard_for(question)
+            request = self.session.begin(question, copied_text=copied_text)
+        except (ValueError, RuntimeError) as error:
             self.show_error(str(error))
             return
         try:
@@ -738,10 +769,9 @@ class QuickAssistant(GlassDialog):
             self.session.cancel(request.id)
             self.show_error(str(error))
             return
-        self.read_when_ready = not spoken and self.auto_read.isChecked()
         self.stream_speech = spoken
         self.render_conversation()
-        self.set_status('Pensando…', 'Asistente')
+        self.set_status('Pensando…' if copied_text is None else 'Pensando · Texto copiado', 'Asistente')
         self.update_controls()
 
     def append_answer(self, fragment):
@@ -770,12 +800,9 @@ class QuickAssistant(GlassDialog):
         request = self.session.pending
         if request is None:
             return
-        speak = self.read_when_ready
         self.session.complete(request.id, response)
-        self.read_when_ready = False
         self.question.clear()
         self.refresh_context()
-        self.adjustSize()
         if not self.compact_voice:
             self.question.setFocus()
         if self.compact_voice:
@@ -789,21 +816,18 @@ class QuickAssistant(GlassDialog):
             self.set_status('Respuesta lista.', 'Asistente')
         self.update_controls()
         self.read_next_sentence()
-        if speak and self.isVisible():
-            self.speak()
 
     def answer_failed(self, message):
         request = self.session.pending
         if request is None:
             return
         self.session.cancel(request.id)
-        self.read_when_ready = False
         if self.stream_speech:
             self.clear_speech()
             if self.voice.mode == 'read':
                 self.voice.stop()
         self.render_conversation()
-        self.show_error(message + ' La pregunta quedó lista para reintentar.')
+        self.show_error(message, retry=True)
         self.update_controls()
 
     def render_conversation(self):
@@ -825,7 +849,7 @@ class QuickAssistant(GlassDialog):
         self.answer.setVisible(bool(entries))
         self.expand_button.setVisible(bool(entries))
         self.answer.verticalScrollBar().setValue(self.answer.verticalScrollBar().maximum())
-        self.adjustSize()
+        self.fit_composer()
 
     def conversation_markdown(self):
         parts = ['# Conversación en Cicerón']
@@ -861,16 +885,22 @@ class QuickAssistant(GlassDialog):
         self.status.setText('Intercambio guardado en el cuaderno.')
         self.update_controls()
 
-    def show_error(self, message):
-        self.set_status(message)
-        if self.compact_voice and not self.voice_caption.toPlainText():
-            self.voice_caption.setPlainText(message)
+    def show_error(self, message, *, retry=False):
+        detail = f'{message} La pregunta quedó lista para reintentar.' if retry else message
+        brief = self.voice_status.fontMetrics().elidedText(' '.join(message.split()), Qt.TextElideMode.ElideRight, 305)
+        self.set_status(brief, detail=detail)
+        self.status.setText(message)
+        if retry and self.compact_voice:
+            self.voice_review = True
+            if self.voice_caption.document().isEmpty():
+                self.set_voice_transcript('')
 
-    def set_status(self, text, speaker=None):
+    def set_status(self, text, speaker=None, *, detail=None):
         self.status.setText(text)
+        self.status.setToolTip(detail or text)
+        self.voice_status.setToolTip(detail or (f'{speaker} · {text}' if speaker else text))
         if self.voice_status.text() != text:
             self.voice_status.setText(text)
-            self.voice_status.setToolTip(f'{speaker} · {text}' if speaker else text)
             self.update_voice_caption()
 
     def set_voice_transcript(self, text):
@@ -937,9 +967,6 @@ class QuickAssistant(GlassDialog):
             self.set_status('Tocá la gota para revisar las fuentes y enviar.', 'Vos')
             self.update_controls()
             return
-        if not spoken and self.auto_submit_voice.isChecked() and not draft.strip():
-            self.send()
-            return
         self.set_status('Revisá el dictado y pulsá Enter para preguntar.')
 
     def speak(self):
@@ -964,31 +991,34 @@ class QuickAssistant(GlassDialog):
         for control in (self.attach_button, self.reset_action, self.send_button):
             control.setEnabled(idle)
         recording = self.voice.microphone is not None
-        self.dictate_button.setText('Terminar de hablar' if recording else 'Hablar')
-        self.dictate_button.setEnabled(idle or recording)
-        self.auto_submit_voice.setEnabled(idle)
-        self.auto_read.setEnabled(idle)
-        self.clipboard_shortcut.setEnabled(idle)
         self.question.setReadOnly(self.session.pending is not None)
         self.speak_button.setVisible(bool(turns))
         self.speak_button.setEnabled(idle and bool(turns))
         self.copy_action.setEnabled(bool(turns))
         self.export_action.setEnabled(idle and bool(turns))
         self.save_action.setEnabled(idle and turns > self.saved_turn)
-        self.provider_button.setEnabled(idle)
+        self.history_button.setVisible(bool(turns))
         self.send_button.setVisible(idle)
         self.stop_button.setVisible(not idle)
+        action = ''
         if recording:
-            self.speaking_orb.set_action('send', 'Terminar de hablar y transcribir')
+            self.speaking_orb.set_action('send', 'Enviar dictado')
+            action = 'Enviar'
         elif not idle:
             self.speaking_orb.set_action('stop', 'Detener')
+            action = 'Detener'
         elif self.voice_review:
-            self.speaking_orb.set_action('send', 'Revisar antes de enviar')
+            self.speaking_orb.set_action('edit', 'Revisar antes de enviar')
+            action = 'Editar'
         elif not self.provider.url:
             self.speaking_orb.set_action('setup', 'Configurar conexión')
         else:
             self.speaking_orb.set_action('mic', 'Hablar')
-        self.speaking_orb.set_active(self.compact_voice and not idle)
+        self.voice_action.setText(action)
+        self.voice_action.setVisible(self.compact_voice and bool(action))
+        self.speaking_orb.set_active(self.voice.mode in ('dictate', 'read'))
+        self.update_voice_caption()
+        self.fit_composer()
 
     def stop(self):
         request = self.session.pending
@@ -996,7 +1026,6 @@ class QuickAssistant(GlassDialog):
         self.clear_speech()
         self.voice.stop()
         self.direct_voice = False
-        self.read_when_ready = False
         if self.importing:
             self.cancel_import()
         if request is not None:
@@ -1007,7 +1036,7 @@ class QuickAssistant(GlassDialog):
 
     def pause_for_system(self):
         modal = QApplication.activeModalWidget()
-        if modal is not None and modal.parentWidget() is self:
+        if modal is not None and (modal.parentWidget() is self or modal is self.connection_dialog):
             modal.reject()
         self.stop()
         self.hide()
@@ -1031,13 +1060,14 @@ class QuickAssistant(GlassDialog):
     def hideEvent(self, event):
         self.awaiting_reveal = False
         self.fade.stop()
+        self.composer_reveal.stop()
         self.speaking_orb.set_active(False)
         self.direct_voice = False
-        self.read_when_ready = False
-        streaming = self.stream_speech
         self.clear_speech()
-        if streaming and self.voice.mode == 'read' and self.session.pending is not None:
+        mode = self.voice.mode
+        if mode is not None:
             self.voice.stop()
-        elif self.voice.mode is not None:
-            self.stop()
+            if self.session.pending is None:
+                self.set_status('Dictado detenido.' if mode == 'dictate' else 'Lectura detenida.')
+            self.update_controls()
         super().hideEvent(event)

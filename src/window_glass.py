@@ -152,12 +152,20 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                     provisional=provisional)
     if voice_overlay:
         sphere, caption = owner.voice_material_regions()
+        orb = owner.speaking_orb
         if not sphere.isEmpty():
-            orb = owner.speaking_orb
             draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(), orb.reveal,
                  interaction=(orb.wave, 0.0), lens_shape=(orb.SIZE / sphere.width(), 1.0, 0.0))
         if not caption.isEmpty():
-            draw(caption, 16, CLEAR_MODE_ASSISTANT_CAPTION)
+            # The lens can run behind the caption while the wave expands.
+            if orb.wave >= 0.0:
+                GL.glEnable(GL.GL_BLEND)
+                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+            try:
+                draw(caption, 16, CLEAR_MODE_ASSISTANT_CAPTION)
+            finally:
+                if orb.wave >= 0.0:
+                    GL.glDisable(GL.GL_BLEND)
         return
     window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
     draw(rect, radius, window_mode)

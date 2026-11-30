@@ -49,8 +49,8 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 | 25 | Otro programa captura ambas combinaciones | Probar rutas accesibles y priorizar reasignación | P |
 | 26 | Pulsar el atajo con Conexiones abierto | Enfocar el diálogo activo sin iniciar otra captura | E |
 | 27 | Desactivar el asistente antes de que se despache el atajo | Eliminar el evento pendiente y liberar registros | E |
-| 28 | Pulsar Escape con una consulta activa | Cancelar primero y conservar el borrador | A |
-| 29 | Ctrl+Shift+V dentro del chat | Adjuntar el texto con gesto explícito | A |
+| 28 | Pulsar Escape o la × con una consulta activa | Ocultar el panel en un gesto y detener el audio. La respuesta escrita sigue llegando | A |
+| 29 | Dictar «Resumí lo que copié» | Leer el texto al enviar y usarlo solo para la consulta actual | A |
 | 30 | Probar teclado internacional, AltGr y escritorio remoto | Verificar combinaciones y fallback por ratón | D |
 
 ## Operaciones simultáneas
@@ -148,7 +148,7 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 | Caso | Situación | Comportamiento esperado | Estado |
 | --- | --- | --- | --- |
 | 91 | Archivo de red tarda más que el plazo de interfaz | Liberar el compositor y descartar el resultado tardío | A |
-| 92 | Cancelar importación con Escape | Recuperar controles y detener el lote entre archivos | E |
+| 92 | Cancelar importación con Detener | Recuperar controles y detener el lote entre archivos | E |
 | 93 | Repetir importación mientras la anterior termina | Mantener un único lector activo y mostrar estado | A |
 | 94 | Respuesta del lector anterior tras iniciar otro | Rechazar por generación | E |
 | 95 | Arrastrar una mezcla de formatos | Conservar textos válidos y avisar de los rechazados | A |
@@ -162,10 +162,10 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 
 | Caso | Situación | Comportamiento esperado | Estado |
 | --- | --- | --- | --- |
-| 101 | Abrir por primera vez con algo sensible copiado | Leer portapapeles solo ante gesto explícito | A |
-| 102 | Copiar otro recorte tras adjuntar el primero | Mantener el recorte elegido para esa consulta | E |
-| 103 | Portapapeles vacío o con imagen | Pedir texto al usuario | E |
-| 104 | Portapapeles de más de 16.000 caracteres | Mostrar límite previo a envío | E |
+| 101 | Abrir por primera vez con algo sensible copiado | Leer portapapeles solo al enviar una pregunta que se refiera al texto copiado | A |
+| 102 | Copiar otro recorte antes de reintentar | Mantener el recorte de la consulta original | A |
+| 103 | Pedir el texto copiado y encontrar el portapapeles vacío | Mostrar un aviso y conservar el borrador | A |
+| 104 | Portapapeles de más de 16.000 caracteres | Recortar el contexto y marcar el corte | A |
 | 105 | Cambiar pregunta después de revisar extractos | Recalcular fragmentos para el nuevo texto | E |
 | 106 | Seleccionar archivos con el mismo nombre | Etiquetar extractos con índice y líneas | E |
 | 107 | Contexto pegado ocupa todo el presupuesto | Aplicar el límite y reflejarlo en vista previa | E |

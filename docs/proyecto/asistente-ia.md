@@ -4,7 +4,7 @@ La versión actual vive en Cicerón. Las decisiones de producto y los próximos 
 
 ## Primera integración · 29 de noviembre de 2026
 
-Activá **Ajustes → Asistente**. El icono **Asistente** aparece entre los accesos principales de la barra de Cicerón. Un clic abre la esfera de voz y empieza el dictado. El menú de clic derecho ofrece **Escribir** y **Consultar el portapapeles**. Desde **General → Asistente** también podés abrir el compositor.
+Activá **Ajustes → Asistente**. Un clic en **Asistente** en la barra abre la gota y empieza el dictado. Con clic derecho podés elegir **Escribir**. El editor también está en **General → Asistente**. En **Ajustes → Asistente** quedan **Conexiones** y **Cuaderno**.
 
 En **Ajustes → Asistente**, los botones laterales **Atrás** y **Adelante** pueden usar **Control**, **Shift** o quedar desactivados por separado. De forma inicial, **Control + Atrás** abre o termina el dictado remoto y **Control + Adelante** abre el editor. Los botones pulsados solos siguen funcionando como navegación. Los gestos se configuran para el botón lateral físico, con independencia de dónde esté el puntero. **Ctrl+Shift+Espacio** también abre la voz si Windows pudo registrar el atajo.
 
@@ -12,20 +12,22 @@ En **Ajustes → Asistente**, los botones laterales **Atrás** y **Adelante** pu
 | --- | --- |
 | Preguntar por voz | Pulsá el icono de la barra, **Ctrl+Atrás** o **Ctrl+Shift+Espacio**. La gota aparece arriba, al centro. Con dictado remoto, repetí el gesto o tocá la gota para terminar. Windows local termina al reconocer la frase. Si hay un borrador o fuentes preparadas, la gota abre el texto para que lo revises antes de enviarlo. |
 | Escribir una consulta | Usá **Ctrl+Adelante**, elegí **Escribir** en el menú del icono o entrá desde **General → Asistente**. Pulsá **Enter** para enviar o **Shift+Enter** para agregar una línea. |
-| Escuchar mientras sigo trabajando | Pulsá **Leer en voz alta** después de recibir una respuesta o activá **Leer las respuestas al llegar** en **⋯** para toda la sesión. |
+| Escuchar una respuesta | La consulta rápida por voz responde en voz alta. Para leer una respuesta desde el editor, pulsá **Leer en voz alta**. |
 | Leer una explicación larga | Pedí el detalle en tu pregunta si te hace falta. El modelo ajusta la extensión al pedido. **Ampliar** permite ganar espacio y podés ocultar el panel mientras llega la respuesta. |
-| Consultar lo que tengo abierto | Copiá la selección en la aplicación de origen y usá **Consultar el portapapeles** en el menú del icono, o **Ctrl+Shift+V** dentro del asistente. |
-| Consultar varios documentos | Arrastrá archivos de texto al panel o elegí **+ → Añadir archivos de texto…**. Preguntá sobre ellos y, si querés comprobar lo que se enviará, abrí **Revisar y quitar fuentes…**. |
+| Preguntar por algo que copié | Decí o escribí «Resumí lo que copié» o «¿Qué significa el texto que acabo de copiar?». |
+| Consultar varios documentos | Arrastrá archivos de texto al panel o elegí **+ → Añadir archivos de texto…**. **Revisar archivos…** muestra los fragmentos y permite quitar fuentes. |
 
-**Escape** detiene la operación activa. Una segunda pulsación oculta el panel. Si ocultás el panel mientras se genera texto, la respuesta sigue llegando y queda disponible cuando volvés. Ocultarlo durante el dictado o la lectura detiene el audio. La lectura automática requiere que el panel esté visible cuando llega la respuesta.
+La **×** junto a la gota y **Escape** cierran ambas vistas en un gesto. Se libera el micrófono o se detiene la lectura. Si se está generando texto, la respuesta queda disponible al volver. **Detener** cancela la tarea con el panel abierto.
 
 El recorrido de voz usa turnos de dictado y síntesis. El texto se actualiza conforme llegan los fragmentos del proveedor y la lectura puede empezar cuando llega la primera frase completa. Si el proveedor entrega todo en un solo bloque, la lectura empieza en ese momento.
 
-El vidrio toma el recorte real del escritorio y curva las líneas debajo de la gota. La voz del micrófono y la lectura de la respuesta modulan su contorno. Al tocarla sale una onda breve que dobla el fondo alrededor de la gota. Debajo, el indicador de escucha se amplía para mostrar la pregunta dictada y la respuesta sobre un Gaussian blur sin borde refractivo. El menú de clic derecho de la gota permite abrir la conversación u ocultarla. Si falla la captura, la gota conserva su control de voz con un fondo neutro. La animación descansa al terminar la onda y la voz, o al ocultarse.
+El vidrio toma el recorte real del escritorio y curva las líneas debajo de la gota. La gota queda circular en silencio y responde a la amplitud del micrófono o de la lectura. Al tocarla, una onda se propaga sobre el fondo. Debajo se abre una franja clara con Gaussian blur para mostrar el estado, la transcripción y la respuesta. **Enviar** termina el dictado remoto, **Detener** cancela la operación activa y **Editar** abre el borrador cuando hay algo que revisar.
+
+El editor se despliega desde la misma gota y conserva la conversación. Si un proveedor responde que se agotó el saldo, aparece un aviso compacto y la pregunta queda disponible en **Editar**. La gota también permite dictar desde el editor. El menú **⋯** aparece al tener una respuesta y reúne las acciones de la conversación. Si falla la captura, se conservan los controles y un fondo neutro.
 
 ### Contexto de cada pregunta
 
-Solo se toma el texto del portapapeles al elegirlo. Los archivos seleccionados se leen en segundo plano y quedan disponibles para repreguntar durante la sesión. Cicerón busca coincidencias de palabras en tu equipo y prepara extractos con nombre de archivo y líneas. La vista previa usa la pregunta actual y permite quitar una fuente antes del envío. El texto copiado se limpia después de una respuesta completa. Cambiar la conexión de texto o iniciar **Nueva consulta** vacía las fuentes de la consulta.
+Cicerón detecta en el equipo si la pregunta se refiere al texto copiado y toma el recorte al enviarla. El mismo borrador conserva su recorte al reintentar. Al editar el borrador o completar la consulta, se libera esa copia. Los archivos seleccionados se leen en segundo plano y quedan disponibles para repreguntar durante la sesión. Cicerón busca coincidencias de palabras en tu equipo y prepara extractos con nombre de archivo y líneas. Cambiar la conexión de texto o iniciar **Nueva consulta** vacía los archivos preparados.
 
 Se admiten hasta 16 archivos de 256 kB cada uno en TXT, Markdown, CSV, TSV, JSON, LOG o RST, como texto UTF-8 o UTF-16 con marca inicial. El proveedor recibe hasta 16.000 caracteres de contexto por pregunta. Los archivos se conservan en memoria durante la sesión. **Cuaderno** permite guardar manualmente un intercambio con los fragmentos usados.
 
@@ -33,7 +35,7 @@ El panel conserva los intercambios completos de la sesión, incluso al cerrarlo 
 
 ### Elegir el modelo de texto y la voz
 
-Abrí **⋯ → Conexiones** en el editor. Elegí los servicios en las pestañas **Texto**, **Dictado** y **Lectura**. En **Claves API**, pegá la clave de cada servicio que vayas a usar y pulsá **Guardar**. Cada proveedor comparte su clave entre las funciones que admite. Los modelos y las voces se pueden cambiar desde la pestaña correspondiente.
+Abrí **Ajustes → Asistente → Conexiones**. Elegí los servicios en las pestañas **Texto**, **Dictado** y **Lectura**. En **Claves API**, pegá la clave de cada servicio que vayas a usar y pulsá **Guardar**. Cada proveedor comparte su clave entre las funciones que admite. Los modelos y las voces se pueden cambiar desde la pestaña correspondiente.
 
 **OpenAI económico** prepara Luna para responder, `gpt-transcribe` para dictar y la voz local de Windows. Pegá la clave en el campo enfocado y guardá. Para el acceso rápido de voz, Luna recibe un límite de 192 tokens de salida y usa el nivel de razonamiento `none`. La lectura local usa una voz en español de Windows cuando está disponible. [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe)
 
@@ -161,7 +163,7 @@ La unidad de diseño es la interrupción que se evita. Si alguien está leyendo 
 
 | Situación | Interacción propuesta |
 | --- | --- |
-| ChatGPT, foro o documentación | Copiar un fragmento y preguntar «¿qué significa acá?», «dame un ejemplo» o «traducime esta palabra en su contexto». |
+| ChatGPT, foro o documentación | Copiar un fragmento y preguntar «¿qué significa lo que copié?» o «traducime el texto que acabo de copiar». |
 | Redes sociales e investigación | Guardar una cita con su enlace, distinguir anuncio y comentarios, pedir la fuente original o comparar fechas. Usar búsqueda web o en X solo cuando se elija esa acción. |
 | Mensajes de obra | Extraer acuerdos, tareas, responsables y fechas del texto elegido. Marcar los datos que falten. |
 | Documentos, tablas o planos | Explicar un párrafo o un recorte. Identificar partes ilegibles y anotar dudas. Una futura comparación de presupuestos podría citar páginas, normalizar unidades y verificar las sumas con cálculos reproducibles. |
@@ -170,9 +172,9 @@ La unidad de diseño es la interrupción que se evita. Si alguien está leyendo 
 
 ## Contexto y cuaderno
 
-- **Portapapeles por acción explícita.** «Usá lo que copié» o **Usar portapapeles** toma una copia del texto o imagen para el turno actual. Mostramos un rótulo o una miniatura que se puede quitar. Copiar algo nuevo en otra aplicación no cambia el adjunto ya elegido.
+- **Texto copiado por petición.** Una frase como «Usá lo que copié» indica qué contexto tomar al enviar. Copiar algo nuevo en otra aplicación no reemplaza el recorte de un reintento.
 - **Recorte bajo demanda.** «Recortá pantalla» abre el selector y la persona elige la región. El recorte para preguntar vive en memoria. **Guardar en cuaderno** conserva solamente la imagen elegida como adjunto. La barra mantiene su monitor habitual y el recorte se puede hacer en el monitor que se esté usando.
-- **Lectura de contexto.** Para ChatGPT, el punto de partida es copiar el fragmento y usar el atajo, también desde su app de escritorio. Los términos del servicio restringen la extracción automatizada. Para foros y documentación web, se puede evaluar **Preguntar a Cicerón** en el menú contextual de la extensión, con selección y origen explícitos. Para otras apps, explorar la selección mediante UI Automation solo donde el programa la exponga. [Términos de ChatGPT](https://openai.com/policies/eu-terms-of-use/) · [Selección en Chrome](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) · [Permiso temporal](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) · [UI Automation](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingtextandtextrange)
+- **Lectura de contexto.** Para ChatGPT, el punto de partida es copiar el fragmento y mencionarlo en la pregunta, también desde su app de escritorio. Los términos del servicio restringen la extracción automatizada. Para foros y documentación web, se puede evaluar **Preguntar a Cicerón** en el menú contextual de la extensión, con selección y origen explícitos. Para otras apps, explorar la selección mediante UI Automation solo donde el programa la exponga. [Términos de ChatGPT](https://openai.com/policies/eu-terms-of-use/) · [Selección en Chrome](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) · [Permiso temporal](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) · [UI Automation](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingtextandtextrange)
 - **Cuaderno local.** Una entrada tiene ID, fecha, tema, contenido original, procedencia cuando está disponible y adjuntos con rutas relativas. Vincular la captura a la entrada por su ID evita colocarla en otro punto al reordenar. Una selección ambigua pide elegir. El guardado debe resistir cierre, doble envío y reconexión.
 - **Continuar en ChatGPT.** Previsualizar la selección, copiar el texto o exportar Markdown e imágenes referenciadas. El export incluye notas, fuentes, adjuntos y preguntas pendientes. La persona decide en qué chat y cuándo sube ese material. [Formatos de archivo de ChatGPT](https://help.openai.com/en/articles/8555545-uploading-files-and-audio-to-chatgpt)
 

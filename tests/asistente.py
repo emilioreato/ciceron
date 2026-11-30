@@ -49,6 +49,12 @@ class ProviderFixture(BaseHTTPRequestHandler):
             self.send_header('Location', '/puente')
             self.end_headers()
             return
+        if self.path == '/sin-saldo':
+            self.send_response(429)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error":{"code":"credit_balance_exhausted","message":"Provider diagnostic"}}')
+            return
         self.send_response(200)
         if self.path == '/chat':
             self.send_header('Content-Type', 'text/event-stream')
@@ -93,14 +99,16 @@ def check_provider(quick):
         origin = f'http://127.0.0.1:{server.server_port}'
         try:
             quick.provider = Provider(origin + '/puente', PROTOCOL, token_env='CICERON_TEST_TOKEN')
-            quick.set_context('Fragmento explícito')
+            question = '¿Qué significa lo que copié?'
+            quick.question.setPlainText(question)
             answered = QSignalSpy(quick.connection.answered)
-            with patch.dict(os.environ, {'CICERON_TEST_TOKEN': 'token-de-prueba'}):
+            with patch.dict(os.environ, {'CICERON_TEST_TOKEN': 'token-de-prueba'}), \
+                    patch.object(QApplication, 'clipboard', return_value=Mock(text=Mock(return_value='Fragmento explícito'))):
                 quick.send()
                 settle(quick.connection.answered, quick.connection.failed)
                 assert answered.count() == 1, quick.status.text()
-            assert quick.answer.toPlainText() == 'Vos\n¿Qué significa esto?\n\nAsistente\nRespuesta del puente'
-            assert server.received == [('/puente', {'protocol': PROTOCOL, 'question': '¿Qué significa esto?',
+            assert quick.answer.toPlainText() == f'Vos\n{question}\n\nAsistente\nRespuesta del puente'
+            assert server.received == [('/puente', {'protocol': PROTOCOL, 'question': question,
                                                     'context': 'Fragmento explícito', 'history': []},
                                         'Bearer token-de-prueba')]
             quick.provider = Provider(origin + '/chat', model='modelo-prueba')
@@ -118,13 +126,25 @@ def check_provider(quick):
             failed = QSignalSpy(quick.connection.failed)
             quick.send()
             settle(quick.connection.answered, quick.connection.failed)
-            assert failed.count() == 1 and 'HTTP 302' in quick.status.text()
+            assert failed.count() == 1 and 'HTTP 302' in quick.status.text(), (failed.count(), quick.status.text())
             assert len(server.received) == 3 and quick.question.toPlainText() == 'Conservar al fallar'
             assert quick.answer.toPlainText().endswith('En directo') and len(quick.session.turns) == 2
             clipboard = Mock()
             with patch.object(QApplication, 'clipboard', return_value=clipboard):
                 quick.copy_action.trigger()
             assert 'Respuesta del puente' in clipboard.setText.call_args.args[0]
+
+            quick.set_voice_view(True)
+            quick.provider = Provider(origin + '/sin-saldo', PROTOCOL)
+            quick.set_voice_transcript('Conservar al fallar')
+            quick.send(spoken=True)
+            settle(quick.connection.answered, quick.connection.failed)
+            assert quick.voice_status.text() == 'Sin saldo de API.'
+            assert quick.voice_caption.document().isEmpty() and not quick.voice_transcript.text()
+            assert quick.voice_info.width() <= 300 and quick.voice_action.text() == 'Editar', (
+                quick.voice_info.width(), quick.voice_action.text(), quick.voice_review, quick.voice.busy)
+            quick.voice_action.click()
+            assert not quick.compact_voice and quick.question.toPlainText() == 'Conservar al fallar'
 
             chat = AssistantConnection()
             answer = QSignalSpy(chat.answered)
@@ -297,10 +317,10 @@ def check_connection_setup(quick, directory):
     with patch('assistant_voice.Microphone') as microphone:
         quick.connections = settings
         quick.dictate()
-        assert quick.dictate_button.text() == 'Terminar de hablar' and quick.stop_button.isEnabled()
+        assert quick.speaking_orb.accessibleName() == 'Enviar dictado' and quick.stop_button.isEnabled()
         quick.stop_button.click()
         microphone.return_value.finish.assert_called_once_with(discard=True)
-        assert quick.dictate_button.text() == 'Hablar' and quick.voice.connection.reply is None
+        assert quick.send_button.isEnabled() and quick.voice.connection.reply is None
         quick.connections = AssistantSettings()
     dialog.deleteLater()
 
@@ -355,7 +375,7 @@ def check_mouse_shortcuts(center):
 
 def check_daily_flow(quick, access, dock_button, directory):
     from assistant_connection import Provider
-    from assistant_context import CONTEXT_LIMIT
+    from assistant_context import CONTEXT_LIMIT, ContextFile
     from assistant_settings import AssistantSettings
 
     payroll = directory / 'pagos.txt'
@@ -367,15 +387,9 @@ def check_daily_flow(quick, access, dock_button, directory):
     clipboard = Mock()
     clipboard.text.return_value = 'Verificar con administración.'
     with patch.object(QApplication, 'clipboard', return_value=clipboard):
+        assert [action.text() for action in dock_button.context_menu.actions()] == ['Escribir']
         dock_button.context_menu.actions()[0].trigger()
         clipboard.text.assert_not_called()
-        dock_button.context_menu.actions()[-1].trigger()
-        clipboard.text.assert_called_once_with()
-        clipboard.text.return_value = 'Verificar con administración.'
-        QApplication.processEvents()
-        QTest.keyClick(quick.question, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-        assert clipboard.text.call_count == 2
-    assert quick.session.clipboard == 'Verificar con administración.'
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(path)) for path in (payroll, minutes, unsupported)])
@@ -385,17 +399,22 @@ def check_daily_flow(quick, access, dock_button, directory):
     QApplication.processEvents()
     assert not quick.importing and quick.session.paths == (payroll, minutes)
     assert 'imagen.png' in quick.status.text()
-    selected = quick.session.context_for('Cuánto es la comision de tesoreria?')
-    assert '17 euros' in selected and '[Portapapeles]' in selected and 'pagos.txt · líneas' in selected
-    assert 'reunión.md' not in selected and str(directory) not in selected
-    assert len(selected) <= CONTEXT_LIMIT
-
     provider = Provider('http://127.0.0.1:5555/chat', model='modelo-prueba')
     quick.provider = provider
-    quick.question.setPlainText('Cuánto es la comision de tesoreria?')
-    with patch.object(quick.connection, 'send') as send:
+    quick.question.setPlainText('Cuánto es la comision de tesoreria según lo que copié?')
+    with patch.object(quick.connection, 'send') as send, patch.object(QApplication, 'clipboard', return_value=clipboard):
         QTest.keyClick(quick.question, Qt.Key.Key_Return)
-        assert send.call_args.args[2] == selected and send.call_args.kwargs == {'detailed': False}
+        selected = send.call_args.args[2]
+        assert send.call_args.kwargs == {'detailed': False}
+        clipboard.text.assert_called_once_with()
+        quick.answer_failed('Sin saldo de API.')
+        clipboard.text.return_value = 'Otro texto copiado para otra tarea.'
+        quick.send()
+        clipboard.text.assert_called_once_with()
+        assert send.call_args.args[2] == selected
+    assert '17 euros' in selected and '[Portapapeles]' in selected and 'pagos.txt · líneas' in selected
+    assert 'Verificar con administración.' in selected and 'reunión.md' not in selected and str(directory) not in selected
+    assert len(selected) <= CONTEXT_LIMIT
     assert 'Ajustá la extensión a la pregunta' in provider.payload('Pregunta', selected, [])['messages'][0]['content']
     quick.answer_received('Respuesta detallada de la tesorería.')
     assert quick.session.turns[-1].context == selected and not quick.session.clipboard
@@ -405,15 +424,18 @@ def check_daily_flow(quick, access, dock_button, directory):
     quick.expand_button.click()
     assert not quick.expanded and quick.answer.height() == 180
 
-    assert not quick.auto_read.isChecked()
-    quick.auto_read.setChecked(True)
-    quick.auto_submit_voice.setChecked(True)
-    with patch.object(quick.connection, 'send') as send:
+    clipboard.text.reset_mock()
+    with patch.object(quick.connection, 'send') as send, patch.object(QApplication, 'clipboard', return_value=clipboard):
         quick.received_transcript('Qué día es la reunión')
+        send.assert_not_called()
+        quick.send()
         assert send.call_args.args[1] == 'Qué día es la reunión'
-        assert 'sábado' in send.call_args.args[2]
+        assert 'sábado' in send.call_args.args[2] and '[Portapapeles]' not in send.call_args.args[2]
+        clipboard.text.assert_not_called()
     with patch.object(quick.voice, 'start', return_value=True) as reading:
         quick.answer_received('Es el sábado.')
+        reading.assert_not_called()
+        quick.speak_button.click()
         reading.assert_called_once_with('read', 'Es el sábado.', settings=quick.connections)
 
     quick.question.setPlainText('Borrador existente')
@@ -423,7 +445,7 @@ def check_daily_flow(quick, access, dock_button, directory):
     assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
     with patch.object(quick.connection, 'send'):
         quick.send()
-    QTest.keyClick(quick.question, Qt.Key.Key_Escape)
+    quick.stop_button.click()
     assert quick.isVisible() and quick.session.pending is None
     assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
     QTest.keyClick(quick.question, Qt.Key.Key_Escape)
@@ -473,7 +495,11 @@ def check_daily_flow(quick, access, dock_button, directory):
     quick.reveal_composer()
     with patch.object(quick.connection, 'send'), patch.object(quick.voice, 'start') as voice:
         quick.send()
-        quick.close()
+        pending = quick.session.pending
+        QTest.keyClick(quick.question, Qt.Key.Key_Escape)
+        assert not quick.isVisible() and quick.session.pending is pending
+        quick.open_at_cursor()
+        quick.close_button.click()
         assert quick.session.pending and not quick.isVisible()
         response = 'Respuesta completada mientras el panel estaba oculto.'
         quick.append_answer(response)
@@ -514,16 +540,38 @@ def check_daily_flow(quick, access, dock_button, directory):
         assert voice.call_count == 2
 
     quick.direct_voice = True
-    quick.set_context('Este recorte necesita revisión.')
+    with patch.object(quick.connection, 'send') as send, patch.object(QApplication, 'clipboard', return_value=clipboard):
+        quick.received_transcript('Resumí lo que copié')
+        assert send.call_args.args[2] == 'Otro texto copiado para otra tarea.'
+        clipboard.text.assert_called_once_with()
+        quick.stop()
+        quick.question.clear()
+        clipboard.text.return_value = ''
+        quick.received_transcript('Mirá mi portapapeles')
+        quick.send()
+        send.assert_called_once()
+        assert quick.voice_status.text() == 'No hay texto copiado.'
+        quick.question.clear()
+        clipboard.text.return_value = 'x' * (CONTEXT_LIMIT + 10)
+        quick.question.setPlainText('Resumí lo que copié')
+        quick.send()
+        capped = send.call_args.args[2]
+        assert len(capped) == CONTEXT_LIMIT and capped.endswith('[Texto copiado recortado]')
+        quick.stop()
+        quick.question.clear()
+
+    quick.direct_voice = True
+    quick.session.add_files([ContextFile.read(minutes)])
     with patch.object(quick.connection, 'send') as send:
         quick.received_transcript('Revisá esto')
         send.assert_not_called()
-    assert quick.compact_voice and quick.session.clipboard
+    assert quick.compact_voice and quick.session.paths == (minutes,)
     assert quick.speaking_orb.accessibleName() == 'Revisar antes de enviar' and quick.isVisible()
     assert quick.voice_transcript.text() == 'Vos · Revisá esto'
     quick.speaking_orb.click()
     assert not quick.compact_voice and quick.isVisible()
-    quick.set_context('')
+    quick.session.remove_file(minutes)
+    quick.refresh_context()
 
 
 def check_recovery(center, quick, directory):
@@ -579,6 +627,14 @@ def check_recovery(center, quick, directory):
     quick.connections = AssistantSettings(dictate=AudioRoute('openai'))
     draft = quick.question.toPlainText()
     with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba'}), patch('assistant_voice.Microphone') as capture:
+        quick.open_at_cursor(shortcut=True)
+        assert quick.compact_voice and quick.voice.microphone is not None
+        quick.close_button.click()
+        assert not quick.isVisible() and quick.voice.microphone is None
+        assert quick.question.toPlainText() == draft
+        capture.return_value.finish.assert_called_once_with(discard=True)
+        capture.reset_mock()
+        quick.open_at_cursor()
         quick.dictate()
         assert quick.voice.microphone is not None
         levels = QSignalSpy(quick.voice.level_changed)
@@ -607,10 +663,10 @@ def check_recovery(center, quick, directory):
         assert levels.count() == 1 and levels.at(0) == [.48]
         quick.update_controls()
         quick.stop()
-        assert quick.voice.busy and not quick.dictate_button.isEnabled()
+        assert quick.voice.busy and not quick.send_button.isEnabled()
         assert not quick.voice.start('dictate')
         quick.voice.finish(0, QProcess.ExitStatus.NormalExit)
-        assert not quick.voice.busy and quick.dictate_button.isEnabled()
+        assert not quick.voice.busy and quick.send_button.isEnabled()
 
 
 with TemporaryDirectory(dir=Path.cwd()) as temporary:
@@ -640,6 +696,9 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     center.open_assistant_entry()
     quick = center.quick_assistant
     assert quick.isVisible() and center.dock.panel is None
+    with patch.object(quick, 'configure') as configure:
+        center.configure_assistant()
+        configure.assert_called_once_with(parent=center.window.window())
     check_connection_setup(quick, Path(temporary))
     quick.question.setPlainText('Línea uno')
     QTest.keyClick(quick.question, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)

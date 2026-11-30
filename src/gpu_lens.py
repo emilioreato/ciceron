@@ -63,8 +63,8 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float voice = clamp(motion.x, 0.0, 1.0);
     float phase = elapsed;
     float angle = atan(radial.y, radial.x + 0.00001);
-    float radius = 0.63 + 0.058 * voice + motion.y * 0.011 * sin(phase * 2.0);
-    radius += (0.016 * motion.y + 0.039 * voice)
+    float radius = 0.63 + 0.058 * voice;
+    radius += 0.051 * voice
             * (sin(3.0 * angle + phase) + 0.42 * cos(5.0 * angle - phase * 1.4));
     float distance = r - radius;
     float feather = 2.0 / (extent.x * core);
@@ -74,11 +74,14 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float wave_bend = 0.0;
     if (interaction.x >= 0.0) {
         float progress = interaction.x;
-        float front = 0.66 + 0.70 * (1.0 - pow(1.0 - progress, 1.35));
-        float offset = (length(point) / core - front) / (0.078 + 0.024 * progress);
-        float tail = 1.0 - smoothstep(0.82, 0.995, length(point));
-        wave = exp(-0.75 * offset * offset) * sin(3.14159 * progress) * tail;
-        wave_bend = 0.32 * offset * wave;
+        // A broad crest and trough bend the texture on either side of the
+        // advancing front. The last part of the travel dissipates at the edge.
+        float front = 0.60 + 1.24 * progress * (1.46 - 0.46 * progress);
+        float offset = (length(point) / core - front) / (0.22 + 0.05 * progress);
+        float tail = 1.0 - smoothstep(0.83, 0.995, length(point));
+        float life = smoothstep(0.0, 0.16, progress) * (1.0 - smoothstep(0.54, 1.0, progress));
+        wave = exp(-0.46 * offset * offset) * life * tail;
+        wave_bend = 0.33 * offset * wave;
     }
     float coverage = glass_opacity * max(wet, wave) * glass_mix;
     if (coverage <= 0.0) return vec4(0.0);
@@ -89,7 +92,7 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float bend = 0.45 * r * face + meniscus * (0.13 + voice * 0.055);
     vec2 lookup = vec2(0.5) + 0.5 * (point - radial * core * (bend * wet * inflation + wave_bend));
     vec2 coordinate = sample_origin + lookup * sample_scale;
-    vec2 dispersion = radial * sample_scale / extent * (1.45 * meniscus + 0.62 * wave);
+    vec2 dispersion = radial * sample_scale / extent * (1.45 * meniscus + 0.20 * wave);
     vec3 refracted = vec3(texture2D(backdrop, coordinate + dispersion).r,
                           texture2D(backdrop, coordinate).g,
                           texture2D(backdrop, coordinate - dispersion).b);
@@ -97,7 +100,8 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float lip = exp(-distance * distance / (feather * feather * 3.0));
     float glint = lip * (0.16 + 0.44 * pow(max(direction, 0.0), 3.0));
     vec3 color = refracted * (1.0 - face * (0.14 - 0.08 * direction));
-    color = mix(color, vec3(1.0), glint + 0.085 * wave);
+    color = mix(color, vec3(1.0), glint);
+    color = clamp(color + 0.12 * wave_bend * direction, 0.0, 1.0);
     return vec4(color * coverage, coverage);
 }
 
@@ -153,6 +157,7 @@ void main() {
             color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
                     + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
                     + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
+            color = mix(color, vec3(0.96, 0.945, 0.91), 0.57);
             float alpha = coverage * glass_mix;
             gl_FragColor = vec4(color * alpha, alpha);
             return;
