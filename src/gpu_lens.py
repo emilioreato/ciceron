@@ -29,6 +29,8 @@ float lip_inset(float depth, float width) {
 CLEAR_MODE_LIQUID_GLASS = 1.0
 CLEAR_MODE_GAUSSIAN_FROST = 6.0
 CLEAR_MODE_GAUSSIAN_BACKGROUND = 7.0
+CLEAR_MODE_ASSISTANT_DROP = 8.0
+CLEAR_MODE_ASSISTANT_CAPTION = 9.0
 BACKDROP_TONE_SETTLE_SECONDS = .075
 
 FRAGMENT = '''#version 120
@@ -52,11 +54,62 @@ uniform vec3 lens_shape;
 uniform float appearance;
 varying vec2 uv;
 ''' + EDGE_OPTICS + '''
+vec4 assistant_drop(vec2 point, vec2 extent) {
+    float inflation = mix(0.68, 1.0, appearance);
+    float core = lens_shape.x;
+    vec2 p = point / (core * inflation);
+    float r = length(p);
+    vec2 radial = p / max(r, 0.00001);
+    float voice = clamp(motion.x, 0.0, 1.0);
+    float phase = elapsed;
+    float angle = atan(radial.y, radial.x + 0.00001);
+    float radius = 0.63 + 0.058 * voice + motion.y * 0.011 * sin(phase * 2.0);
+    radius += (0.016 * motion.y + 0.039 * voice)
+            * (sin(3.0 * angle + phase) + 0.42 * cos(5.0 * angle - phase * 1.4));
+    float distance = r - radius;
+    float feather = 2.0 / (extent.x * core);
+    float face = 1.0 - smoothstep(-feather, feather, distance);
+    float wet = 1.0 - smoothstep(radius + 0.10, 0.985, r);
+    float wave = 0.0;
+    float wave_bend = 0.0;
+    if (interaction.x >= 0.0) {
+        float progress = interaction.x;
+        float front = 0.66 + 0.70 * (1.0 - pow(1.0 - progress, 1.35));
+        float offset = (length(point) / core - front) / (0.078 + 0.024 * progress);
+        float tail = 1.0 - smoothstep(0.82, 0.995, length(point));
+        wave = exp(-0.75 * offset * offset) * sin(3.14159 * progress) * tail;
+        wave_bend = 0.32 * offset * wave;
+    }
+    float coverage = glass_opacity * max(wet, wave) * glass_mix;
+    if (coverage <= 0.0) return vec4(0.0);
+
+    // The fold magnifies the desktop inside the drop and compresses it
+    // around the contact line. Its displacement falls to zero outside.
+    float meniscus = exp(-distance * distance / 0.025);
+    float bend = 0.45 * r * face + meniscus * (0.13 + voice * 0.055);
+    vec2 lookup = vec2(0.5) + 0.5 * (point - radial * core * (bend * wet * inflation + wave_bend));
+    vec2 coordinate = sample_origin + lookup * sample_scale;
+    vec2 dispersion = radial * sample_scale / extent * (1.45 * meniscus + 0.62 * wave);
+    vec3 refracted = vec3(texture2D(backdrop, coordinate + dispersion).r,
+                          texture2D(backdrop, coordinate).g,
+                          texture2D(backdrop, coordinate - dispersion).b);
+    float direction = dot(radial, normalize(vec2(-0.49, -0.87)));
+    float lip = exp(-distance * distance / (feather * feather * 3.0));
+    float glint = lip * (0.16 + 0.44 * pow(max(direction, 0.0), 3.0));
+    vec3 color = refracted * (1.0 - face * (0.14 - 0.08 * direction));
+    color = mix(color, vec3(1.0), glint + 0.085 * wave);
+    return vec4(color * coverage, coverage);
+}
+
 void main() {
     bool interface_glass = body_height > 0.0;
     float tall = panel_radius > 0.0 ? body_height : max(body_height, pixels);
     vec2 extent = vec2(pixels, tall);
     vec2 local = (uv - surface.xy) / surface.zw;
+    if (clear_mode > 7.5 && clear_mode < 8.5) {
+        gl_FragColor = assistant_drop(2.0 * local - vec2(1.0), extent);
+        return;
+    }
     vec2 relative = (local - vec2(0.5)) * extent;
     float axis = max((tall - pixels) * 0.5, 0.0);
     vec2 spine = vec2(0.0, clamp(relative.y, -axis, axis));
@@ -92,6 +145,18 @@ void main() {
         float bevel = smoothstep(0.74, 0.94, edge);
         float coverage = glass_opacity * (1.0 - smoothstep(0.975 - 1.5 / diameter, 0.975, edge));
         float depth = (0.975 - edge) * diameter * 0.5;
+        if (clear_mode > 8.5) {
+            // A Gaussian fill only. The caption has no optical lip.
+            vec2 coord = sample_origin + local * sample_scale;
+            vec2 d = 7.0 * sample_scale / extent;
+            vec3 color = texture2D(backdrop, coord, 2.5).rgb * 0.40;
+            color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
+                    + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
+                    + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
+            float alpha = coverage * glass_mix;
+            gl_FragColor = vec4(color * alpha, alpha);
+            return;
+        }
         vec4 fallback = vec4(provisional.rgb * provisional.a, provisional.a) * coverage;
         if (provisional.a > 0.0) {
             // Keep the cold-start fallback neutral and restrained until its

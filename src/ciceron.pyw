@@ -36,7 +36,9 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                time_enabled=False,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
-               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False)
+               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False,
+               assistant_back='ctrl', assistant_forward='ctrl')
+ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE = 'Ciceron'
 STARTUP_ARGUMENT = '--inicio-silencioso'
@@ -392,6 +394,9 @@ class App:
             self.cfg['ui_version'] = DEFAULT['ui_version']
         if self.cfg['dock_expand_mode'] not in ('click', 'hover'):
             self.cfg['dock_expand_mode'] = DEFAULT['dock_expand_mode']
+        for key in ('assistant_back', 'assistant_forward'):
+            if self.cfg[key] not in ASSISTANT_MOUSE:
+                self.cfg[key] = DEFAULT[key]
         pins = self.cfg['dock_pins']
         self.cfg['dock_pins'] = list(dict.fromkeys(pin for pin in pins[:256]
                                                   if isinstance(pin, str) and 0 < len(pin) <= 4096)
@@ -842,14 +847,30 @@ class App:
             ('Exportar', lambda: self.transfer_data(export=True)),
             ('Importar', self.transfer_data),
         ])
-        section = configuration_section(content, 'Experimental')
+        section = configuration_section(content, 'Asistente')
         assistant = ClearCheckBox()
         self.assistant_option = assistant
         assistant.setFixedSize(28, 28)
         assistant.setAccessibleName('Activar el asistente local')
         assistant.setChecked(self.cfg['assistant_enabled'])
         assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
-        row('Asistente de Cicerón', 'Ctrl+Shift+Espacio abre la conversación por voz.', control=assistant)
+        self.assistant_shortcut_detail = row('Asistente de Cicerón', 'Ctrl+Shift+Espacio abre la conversación por voz.',
+                                             control=assistant)
+        self.assistant_mouse_controls = []
+        for key, title, action in (
+            ('assistant_back', 'Botón Atrás', 'Abrir la voz al pulsarlo con la tecla elegida.'),
+            ('assistant_forward', 'Botón Adelante', 'Abrir el editor al pulsarlo con la tecla elegida.'),
+        ):
+            control = PreferenceBox()
+            control.setAccessibleName(f'Tecla para {title}')
+            for value, label in ASSISTANT_MOUSE.items():
+                control.addItem(label, value)
+            control.setCurrentIndex(control.findData(self.cfg[key]))
+            control.setEnabled(self.cfg['assistant_enabled'])
+            control.currentIndexChanged.connect(
+                lambda index, name=key, widget=control: self.change_preference(name, widget.itemData(index), widget))
+            self.assistant_mouse_controls.append(control)
+            row(title, action, control=control)
 
     def transfer_data(self, *, export=False):
         parent = self.window.window()
@@ -995,9 +1016,10 @@ class App:
             self.dock_expand_control.setEnabled(self.cfg['dock_group_apps'])
             self.refresh_dock()
             return
-        if key == 'assistant_enabled':
+        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward'):
             self.update_assistant_access()
-            self.refresh_dock()
+            if key == 'assistant_enabled':
+                self.refresh_dock()
             return
         if key == 'ui_version' and value != previous:
             # Let the menu finish accepting the selection before restyling it.
@@ -1257,13 +1279,31 @@ class App:
             attached=True, initial_date=day, initial_name=title, from_agenda=True))
 
     def update_assistant_access(self):
+        for control in self.assistant_mouse_controls:
+            control.setEnabled(self.cfg['assistant_enabled'])
         if not self.cfg['assistant_enabled']:
             self.stop_assistant()
+            self.update_assistant_shortcut_detail()
             return
         if self.assistant_access is None:
             from assistant_access import AssistantAccess
-            self.assistant_access = AssistantAccess(self.open_quick_assistant)
+            self.assistant_access = AssistantAccess(self.open_quick_assistant,
+                                                   status_changed=self.update_assistant_shortcut_detail)
+            self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
             self.assistant_access.start()
+        else:
+            self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
+        self.update_assistant_shortcut_detail()
+
+    def update_assistant_shortcut_detail(self):
+        access = self.assistant_access
+        detail = 'Ctrl+Shift+Espacio abre la conversación por voz.'
+        if access is not None and QApplication.platformName() == 'windows':
+            if not access.registered:
+                detail = 'Windows no pudo registrar Ctrl+Shift+Espacio. Podés usar el icono de la barra.'
+            if access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
+                detail += ' Windows no pudo conectar los botones laterales.'
+        self.assistant_shortcut_detail.setText(detail)
 
     def stop_assistant(self):
         if self.assistant_access is not None:
@@ -1285,6 +1325,8 @@ class App:
     def open_assistant_voice(self):
         if self.assistant_access is not None:
             self.assistant_access.dispatch()
+        else:
+            self.open_quick_assistant(shortcut=True)
 
     def open_quick_assistant(self, *, dictate=False, clipboard=False, shortcut=False):
         if not self.cfg['assistant_enabled']:

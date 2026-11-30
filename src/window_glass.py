@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 
 from animation_timing import screen_for_widget
 from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADIUS
-from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_GAUSSIAN_BACKGROUND,
+from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_ASSISTANT_CAPTION, CLEAR_MODE_ASSISTANT_DROP,
+                      CLEAR_MODE_GAUSSIAN_BACKGROUND,
                       CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
                       EDGE_OPTICS, VERTEX,
                       backdrop_is_dark,
@@ -134,7 +135,8 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                      round((height-clip.y()-clip.height())*viewport[3]/height),
                      round(clip.width()*viewport[2]/width), round(clip.height()*viewport[3]/height))
 
-    def draw(area, corner, mode):
+    def draw(area, corner, mode, motion=QPointF(), elapsed=0.0, appearance=1.0, *,
+             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0)):
         l, t = area.x(), area.y()
         w, h = area.width(), area.height()
         x, y = 2*l/width-1, 1-2*t/height
@@ -142,20 +144,23 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
         region = (sample[0]+(l-rect.x())/rect.width()*sample[2],
                   sample[1]+(t-rect.y())/rect.height()*sample[3],
                   w/rect.width()*sample[2], h/rect.height()*sample[3])
-        paint_optic(program, uniforms, w*sx, region, QPointF(), 0,
-                    ((x,bottom),(right,bottom),(right,y),(x,y)), body_height=h*sy,
+        paint_optic(program, uniforms, w*sx, region, motion, elapsed,
+                    ((x,bottom),(right,bottom),(right,y),(x,y)), body_height=h*sy, appearance=appearance,
+                    interaction=interaction, lens_shape=lens_shape,
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
                     clear_mode=mode, glass_tone=float(light), glass_opacity=opacity, glass_mix=glass_mix,
                     provisional=provisional)
     if voice_overlay:
         sphere, caption = owner.voice_material_regions()
         if not sphere.isEmpty():
-            draw(sphere, sphere.width() / 2, CLEAR_MODE_LIQUID_GLASS)
+            orb = owner.speaking_orb
+            draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(), orb.reveal,
+                 interaction=(orb.wave, 0.0), lens_shape=(orb.SIZE / sphere.width(), 1.0, 0.0))
         if not caption.isEmpty():
-            draw(caption, 18, CLEAR_MODE_GAUSSIAN_BACKGROUND)
-    else:
-        window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
-        draw(rect, radius, window_mode)
+            draw(caption, 16, CLEAR_MODE_ASSISTANT_CAPTION)
+        return
+    window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
+    draw(rect, radius, window_mode)
     if not controls:
         return
     viewport = GL.glGetIntegerv(GL.GL_VIEWPORT)
@@ -288,7 +293,8 @@ class GlassBackdrop(QOpenGLWidget):
         if not apply_capture_affinity(self.window(), live=True):
             return
         if opening:
-            self.opening_opacity = self.window().windowOpacity()
+            owner = self.window()
+            self.opening_opacity = getattr(owner, 'material_opening_opacity', owner.windowOpacity())
             self.window().setWindowOpacity(0.0)
         self.capture_hwnd = hwnd
         self.setGeometry(self.window().rect())
@@ -311,9 +317,12 @@ class GlassBackdrop(QOpenGLWidget):
         self.update()
 
     def capture_interval(self):
-        screen = screen_for_widget(self.window())
         if self.opening_opacity is not None:
             return 8
+        # The drop and its ripple can animate over the last uploaded texture.
+        if self.window().property('voiceOverlay'):
+            return 40
+        screen = screen_for_widget(self.window())
         return glass_capture_interval(screen.refreshRate() if screen is not None else 60.0)
 
     def finish_opening(self):
@@ -330,7 +339,8 @@ class GlassBackdrop(QOpenGLWidget):
             if owner.isVisible():
                 self.repaint()
                 owner.repaint()
-            owner.setWindowOpacity(opacity)
+            present = getattr(owner, 'present_material_opening', owner.setWindowOpacity)
+            present(opacity)
 
     def stop(self):
         active = self.timer.isActive() or self.frame is not None or self.ready

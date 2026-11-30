@@ -1,24 +1,103 @@
-"""Global Windows shortcut for the assistant."""
+"""Global Windows keyboard and auxiliary mouse shortcuts for the assistant."""
+import ctypes
 from ctypes import wintypes
+from threading import Event, Thread
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QElapsedTimer, QTimer
+from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QApplication
 
-from windows_glass import bind, user
+from windows_glass import bind, mouse_hook_proc, next_mouse_hook, post_message, run_mouse_hook, user
 
 
 register_hotkey = bind(user, 'RegisterHotKey', wintypes.BOOL, wintypes.HWND, wintypes.INT, wintypes.UINT, wintypes.UINT)
 unregister_hotkey = bind(user, 'UnregisterHotKey', wintypes.BOOL, wintypes.HWND, wintypes.INT)
+key_state = bind(user, 'GetAsyncKeyState', wintypes.SHORT, wintypes.INT)
+XBUTTON_DOWN, XBUTTON_UP = 0x020B, 0x020C
+
+
+class MouseEvent(ctypes.Structure):
+    _fields_ = [('point', wintypes.POINT), ('mouse_data', wintypes.DWORD)]
+
+
+def pressed_modifier():
+    if any(key_state(key) & 0x8000 for key in (0x12, 0x5B, 0x5C)):  # Alt and Windows keys
+        return None
+    control, shift = (bool(key_state(key) & 0x8000) for key in (0x11, 0x10))
+    return ('ctrl' if control else 'shift') if control != shift else None
+
+
+class AssistantMouse:
+    MESSAGE = 0x8352
+    STATUS = 0x8353
+
+    def __init__(self, generation=0):
+        self.state = (generation, ('off', 'off'))
+        self.cancelled = Event()
+        self.thread = None
+
+    @property
+    def bindings(self):
+        return self.state[1]
+
+    def configure(self, back, forward):
+        self.state = (self.state[0] + 1, (back, forward))
+
+    def start(self, hwnd):
+        if self.thread is None or not self.thread.is_alive():
+            self.thread = Thread(target=self.run, args=(hwnd,), name='Atajos-Ciceron', daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        self.cancelled.set()
+        if self.thread is not None:
+            self.thread.join(timeout=.1)
+
+    def accept(self, message, button, held, dispatch):
+        if message == XBUTTON_UP:
+            if button in held:
+                held.remove(button)
+                return True
+            return False
+        if button in held:
+            return True
+        generation, bindings = self.state
+        if button not in (1, 2) or bindings[button - 1] == 'off':
+            return False
+        if bindings[button - 1] == pressed_modifier() and dispatch(button, generation):
+            held.add(button)
+            return True
+        return False
+
+    def run(self, hwnd):
+        held = set()
+
+        def dispatch(button, generation):
+            return post_message(hwnd, self.MESSAGE, button, generation)
+
+        @mouse_hook_proc
+        def notify(code, message, data):
+            if code == 0 and message in (XBUTTON_DOWN, XBUTTON_UP) and not self.cancelled.is_set():
+                button = MouseEvent.from_address(data).mouse_data >> 16
+                if self.accept(message, button, held, dispatch):
+                    return 1
+            return next_mouse_hook(None, code, message, data)
+
+        run_mouse_hook(self.cancelled, notify, lambda ready: post_message(hwnd, self.STATUS, int(ready), id(self)))
 
 
 class AssistantAccess(QAbstractNativeEventFilter):
     SHORTCUT_ID = 0x5042
 
-    def __init__(self, open_assistant):
+    def __init__(self, open_assistant, *, status_changed=None):
         super().__init__()
         self.open_assistant = open_assistant
+        self.status_changed = status_changed
         self.active = False
         self.registered = False
+        self.mouse_available = None
+        self.receiver = None
+        self.mouse = AssistantMouse()
         self.hotkey_timer = QTimer(singleShot=True, interval=0)
         self.hotkey_timer.timeout.connect(self.dispatch)
         self.last_shortcut = QElapsedTimer()
@@ -28,9 +107,21 @@ class AssistantAccess(QAbstractNativeEventFilter):
             return
         app = QApplication.instance()
         app.installNativeEventFilter(self)
-        if app.platformName() == 'windows':
-            self.registered = bool(register_hotkey(None, self.SHORTCUT_ID, 0x4006, 0x20))
         self.active = True
+        if app.platformName() == 'windows':
+            self.receiver = QWindow()
+            hwnd = int(self.receiver.winId())
+            self.registered = bool(register_hotkey(hwnd, self.SHORTCUT_ID, 0x4006, 0x20))
+            self.configure_mouse(*self.mouse.bindings)
+
+    def configure_mouse(self, back, forward):
+        self.mouse.configure(back, forward)
+        if (back, forward) == ('off', 'off') and self.mouse.thread is not None:
+            self.mouse.stop()
+            self.mouse = AssistantMouse(self.mouse.state[0])
+            self.mouse_available = None
+        elif self.receiver is not None and (back, forward) != ('off', 'off'):
+            self.mouse.start(int(self.receiver.winId()))
 
     def stop(self):
         if not self.active:
@@ -40,12 +131,17 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.last_shortcut.invalidate()
         app = QApplication.instance()
         app.removeNativeEventFilter(self)
+        self.mouse.stop()
         if self.registered:
-            unregister_hotkey(None, self.SHORTCUT_ID)
+            unregister_hotkey(int(self.receiver.winId()) if self.receiver is not None else None, self.SHORTCUT_ID)
             self.registered = False
+        if self.receiver is not None:
+            self.receiver.destroy()
+            self.receiver = None
 
     def cancel_pending(self):
         self.hotkey_timer.stop()
+        self.mouse.configure(*self.mouse.bindings)
 
     def dispatch(self):
         recent = self.last_shortcut.isValid() and self.last_shortcut.elapsed() < 250
@@ -60,4 +156,18 @@ class AssistantAccess(QAbstractNativeEventFilter):
                 if not self.hotkey_timer.isActive():
                     self.hotkey_timer.start()
                 return True, 0
+            if (self.active and message.message in (self.mouse.MESSAGE, self.mouse.STATUS)
+                    and self.receiver is not None and message.hWnd == int(self.receiver.winId())):
+                if message.message == self.mouse.MESSAGE and message.wParam in (1, 2):
+                    if message.lParam == self.mouse.state[0] and self.mouse.bindings[message.wParam - 1] != 'off':
+                        if message.wParam == 1:
+                            self.dispatch()
+                        else:
+                            self.open_assistant()
+                    return True, 0
+                if message.message == self.mouse.STATUS and message.lParam == id(self.mouse):
+                    self.mouse_available = bool(message.wParam)
+                    if self.status_changed is not None:
+                        self.status_changed()
+                    return True, 0
         return False, 0

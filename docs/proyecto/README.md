@@ -20,7 +20,7 @@ En **Ajustes → Barra lateral → Cómo desplegar las aplicaciones** puedes ele
 
 **Happy Birthday** mantiene desplegado su grupo de aplicaciones mientras el panel abierto desde el gesto sigue visible. Dentro del panel, la rueda desplaza la lista de cumpleaños y los encabezados quedan fijos. La lupa junto a «Próximos cumpleaños» abre el filtro.
 
-**Asistente de Cicerón** se abre desde un icono en la barra o con **Ctrl+Shift+Espacio**. La esfera de voz aparece en el centro del monitor y muestra la respuesta debajo. Se activa en Ajustes y permite combinar servicios de texto, dictado y lectura. [Uso y conexión del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
+**Asistente de Cicerón** se abre desde un icono en la barra o con **Ctrl+Shift+Espacio**. La esfera de voz, la transcripción y la respuesta aparecen juntas arriba, en el centro del monitor. Se activa en Ajustes y permite combinar servicios de texto, dictado y lectura. [Uso y conexión del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
 
 **Agenda** reúne los eventos personales, los cumpleaños, el objetivo activo del Timer y los aportes de otras apps. Puedes consultar hoy, los próximos días o una fecha del almanaque, copiar la lista y usar un evento como punto de partida para el Timer. [Contrato de calendario](../paquetes-ciceron.md#compartir-eventos-de-día-completo)
 

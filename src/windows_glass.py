@@ -274,6 +274,28 @@ def restore_above_taskbar(hwnd):
         set_window_pos(hwnd, -1, 0, 0, 0, 0, 0x0013)  # TOPMOST, NOSIZE | NOMOVE | NOACTIVATE
 
 
+def run_mouse_hook(cancelled, notify, installed=None):
+    """Keep the Windows hook pump independent of Qt and desktop rendering."""
+    msg = W.MSG()
+    peek_mouse_message(C.byref(msg), None, 0, 0, 0)
+    if cancelled.is_set():
+        return
+    hook = install_mouse_hook(14, notify, module_handle(None), 0)
+    try:
+        if installed is not None:
+            installed(bool(hook))
+        if not hook:
+            return
+        while not cancelled.is_set():
+            while peek_mouse_message(C.byref(msg), None, 0, 0, 1):
+                if cancelled.is_set():
+                    return
+            wait_for_mouse_message(0, None, False, 20, 0x04FF)  # QS_ALLINPUT
+    finally:
+        if hook:
+            uninstall_mouse_hook(hook)
+
+
 class PanelMousePress:
     """Post the target of a button press without grabbing or consuming it."""
     MESSAGE = 0x8351
@@ -315,23 +337,7 @@ class PanelMousePress:
                 post_message(receiver, self.MESSAGE, window_at(point) or 0, panel)
             return next_mouse_hook(None, code, message, data)
 
-        msg = W.MSG()
-        peek_mouse_message(C.byref(msg), None, 0, 0, 0)
-        if cancelled.is_set():
-            return
-        # Windows delivers WH_MOUSE_LL on the installing thread. Keep its
-        # message pump independent of Qt, OpenGL and window composition.
-        hook = install_mouse_hook(14, notify, module_handle(None), 0)
-        if not hook:
-            return
-        try:
-            while not cancelled.is_set():
-                while peek_mouse_message(C.byref(msg), None, 0, 0, 1):
-                    if cancelled.is_set():
-                        return
-                wait_for_mouse_message(0, None, False, 20, 0x04FF)  # QS_ALLINPUT
-        finally:
-            uninstall_mouse_hook(hook)
+        run_mouse_hook(cancelled, notify)
 
 
 def window_belongs_to(hwnd, top):

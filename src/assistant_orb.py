@@ -1,141 +1,149 @@
-"""A fluid voice surface, animated only while a turn is active."""
-from math import cos, pi, sin, sqrt
+"""Native control for the assistant's refracting voice surface."""
+from math import exp, tau
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QAbstractButton
 
 
-class SpeakingOrb(QWidget):
-    SIZE = 224
+class SpeakingOrb(QAbstractButton):
+    SIZE = 132
+    WAVE_SIZE = 190
+    WAVE_MS = 510
+    optics_changed = Signal()
 
     def __init__(self):
         super().__init__()
         self.setFixedSize(self.SIZE, self.SIZE)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty('plainMaterial', True)
         self.level = self.target = self.phase = 0.0
+        self.breath = 0.0
+        self.reveal = 1.0
         self.active = self.backdrop = False
+        self.glyph = 'mic'
         self.clock = QElapsedTimer()
-        self.timer = QTimer(self, interval=33)
+        self.wave_clock = QElapsedTimer()
+        self.wave = -1.0
+        self.timer = QTimer(self, interval=16, timerType=Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.step)
+        self.pressed.connect(self.launch_wave)
 
     def set_level(self, level):
         self.target = max(0.0, min(1.0, level))
 
+    def set_reveal(self, progress):
+        self.reveal = progress
+        self.update()
+        self.optics_changed.emit()
+
+    def set_action(self, glyph, action):
+        self.glyph = glyph
+        self.setAccessibleName(action)
+        self.setToolTip(action)
+        self.update()
+
     def set_active(self, active):
         self.active = active
-        if active and self.isVisible() and not self.timer.isActive():
+        if not active:
+            self.target = 0.0
+        self.wake_animation()
+
+    def wake_animation(self):
+        should_move = self.active or self.wave >= 0.0 or max(self.breath, self.level) >= .008
+        if should_move and self.backdrop and self.isVisible() and not self.timer.isActive():
             self.clock.start()
             self.timer.start()
-        elif not active:
-            self.timer.stop()
-            self.target = self.level = 0.0
-            self.update()
 
     def set_backdrop(self, available):
         self.backdrop = available
+        if not available:
+            self.timer.stop()
+            self.wave_clock.invalidate()
+            self.wave = -1.0
+            self.level = self.breath = 0.0
+        self.wake_animation()
         self.update()
 
+    def launch_wave(self):
+        if not self.backdrop or not self.isVisible():
+            return
+        self.wave_clock.start()
+        self.wave = 0.0
+        self.wake_animation()
+        self.optics_changed.emit()
+
     def step(self):
-        seconds = min(.09, self.clock.restart() / 1000)
-        self.phase = (self.phase + seconds * (.86 + self.level * .5)) % (2 * pi * 100)
-        response = .48 if self.target > self.level else .22
-        self.level += (self.target - self.level) * response
-        self.update()
+        seconds = min(.09, self.clock.nsecsElapsed() / 1e9)
+        self.clock.restart()
+        damping = .047 if self.target > self.level else .095
+        self.level += (self.target - self.level) * (1.0 - exp(-seconds / damping))
+        self.breath += (float(self.active) - self.breath) * (1.0 - exp(-seconds / .075))
+        self.phase = (self.phase + seconds * (2.1 + self.level * 3.2)) % (5 * tau)
+        if self.wave_clock.isValid():
+            elapsed = self.wave_clock.elapsed() / self.WAVE_MS
+            self.wave = elapsed if elapsed < 1.0 else -1.0
+            if self.wave < 0:
+                self.wave_clock.invalidate()
+        if not self.active and self.wave < 0 and max(self.level, self.breath) < .008:
+            self.timer.stop()
+            self.level = self.breath = 0.0
+        self.optics_changed.emit()
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.set_active(self.active)
+        self.wake_animation()
 
     def hideEvent(self, event):
         self.timer.stop()
+        self.wave_clock.invalidate()
+        self.wave = -1.0
+        self.target = self.level = self.breath = 0.0
         super().hideEvent(event)
 
-    def optical_rect(self):
-        size = min(self.width(), self.height()) * .78
-        center = QRectF(self.rect()).center()
-        return QRectF(center.x() - size / 2, center.y() - size / 2, size, size)
+    def optical_motion(self):
+        return QPointF(self.level, self.breath), self.phase
 
-    def boundary(self, center, radius):
-        path = QPainterPath()
-        phase = self.phase
-        amplitude = 1.7 + self.level * 2.1
-        for index in range(96):
-            angle = index * pi / 48
-            wave = sin(angle * 3 + phase) + .55 * sin(angle * 5 - phase * 2)
-            extent = radius + amplitude * wave
-            point = center + QPointF(extent * cos(angle), extent * sin(angle))
-            if index == 0:
-                path.moveTo(point)
-            else:
-                path.lineTo(point)
-        path.closeSubpath()
-        return path
+    def hitButton(self, point):
+        relative = QPointF(point) - QRectF(self.rect()).center()
+        return relative.x() ** 2 + relative.y() ** 2 <= (self.SIZE * .34) ** 2
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        center = QRectF(self.rect()).center()
-        radius = min(self.width(), self.height()) * (.425 + .026 * self.level)
-        phase = self.phase
-        silhouette = self.boundary(center, radius)
-        painter.setPen(Qt.PenStyle.NoPen)
-        body = QRadialGradient(center, radius, center + QPointF(-.21 * radius, -.29 * radius))
-        body.setColorAt(0.0, QColor(165, 205, 213, 62 if self.backdrop else 196))
-        body.setColorAt(.54, QColor(42, 79, 91, 69 if self.backdrop else 232))
-        body.setColorAt(.86, QColor(12, 27, 37, 128 if self.backdrop else 249))
-        body.setColorAt(1.0, QColor(145, 204, 207, 165 if self.backdrop else 238))
-        painter.fillPath(silhouette, body)
-        painter.save()
-        painter.setClipPath(silhouette)
-        self.paint_field(painter, center, radius)
-        painter.restore()
-        rim = QLinearGradient(center + QPointF(-radius, -radius), center + QPointF(radius, radius))
-        rim.setColorAt(0.0, QColor(241, 254, 252, 229))
-        rim.setColorAt(.42, QColor(139, 201, 211, 82))
-        rim.setColorAt(.68, QColor(235, 234, 212, 165))
-        rim.setColorAt(1.0, QColor(185, 231, 230, 218))
-        painter.setPen(QPen(rim, 1.25))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(silhouette)
-        refraction = QRectF(center.x() - radius * .88, center.y() - radius * .88, radius * 1.76, radius * 1.76)
-        painter.setPen(QPen(QColor(229, 255, 250, 186), 1.25 + self.level))
-        painter.drawArc(refraction, int((36 + 9 * sin(phase)) * 16), 70 * 16)
-        painter.setPen(QPen(QColor(233, 227, 195, 119), 1.0))
-        painter.drawArc(refraction, int((212 + 10 * cos(phase)) * 16), 58 * 16)
-
-    def paint_field(self, painter, center, radius):
-        phase = self.phase
-        strength = .7 + self.level * .3
-        for band in range(7):
-            path = QPainterPath()
-            for index in range(41):
-                u = index / 20 - 1
-                domain = sqrt(max(0.0, 1.0 - u * u))
-                wave = sin(u * 5 + phase + band * .44) * (.17 + self.level * .10)
-                wave += cos(u * 8 - phase * 2 + band * .44) * .07
-                point = center + QPointF(u * radius * 1.06, radius * domain * (wave + (band - 3) * .1))
-                if index:
-                    path.lineTo(point)
-                else:
-                    path.moveTo(point)
-            ink = QLinearGradient(center + QPointF(-radius, 0), center + QPointF(radius, 0))
-            ink.setColorAt(0, QColor(114, 205, 219, 12))
-            ink.setColorAt(.30, QColor(106, 212, 218, int(110 * strength)))
-            ink.setColorAt(.63, QColor(240, 245, 229, int(180 * strength)))
-            ink.setColorAt(1, QColor(142, 206, 226, 25))
-            if band == 3:
-                painter.setPen(QPen(QColor(109, 202, 215, 23), 8.5))
-                painter.drawPath(path)
-            painter.setPen(QPen(ink, .8 + (self.level if band == 3 else 0)))
-            painter.drawPath(path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for point in range(39):
-            spin = point * 2.39996 + phase
-            extent = sqrt((point + .5) / 40) * radius * .86
-            x = cos(spin) * extent
-            y = sin(spin) * extent * .61 + radius * .13 * sin(phase + point * .47)
-            opacity = int(39 + 105 * (sin(spin * 3 + phase) ** 2) * strength)
-            painter.setBrush(QColor(201, 249, 243, opacity))
-            size = .65 + .48 * (point % 3) / 2 + .40 * self.level
-            painter.drawEllipse(center + QPointF(x, y), size, size)
+        painter.translate(QRectF(self.rect()).center())
+        scale = .68 + .32 * self.reveal
+        painter.scale(scale, scale)
+        rim = QRectF(-41, -41, 82, 82)
+        if not self.backdrop:
+            painter.setBrush(QColor(48, 48, 50, 222))
+            painter.setPen(QPen(QColor(255, 255, 255, 115), 1.0))
+            painter.drawEllipse(rim)
+        if self.hasFocus() and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, 215), 1.3, Qt.PenStyle.DotLine))
+            painter.drawEllipse(rim.adjusted(-3, -3, 3, 3))
+        if self.isDown():
+            painter.scale(.88, .88)
+        for ink, width in ((QColor(12, 12, 13, 210), 4.1), (QColor(255, 255, 255, 247), 2.3)):
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(ink, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin))
+            if self.glyph == 'send':
+                painter.drawLine(QPointF(0, 7), QPointF(0, -7))
+                painter.drawLine(QPointF(-5.5, -1.5), QPointF(0, -7))
+                painter.drawLine(QPointF(0, -7), QPointF(5.5, -1.5))
+            elif self.glyph == 'stop':
+                painter.drawLine(QPointF(-3.5, -5.5), QPointF(-3.5, 5.5))
+                painter.drawLine(QPointF(3.5, -5.5), QPointF(3.5, 5.5))
+            elif self.glyph == 'setup':
+                painter.drawLine(QPointF(-6, -4), QPointF(6, -4))
+                painter.drawLine(QPointF(-6, 4), QPointF(6, 4))
+                painter.drawLine(QPointF(-2, -6.5), QPointF(-2, -1.5))
+                painter.drawLine(QPointF(2, 1.5), QPointF(2, 6.5))
+            else:
+                painter.drawRoundedRect(QRectF(-3.0, -8, 6.0, 12.0), 3, 3)
+                painter.drawArc(QRectF(-6, -4, 12, 12), 180 * 16, 180 * 16)
+                painter.drawLine(QPointF(0, 8), QPointF(0, 10))

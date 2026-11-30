@@ -39,10 +39,26 @@ $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($engine.I
 try {
     $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
     $recognizer.SetInputToDefaultAudioDevice()
+    $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(7)
+    Register-ObjectEvent -InputObject $recognizer -EventName RecognizeCompleted -SourceIdentifier DictationDone | Out-Null
+    $recognizer.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
     [Console]::WriteLine('READY')
-    $result = $recognizer.Recognize([TimeSpan]::FromSeconds(7))
-    if ($result) { [Console]::WriteLine($result.Text) }
-} finally { $recognizer.Dispose() }
+    $previous = 0
+    while (!($completion = Get-Event -SourceIdentifier DictationDone -ErrorAction SilentlyContinue)) {
+        $level = $recognizer.AudioLevel
+        if ($level -ne $previous) {
+            [Console]::WriteLine('LEVEL ' + $level)
+            $previous = $level
+        }
+        Start-Sleep -Milliseconds 40
+    }
+    $result = $completion.SourceEventArgs
+    if ($result.Error) { throw $result.Error }
+    if ($result.Result) { [Console]::WriteLine('TEXT ' + $result.Result.Text) }
+} finally {
+    Unregister-Event -SourceIdentifier DictationDone -ErrorAction SilentlyContinue
+    $recognizer.Dispose()
+}
 """
 
 WINDOWS_WAVE = """
@@ -118,10 +134,13 @@ function Write-Envelope([byte[]]$wave) {
     [Console]::Out.Flush()
 }
 function Start-Wave($audio) {
-    Write-Envelope $audio.ToArray()
     $audio.Position = 0
     $speaker = [System.Media.SoundPlayer]::new($audio)
-    try { $speaker.PlaySync() } finally { $speaker.Dispose() }
+    try {
+        $speaker.Load()
+        Write-Envelope $audio.ToArray()
+        $speaker.PlaySync()
+    } finally { $speaker.Dispose() }
 }
 """
 
@@ -215,7 +234,9 @@ class AssistantVoice(QObject):
             self.capture_route = route, token
             self.capture_deadline.start()
         self.mode = mode
-        if not remote:
+        if remote:
+            self.meter.start()
+        else:
             self.launch(DICTATION, b'', 25_000)
         return self.mode is not None
 
@@ -224,6 +245,7 @@ class AssistantVoice(QObject):
         self.process_pending = True
         self.input = data
         self.output = bytearray()
+        self.dictation_text = ''
         self.ready = False
         command = b64encode(script.encode('utf-16-le')).decode('ascii')
         exe = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -234,6 +256,7 @@ class AssistantVoice(QObject):
         if self.microphone is None:
             return
         self.capture_deadline.stop()
+        self.stop_meter()
         microphone, self.microphone = self.microphone, None
         route, token = self.capture_route
         self.capture_route = None
@@ -306,12 +329,27 @@ class AssistantVoice(QObject):
                 self.meter_clock.start()
                 self.update_level()
                 self.meter.start()
-        if (self.mode == 'dictate' and not self.ready and b'\n' in self.output
-                and self.output.split(b'\n', 1)[0].rstrip(b'\r') == b'READY'):
-            self.ready = True
-            self.listening.emit()
+        while self.mode == 'dictate' and b'\n' in self.output:
+            line, _, self.output = self.output.partition(b'\n')
+            message, _, data = line.strip().partition(b' ')
+            if message == b'READY' and not self.ready:
+                self.ready = True
+                self.listening.emit()
+            elif message == b'LEVEL' and data.isdigit() and len(data) <= 3:
+                self.level_changed.emit(min(1.0, int(data) / 100))
+            elif message == b'TEXT':
+                self.dictation_text = data.decode('utf-8', errors='replace').strip()
 
     def update_level(self):
+        if self.microphone is not None:
+            try:
+                level = self.microphone.level()
+            except (OSError, ValueError) as error:
+                self.cloud_error(str(error))
+                return
+            if level is not None:
+                self.level_changed.emit(level)
+            return
         index = self.meter_clock.elapsed() // self.meter.interval()
         if 0 <= index < len(self.levels):
             self.level_changed.emit(self.levels[index] / 255)
@@ -319,7 +357,7 @@ class AssistantVoice(QObject):
             self.stop_meter()
 
     def stop_meter(self):
-        if self.meter.isActive() or self.levels:
+        if self.meter.isActive() or self.levels or self.mode == 'dictate':
             self.meter.stop()
             self.levels = b''
             self.level_changed.emit(0.0)
@@ -346,9 +384,8 @@ class AssistantVoice(QObject):
         self.read_route = None
         self.read_total = 0
         if mode == 'dictate':
-            transcript = self.output.decode('utf-8', errors='replace').partition('\n')[2].strip()
-            if transcript:
-                self.transcript.emit(transcript)
+            if self.dictation_text:
+                self.transcript.emit(self.dictation_text)
             else:
                 self.failed.emit('No se detectó una frase. Podés reintentar o escribir.')
         else:

@@ -1,5 +1,6 @@
 """Bounded Windows microphone capture and asynchronous audio requests."""
 import ctypes
+from collections import deque
 from ctypes import wintypes
 from io import BytesIO
 import json
@@ -19,6 +20,9 @@ RECORD_SECONDS = 20
 SAMPLE_RATE = 16_000
 MAX_AUDIO = 12_000_000
 MAX_TRANSCRIPT = 6000
+MIC_BLOCK_BYTES = SAMPLE_RATE * 2 * 80 // 1000
+MIC_BUFFER_COUNT = 8
+WAVE_HEADER_DONE = 1
 
 
 class WaveFormat(ctypes.Structure):
@@ -64,31 +68,71 @@ class Microphone:
         for name in ('waveInStart', 'waveInReset', 'waveInClose'):
             getattr(self.api, name).argtypes = (ctypes.c_void_p,)
         self.device = ctypes.c_void_p()
-        self.samples = ctypes.create_string_buffer(SAMPLE_RATE * 2 * RECORD_SECONDS)
-        self.header = WaveHeader(ctypes.cast(self.samples, ctypes.c_void_p), len(self.samples))
+        self.samples = bytearray()
+        self.buffers = []
+        self.queued = deque()
         audio_format = WaveFormat(1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16, 0)
         if self.api.waveInOpen(ctypes.byref(self.device), 0xffffffff, ctypes.byref(audio_format), 0, 0, 0):
             raise ValueError('No se pudo abrir el micrófono predeterminado. Revisá el dispositivo y sus permisos.')
-        self.prepared = False
-        if not self.api.waveInPrepareHeader(self.device, ctypes.byref(self.header), ctypes.sizeof(self.header)):
-            self.prepared = True
-            if (not self.api.waveInAddBuffer(self.device, ctypes.byref(self.header), ctypes.sizeof(self.header))
-                    and not self.api.waveInStart(self.device)):
-                return
-        self.finish(discard=True)
-        raise ValueError('No se pudo iniciar la captura del micrófono.')
+        try:
+            for _ in range(MIC_BUFFER_COUNT):
+                block = ctypes.create_string_buffer(MIC_BLOCK_BYTES)
+                header = WaveHeader(ctypes.cast(block, ctypes.c_void_p), len(block))
+                if self.api.waveInPrepareHeader(self.device, ctypes.byref(header), ctypes.sizeof(header)):
+                    raise ValueError('No se pudo preparar la captura del micrófono.')
+                self.buffers.append((header, block))
+                self.enqueue(header, block)
+            if self.api.waveInStart(self.device):
+                raise ValueError('No se pudo iniciar la captura del micrófono.')
+        except (OSError, ValueError):
+            self.finish(discard=True)
+            raise
+
+    def enqueue(self, header, block):
+        if self.api.waveInAddBuffer(self.device, ctypes.byref(header), ctypes.sizeof(header)):
+            raise ValueError('Se interrumpió la captura del micrófono.')
+        self.queued.append((header, block))
+
+    def collect(self, *, recording):
+        latest = b''
+        remaining = SAMPLE_RATE * 2 * RECORD_SECONDS - len(self.samples)
+        # The driver owns queued blocks until WHDR_DONE. Keep their order
+        # when collecting both full blocks and the final partial one.
+        while self.queued and self.queued[0][0].flags & WAVE_HEADER_DONE:
+            header, block = self.queued.popleft()
+            size = min(header.recorded, len(block), remaining) & ~1
+            if size:
+                latest = block[:size]
+                self.samples.extend(latest)
+                remaining -= size
+            if recording and remaining > 0:
+                self.enqueue(header, block)
+        return latest
+
+    def level(self):
+        samples = self.collect(recording=True)
+        if not samples:
+            return None
+        peak = max(abs(int.from_bytes(samples[offset:offset + 2], 'little', signed=True))
+                   for offset in range(0, len(samples), 10))
+        return min(1.0, (peak / 32768) ** .5 * 1.25)
 
     def finish(self, *, discard=False):
         if not self.device:
             return b''
-        # Reset returns the queued buffer, including samples captured so far.
         self.api.waveInReset(self.device)
-        if self.prepared:
-            self.api.waveInUnprepareHeader(self.device, ctypes.byref(self.header), ctypes.sizeof(self.header))
+        if not discard:
+            self.collect(recording=False)
+        for header, _ in self.buffers:
+            self.api.waveInUnprepareHeader(self.device, ctypes.byref(header), ctypes.sizeof(header))
         self.api.waveInClose(self.device)
         self.device = None
-        size = min(self.header.recorded, len(self.samples)) & ~1
-        return pcm_wave(self.samples[:size], SAMPLE_RATE) if size and not discard else b''
+        self.buffers.clear()
+        self.queued.clear()
+        try:
+            return pcm_wave(self.samples, SAMPLE_RATE) if self.samples and not discard else b''
+        finally:
+            self.samples.clear()
 
 
 def audio_token(settings, route, changes=None):

@@ -5,6 +5,7 @@ import importlib.util
 from itertools import product
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -1048,6 +1049,97 @@ assert pixels.pixelColor(round((effect.width() - 16) * scale), round(effect.heig
 classic.close()
 app.setProperty('ciceronUIVersion', None)
 
+from assistant_quick import QuickAssistant
+
+
+class VoiceOpening(QuickAssistant):
+    shows = hides = 0
+
+    def showEvent(self, event):
+        self.shows += 1
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.hides += 1
+        super().hideEvent(event)
+
+
+previous_capture = app.property('captureMode')
+app.setProperty('captureMode', True)
+try:
+    with TemporaryDirectory() as temporary:
+        voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json', lambda: None)
+        voice.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        voice.open_at_cursor(shortcut=True)
+        wait_for_opening(lambda: voice.windowOpacity() > .98 and not voice.fade.running)
+        assert voice.shows == 1 and voice.hides == 0
+        geometry = voice.geometry()
+        voice.set_status('Escuchando…', 'Vos')
+        voice.set_voice_transcript('Una consulta de prueba')
+        voice.set_status('Respondiendo…', 'Asistente')
+        voice.voice_caption.setPlainText('Respuesta breve.')
+        app.processEvents()
+        assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
+
+        # A known color boundary must actually move through the lens.
+        layer = voice.material
+        layer.setGeometry(voice.rect())
+        layer.lower()
+        layer.show()
+        app.processEvents()
+        sphere, caption = voice.voice_material_regions()
+        assert sphere.width() == sphere.height() == voice.speaking_orb.SIZE
+        assert sphere.bottom() <= caption.top() and voice.rect().contains(caption.toRect())
+        center = sphere.center().toPoint()
+        source = QImage(voice.width(), voice.height(), QImage.Format.Format_RGBA8888)
+        source.fill(QColor('#e85136'))
+        painter = QPainter(source)
+        painter.fillRect(center.x() + 22, 0, source.width(), source.height(), QColor('#167dbe'))
+        painter.fillRect(center.x() + 71, 0, source.width(), source.height(), QColor('#1bd477'))
+        for y in range(int(caption.top()), source.height(), 2):
+            painter.fillRect(0, y, source.width(), 1, QColor('white'))
+            painter.fillRect(0, y + 1, source.width(), 1, QColor('black'))
+        painter.end()
+        layer.set_frame(source)
+        voice.set_live(True)
+        frame = layer.grabFramebuffer()
+        scale = frame.width() / voice.width()
+        probe = QPoint(round((center.x() + 28) * scale), round(center.y() * scale))
+        assert source.pixelColor(center + QPoint(28, 0)).red() < 30
+        assert frame.pixelColor(probe).red() > 140, frame.pixelColor(probe).name()
+        assert frame.pixelColor(4, 4).alpha() == 0
+        blurred = [frame.pixelColor(round(caption.center().x() * scale),
+                                    round((caption.center().y() + offset) * scale)) for offset in range(-4, 5)]
+        assert all(pixel.alpha() > 180 and 30 < pixel.red() < 220 for pixel in blurred)
+        assert max(pixel.red() for pixel in blurred) - min(pixel.red() for pixel in blurred) < 20
+        orb = voice.speaking_orb
+        assert layer.capture_interval() == 40
+        orb.set_active(True)
+        voice.voice.level_changed.emit(.9)
+        QTest.qWait(68)
+        assert orb.level > .4
+        assert layer.grabFramebuffer() != frame
+        orb.pressed.emit()
+        assert orb.wave >= 0 and voice.voice_waving
+        assert voice.voice_material_regions()[0].width() == orb.WAVE_SIZE
+        assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
+        outer = QPoint(round((center.x() + 74) * scale), round(center.y() * scale))
+        assert frame.pixelColor(outer).alpha() == 0
+        orb.wave = .50
+        ripple = layer.grabFramebuffer().pixelColor(outer)
+        assert ripple.alpha() > 70 and ripple.blue() > 145, ripple.name()
+        orb.set_active(False)
+        wait_for_opening(lambda: orb.wave < 0 and not orb.timer.isActive())
+        assert voice.voice_material_regions()[0] == sphere and not voice.voice_waving
+        assert layer.grabFramebuffer().pixelColor(outer).alpha() == 0
+        voice.open_at_cursor()
+        assert voice.isVisible() and not voice.compact_voice and voice.shows == 1 and voice.hides == 0
+        voice.close()
+        assert voice.hides == 1
+finally:
+    app.setProperty('captureMode', previous_capture)
+
 print('Extensión en Win32: superficie fija y material continuo en V1, V2, V3 y V4.')
 print('Captura: exclusión de flecha, visibilidad de barra y panel, y preferencia de Timer verificadas en Win32.')
+print('Asistente en Win32: apertura única y geometría estable durante el turno de voz.')
 print(f'Vidrio: contraste mínimo {minimum:.2f}:1 en claro y oscuro contra blanco y negro.')

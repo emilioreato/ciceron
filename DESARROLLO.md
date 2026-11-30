@@ -110,4 +110,8 @@ Conserva esta garantía al optimizar el arranque. La ventana anterior, las muest
 
 El panel acoplado solicita su captura con la ventana invisible mientras Qt prepara OpenGL. Si Windows ajusta la geometría al mostrar la ventana, se descarta la muestra de las coordenadas anteriores. El despliegue se acorta cuando la preparación ya ha consumido parte del tiempo de apertura.
 
+El asistente incorpora su capa OpenGL antes de mostrar la ventana por primera vez. Si se agrega sobre un diálogo ya visible, Qt puede recrear el HWND y emitir una secuencia de cierre y reapertura que cancela el dictado. La vista de voz conserva sus dimensiones y presenta la captura confirmada mediante un único fundido. La transcripción, la respuesta y el paso a revisión ocurren en esa misma ventana.
+
+La onda y la deformación por audio reutilizan la última textura del escritorio. La vista de voz pide un recorte cada 40 ms después de confirmar el primer fotograma, y anima el shader con su propio temporizador mientras hay voz u onda. El fondo de los subtítulos usa un Gaussian blur de cinco muestras sin borde refractivo. Conserva la separación entre la cadencia de captura y la de animación para que las pulsaciones y la llegada de texto no fuercen nuevas capturas.
+
 Al desplegar la barra, el vidrio aparece con su ancho completo desde el primer fotograma visible. Así el borde izquierdo conserva su posición mientras sube la opacidad. Si la captura tarda, la flecha sigue visible y la primera imagen válida se conserva hasta terminar el fundido.

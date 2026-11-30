@@ -305,6 +305,54 @@ def check_connection_setup(quick, directory):
     dialog.deleteLater()
 
 
+def check_mouse_shortcuts(center):
+    from assistant_access import AssistantMouse, XBUTTON_DOWN, XBUTTON_UP
+
+    mouse = AssistantMouse()
+    mouse.configure('ctrl', 'shift')
+    held = set()
+    dispatch = Mock(return_value=True)
+    with patch('assistant_access.pressed_modifier', return_value=None):
+        assert not mouse.accept(XBUTTON_DOWN, 1, held, dispatch)
+        assert not mouse.accept(XBUTTON_UP, 1, held, dispatch)
+    with patch('assistant_access.pressed_modifier', return_value='ctrl'):
+        assert not mouse.accept(XBUTTON_DOWN, 2, held, dispatch)
+        assert mouse.accept(XBUTTON_DOWN, 1, held, dispatch)
+        assert mouse.accept(XBUTTON_DOWN, 1, held, dispatch)
+    dispatch.assert_called_once_with(1, mouse.state[0])
+    with patch('assistant_access.pressed_modifier', return_value=None):
+        assert mouse.accept(XBUTTON_UP, 1, held, dispatch)
+        assert not mouse.accept(XBUTTON_UP, 1, held, dispatch)
+    with patch('assistant_access.pressed_modifier', return_value='shift'):
+        assert mouse.accept(XBUTTON_DOWN, 2, held, dispatch)
+        mouse.configure('off', 'off')
+        assert mouse.accept(XBUTTON_UP, 2, held, dispatch)
+        assert not mouse.accept(XBUTTON_DOWN, 2, held, dispatch)
+
+    access = center.assistant_access
+    controls = center.assistant_mouse_controls
+    assert access.mouse.bindings == ('ctrl', 'ctrl')
+    controls[0].setCurrentIndex(controls[0].findData('shift'))
+    controls[1].setCurrentIndex(controls[1].findData('off'))
+    assert access.mouse.bindings == ('shift', 'off')
+    from assistant_access import AssistantAccess
+    message = wintypes.MSG()
+    message.hWnd = 123
+    message.message = AssistantMouse.MESSAGE
+    message.wParam = 1
+    message.lParam = access.mouse.state[0]
+    with patch.object(access, 'receiver', Mock(winId=Mock(return_value=123))), \
+            patch.object(access, 'open_assistant') as opened:
+        assert access.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)) == (True, 0)
+        opened.assert_called_once_with(shortcut=True)
+        access.cancel_pending()
+        access.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message))
+        assert opened.call_count == 1
+    for control in controls:
+        control.setCurrentIndex(control.findData('ctrl'))
+    access.last_shortcut.invalidate()
+
+
 def check_daily_flow(quick, access, dock_button, directory):
     from assistant_connection import Provider
     from assistant_context import CONTEXT_LIMIT
@@ -396,13 +444,15 @@ def check_daily_flow(quick, access, dock_button, directory):
         assert quick.isVisible()
         voice.assert_called_once_with('dictate', settings=quick.connections)
         assert quick.compact_voice
-        orb_center = quick.speaking_orb.mapToGlobal(quick.speaking_orb.rect().center())
-        assert abs(orb_center.x() - quick.screen().availableGeometry().center().x()) <= 2
-        assert abs(orb_center.y() - quick.screen().availableGeometry().center().y()) <= 2
+        area = quick.screen().availableGeometry()
+        assert abs(quick.geometry().center().x() - area.center().x()) <= 2
+        assert quick.y() == area.top() + quick.VOICE_TOP
+        assert quick.size() == quick.VOICE_SIZE
         assert not quick.mask().contains(quick.rect().topLeft())
         sphere, caption = quick.voice_material_regions()
-        assert not sphere.isEmpty() and sphere.bottom() < caption.top()
-    from gpu_lens import CLEAR_MODE_GAUSSIAN_BACKGROUND, CLEAR_MODE_LIQUID_GLASS
+        assert not sphere.isEmpty() and sphere.bottom() <= caption.top()
+        assert abs(sphere.center().x() - caption.center().x()) <= 1
+    from gpu_lens import CLEAR_MODE_ASSISTANT_CAPTION, CLEAR_MODE_ASSISTANT_DROP
     from window_glass import draw_clear_material
     layer = Mock()
     layer.parentWidget.return_value = quick
@@ -412,7 +462,7 @@ def check_daily_flow(quick, access, dock_button, directory):
         draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
                             (quick.width(), quick.height()), 18, controls=False)
         assert [x.kwargs['clear_mode'] for x in optic.call_args_list] == [
-            CLEAR_MODE_LIQUID_GLASS, CLEAR_MODE_GAUSSIAN_BACKGROUND]
+            CLEAR_MODE_ASSISTANT_DROP, CLEAR_MODE_ASSISTANT_CAPTION]
     quick.hide()
     access.last_shortcut.invalidate()
     with patch.object(quick.voice, 'start') as voice:
@@ -441,11 +491,14 @@ def check_daily_flow(quick, access, dock_button, directory):
     quick.provider = provider
     quick.set_voice_view(True)
     quick.direct_voice = True
+    bounds = quick.geometry()
     with patch.object(quick.connection, 'send') as send:
         quick.received_transcript('Qué día es hoy')
         assert send.call_args.args[1] == 'Qué día es hoy' and send.call_args.kwargs['spoken']
         assert not send.call_args.args[2]
         assert 'tres frases cortas' in provider.payload('Pregunta', '', [], spoken=True)['messages'][0]['content']
+    assert quick.voice_transcript.text() == 'Vos · Qué día es hoy'
+    assert quick.compact_voice and quick.geometry() == bounds
     with patch.object(quick.voice, 'start', return_value=True) as voice:
         quick.append_answer('Es domingo. ')
         assert quick.voice_caption.toPlainText() == 'Es domingo. '
@@ -465,17 +518,51 @@ def check_daily_flow(quick, access, dock_button, directory):
     with patch.object(quick.connection, 'send') as send:
         quick.received_transcript('Revisá esto')
         send.assert_not_called()
-    assert not quick.compact_voice and quick.session.clipboard
+    assert quick.compact_voice and quick.session.clipboard
+    assert quick.speaking_orb.accessibleName() == 'Revisar antes de enviar' and quick.isVisible()
+    assert quick.voice_transcript.text() == 'Vos · Revisá esto'
+    quick.speaking_orb.click()
+    assert not quick.compact_voice and quick.isVisible()
     quick.set_context('')
 
 
 def check_recovery(center, quick, directory):
-    from assistant_audio import pcm_wave, usable_wav
+    from assistant_audio import MIC_BLOCK_BYTES, Microphone, pcm_wave, usable_wav
     from assistant_context import ContextFile
     from assistant_settings import AssistantSettings, AudioRoute
 
     audio = pcm_wave(bytes(3200), 16_000)
     assert usable_wav(audio) and not usable_wav(audio[:-2]) and not usable_wav(b'RIFF1234WAVE')
+
+    def open_device(device, *_):
+        device._obj.value = 1
+        return 0
+
+    def enqueue(_device, pointer, _size):
+        pointer._obj.flags = 0
+        pointer._obj.recorded = 0
+        return 0
+
+    def complete_block(header, block, samples):
+        block[:len(samples)] = samples
+        header.recorded = len(samples)
+        header.flags = 1
+
+    with patch('assistant_audio.ctypes.WinDLL') as winmm:
+        api = winmm.return_value
+        api.waveInOpen.side_effect = open_device
+        api.waveInPrepareHeader.return_value = api.waveInStart.return_value = 0
+        api.waveInAddBuffer.side_effect = enqueue
+        microphone = Microphone()
+        assert microphone.level() is None
+        first = b'\x00\x40' * (MIC_BLOCK_BYTES // 2)
+        tail = b'\x00\x20' * 64
+        complete_block(*microphone.queued[0], first)
+        assert .8 < microphone.level() < 1 and microphone.level() is None
+        api.waveInReset.side_effect = lambda _: complete_block(*microphone.queued[0], tail)
+        assert microphone.finish() == pcm_wave(first + tail, 16_000)
+        assert api.waveInUnprepareHeader.call_count == api.waveInPrepareHeader.call_count
+        assert not microphone.device and not microphone.queued and not microphone.samples
     path = directory / 'lentitud.txt'
     path.write_text('Información que llegó tarde.', encoding='utf-8')
     with patch.object(QThreadPool, 'globalInstance') as pool:
@@ -494,6 +581,10 @@ def check_recovery(center, quick, directory):
     with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba'}), patch('assistant_voice.Microphone') as capture:
         quick.dictate()
         assert quick.voice.microphone is not None
+        levels = QSignalSpy(quick.voice.level_changed)
+        capture.return_value.level.return_value = .43
+        quick.voice.update_level()
+        assert levels.at(levels.count() - 1) == [.43]
         center.assistant_access.hotkey_timer.start()
         center.prepare_for_power_transition()
         QApplication.processEvents()
@@ -506,6 +597,14 @@ def check_recovery(center, quick, directory):
     quick.open_at_cursor()
     with patch.object(quick.voice.process, 'start'):
         assert quick.voice.start('dictate')
+        levels = QSignalSpy(quick.voice.level_changed)
+        input_blocks = [b'READY\r\nLEV', b'EL 48\r\nTEXT Hola', b' mundo\r\n']
+        with patch.object(quick.voice.process, 'readAllStandardOutput', side_effect=input_blocks):
+            quick.voice.read_output()
+            quick.voice.read_output()
+            quick.voice.read_output()
+        assert quick.voice.ready and quick.voice.dictation_text == 'Hola mundo'
+        assert levels.count() == 1 and levels.at(0) == [.48]
         quick.update_controls()
         quick.stop()
         assert quick.voice.busy and not quick.dictate_button.isEnabled()
@@ -534,6 +633,7 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
                   if control.accessibleName() == 'Activar el asistente local')
     option.setChecked(True)
     assert center.assistant_access.active
+    check_mouse_shortcuts(center)
     dock_button = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Asistente')
     assert center.dock.entries.index(dock_button) < center.dock.primary_count
     assert 'assistant_ui' not in sys.modules

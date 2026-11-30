@@ -4,22 +4,24 @@ La versión actual vive en Cicerón. Las decisiones de producto y los próximos 
 
 ## Primera integración · 29 de noviembre de 2026
 
-Activá **Ajustes → Experimental → Asistente de Cicerón**. El icono **Asistente** aparece entre los accesos principales de la barra de Cicerón. Un clic abre la esfera de voz y empieza el dictado. El menú de clic derecho ofrece **Escribir** y **Consultar el portapapeles**. Desde **General → Asistente** también podés abrir el compositor.
+Activá **Ajustes → Asistente**. El icono **Asistente** aparece entre los accesos principales de la barra de Cicerón. Un clic abre la esfera de voz y empieza el dictado. El menú de clic derecho ofrece **Escribir** y **Consultar el portapapeles**. Desde **General → Asistente** también podés abrir el compositor.
+
+En **Ajustes → Asistente**, los botones laterales **Atrás** y **Adelante** pueden usar **Control**, **Shift** o quedar desactivados por separado. De forma inicial, **Control + Atrás** abre o termina el dictado remoto y **Control + Adelante** abre el editor. Los botones pulsados solos siguen funcionando como navegación. Los gestos se configuran para el botón lateral físico, con independencia de dónde esté el puntero. **Ctrl+Shift+Espacio** también abre la voz si Windows pudo registrar el atajo.
 
 | Si quiero… | Recorrido |
 | --- | --- |
-| Preguntar por voz | Pulsá el icono de la barra o **Ctrl+Shift+Espacio**. En el centro del monitor aparece una esfera con los subtítulos debajo. Con dictado remoto, repetí el gesto o pulsá **Terminar**. Windows local termina al reconocer la frase. Si hay un borrador o fuentes preparados, el compositor los presenta antes de enviar. |
-| Escribir una consulta | Elegí **Escribir** en el menú del icono, en la vista de voz o entrá desde **General → Asistente**. Pulsá **Enter** para enviar o **Shift+Enter** para agregar una línea. |
-| Escuchar mientras sigo trabajando | Pulsá **Leer en voz alta** después de recibir una respuesta o activá **Leer las respuestas al llegar** en **Conversación** para toda la sesión. |
+| Preguntar por voz | Pulsá el icono de la barra, **Ctrl+Atrás** o **Ctrl+Shift+Espacio**. La gota aparece arriba, al centro. Con dictado remoto, repetí el gesto o tocá la gota para terminar. Windows local termina al reconocer la frase. Si hay un borrador o fuentes preparadas, la gota abre el texto para que lo revises antes de enviarlo. |
+| Escribir una consulta | Usá **Ctrl+Adelante**, elegí **Escribir** en el menú del icono o entrá desde **General → Asistente**. Pulsá **Enter** para enviar o **Shift+Enter** para agregar una línea. |
+| Escuchar mientras sigo trabajando | Pulsá **Leer en voz alta** después de recibir una respuesta o activá **Leer las respuestas al llegar** en **⋯** para toda la sesión. |
 | Leer una explicación larga | Pedí el detalle en tu pregunta si te hace falta. El modelo ajusta la extensión al pedido. **Ampliar** permite ganar espacio y podés ocultar el panel mientras llega la respuesta. |
 | Consultar lo que tengo abierto | Copiá la selección en la aplicación de origen y usá **Consultar el portapapeles** en el menú del icono, o **Ctrl+Shift+V** dentro del asistente. |
-| Consultar varios documentos | Arrastrá archivos de texto al panel o elegí **Contexto → Añadir archivos de texto…**. Preguntá sobre ellos y, si querés comprobar lo que se enviará, abrí **Revisar y quitar fuentes…**. |
+| Consultar varios documentos | Arrastrá archivos de texto al panel o elegí **+ → Añadir archivos de texto…**. Preguntá sobre ellos y, si querés comprobar lo que se enviará, abrí **Revisar y quitar fuentes…**. |
 
 **Escape** detiene la operación activa. Una segunda pulsación oculta el panel. Si ocultás el panel mientras se genera texto, la respuesta sigue llegando y queda disponible cuando volvés. Ocultarlo durante el dictado o la lectura detiene el audio. La lectura automática requiere que el panel esté visible cuando llega la respuesta.
 
-El recorrido de voz usa turnos de dictado y síntesis. El texto se actualiza conforme llegan los fragmentos del proveedor y la lectura puede empezar cuando llega la primera frase completa. Si el proveedor entrega todo en un solo bloque, la lectura empieza en ese momento. La tarjeta usa el material Gaussian blur existente y conserva una superficie opaca cuando la captura queda deshabilitada.
+El recorrido de voz usa turnos de dictado y síntesis. El texto se actualiza conforme llegan los fragmentos del proveedor y la lectura puede empezar cuando llega la primera frase completa. Si el proveedor entrega todo en un solo bloque, la lectura empieza en ese momento.
 
-La esfera refracta el fondo con Liquid Glass. Su superficie y sus ondas se mueven durante la consulta y reaccionan a la amplitud de la voz sintetizada. El Gaussian blur se aplica a los subtítulos. La animación se detiene cuando la esfera queda inactiva o se oculta.
+El vidrio toma el recorte real del escritorio y curva las líneas debajo de la gota. La voz del micrófono y la lectura de la respuesta modulan su contorno. Al tocarla sale una onda breve que dobla el fondo alrededor de la gota. Debajo, el indicador de escucha se amplía para mostrar la pregunta dictada y la respuesta sobre un Gaussian blur sin borde refractivo. El menú de clic derecho de la gota permite abrir la conversación u ocultarla. Si falla la captura, la gota conserva su control de voz con un fondo neutro. La animación descansa al terminar la onda y la voz, o al ocultarse.
 
 ### Contexto de cada pregunta
 
@@ -31,7 +33,7 @@ El panel conserva los intercambios completos de la sesión, incluso al cerrarlo 
 
 ### Elegir el modelo de texto y la voz
 
-Abrí **Conexiones** en el panel del asistente. Elegí los servicios en las pestañas **Texto**, **Dictado** y **Lectura**. En **Claves API**, pegá la clave de cada servicio que vayas a usar y pulsá **Guardar**. Cada proveedor comparte su clave entre las funciones que admite. Los modelos y las voces se pueden cambiar desde la pestaña correspondiente.
+Abrí **⋯ → Conexiones** en el editor. Elegí los servicios en las pestañas **Texto**, **Dictado** y **Lectura**. En **Claves API**, pegá la clave de cada servicio que vayas a usar y pulsá **Guardar**. Cada proveedor comparte su clave entre las funciones que admite. Los modelos y las voces se pueden cambiar desde la pestaña correspondiente.
 
 **OpenAI económico** prepara Luna para responder, `gpt-transcribe` para dictar y la voz local de Windows. Pegá la clave en el campo enfocado y guardá. Para el acceso rápido de voz, Luna recibe un límite de 192 tokens de salida y usa el nivel de razonamiento `none`. La lectura local usa una voz en español de Windows cuando está disponible. [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe)
 
