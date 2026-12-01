@@ -13,6 +13,18 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 1 de diciembre de 2026 · Ritmo e interrupción de la voz
+
+Las pausas breves podían cerrar una frase mientras la persona todavía estaba pensando. El dictado rápido espera 1,2 segundos de silencio y la voz en directo baja a 0,9×. Repetir el atajo durante una respuesta la detiene. La próxima pulsación abre otro turno. Las órdenes de parada se reconocen en Windows con una lista local durante la respuesta. [Recorridos del asistente](asistente-ia.md)
+
+### 1 de diciembre de 2026 · Escritura y voz en la misma conversación
+
+Pulsar los subtítulos da foco al campo de escritura. El borrador puede crecer con el texto y quedar listo mientras llega la respuesta anterior. El botón de detener ocupa el lugar de Enviar mientras hay una acción en curso. Se redujeron los iconos y se suavizaron los bordes para dar más espacio al texto. [Recorridos del asistente](asistente-ia.md)
+
+### 1 de diciembre de 2026 · Checkpoint de la barra de escritura
+
+Se conserva el diseño de la revisión [`2c1cc34`](https://github.com/emilioreato/ciceron/commit/2c1cc342495a1ccb52c72bde335586bcf8c995bd), donde Añadir y Enviar quedan reducidos a iconos. La etiqueta local `checkpoint/asistente-barra-2026-12-01` permite recuperar ese punto. El siguiente ajuste centra el texto en el campo y amplía la barra de voz de 292 a 336 px para mostrar más subtítulos con un peso normal y un fundido en el borde de desborde.
+
 ### 1 de diciembre de 2026 · Corrección de la barra de voz
 
 La cápsula flotante de 368 px daba demasiado peso a los subtítulos. La barra vuelve al borde superior con 264 px de ancho, texto blanco seminegrita y un desenfoque que se disuelve hacia la base y los lados. La esfera recupera su onda e iconos originales. El volumen modula suavemente su refracción interior. Un punto rojo da acceso a Conexiones si falta el proveedor. [Recorridos del asistente](asistente-ia.md)

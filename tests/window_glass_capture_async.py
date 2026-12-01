@@ -199,12 +199,13 @@ with (patch.dict(sys.modules, {'dxcam': SimpleNamespace(__factory=object())}),
         worker.thread.join(2)
 
 # Opening samples at identical coordinates must each read the current desktop.
-with patch('lens_capture.comtypes', None), patch('lens_capture.BackdropCapture') as source:
+with (patch('lens_capture.comtypes') as cold_com, patch('lens_capture.BackdropCapture') as source,
+      patch('lens_capture.cursor_near_glass', return_value=True)):
     light = QImage(5, 4, QImage.Format.Format_RGB32)
     dark = QImage(light.size(), light.format())
     light.fill(QColor('white'))
     dark.fill(QColor('black'))
-    source.return_value.capture_reduced.side_effect = [light, dark]
+    source.return_value.capture_reduced.side_effect = [light, dark, light]
     worker = DockBackdropCapture()
     try:
         for image in (light, dark):
@@ -215,6 +216,12 @@ with patch('lens_capture.comtypes', None), patch('lens_capture.BackdropCapture')
                    time.monotonic() < deadline):
                 time.sleep(.005)
             assert worker.opening_latest == (marker, ((bounds[0], image), (None, None)))
+        worker.submit(bounds)
+        deadline = time.monotonic() + 1
+        while worker.latest[0][1] is dark and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.latest[0][1] is light and worker.backend == 'gdi'
+        cold_com.CoInitialize.assert_not_called()
     finally:
         worker.close()
         worker.thread.join(2)
@@ -314,7 +321,8 @@ with (
         opening_source.submit.assert_not_called()
         dock.confirm_hover()
         dock.capture()
-        assert dock.progress == dock.transition_to == dock.glass_opacity() == 0
+        assert dock.progress == dock.transition_to == 1
+        assert dock.glass_opacity() == 0 and dock.layer.frame is None
         marker = opening_source.submit.call_args.kwargs['opening']
         opening_source.opening_latest = marker, (int(dock.winId()), bounds[0], actual)
         dock.capture()
@@ -356,10 +364,16 @@ with (
     dock.reset_to_handle()
     dock.hover_blocked = False
     dock.probe_hover()
+    dock.motion_enabled = True
     dock.confirm_hover()
     old = opening_source.submit.call_args.kwargs['opening']
+    with patch('edge_dock.time.monotonic', return_value=dock.transition_tick + .02):
+        dock.update_dock()
+    assert 0 < dock.progress < 1 and dock.glass_opacity() == 0 and dock.layer.frame is None
     cursor.pos.return_value = dock.mapToGlobal(QPoint(-20, -20))
-    dock.probe_hover()
+    dock.motion_enabled = False
+    with patch('edge_dock.time.monotonic', return_value=dock.leave_at + .01):
+        dock.update_dock()
     opening_source.opening_latest = old, (int(dock.winId()), bounds[0], light)
     dock.capture()
     assert dock.progress == 0 and dock.opening_glass is None
@@ -369,7 +383,7 @@ with (
     dock.layer.set_frame(light, bounds[0])
     with patch('edge_dock.time.monotonic', return_value=20.0) as clock:
         dock.reveal()
-        assert dock.transition_to == 0
+        assert dock.progress == dock.transition_to == 1 and dock.glass_opacity() == 0
         clock.return_value += dock.OPENING_CAPTURE_SECONDS + .01
         dock.capture()
         dock.capture()

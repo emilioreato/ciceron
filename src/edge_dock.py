@@ -1790,7 +1790,7 @@ class EdgeDock(QWidget):
             timer.stop()
         if self.panel is not None:
             self.panel.close()
-        self.panel_mouse_press.shutdown()
+        self.panel_mouse_press.stop()
         self.cancel_pending_panel(invalidate=False)
         self.stop_capture()
         self.layer.hide()
@@ -1858,7 +1858,8 @@ class EdgeDock(QWidget):
     def cancel_hover_opening(self):
         self.hover_timer.stop()
         opening = self.opening_glass
-        if opening is not None and opening.owner is self and opening.hover is not False:
+        if (opening is not None and opening.owner is self and
+                (opening.hover is None or (opening.hover and self.progress == self.transition_to == 0))):
             self.opening_glass = None
             self.capture_timer.stop()
             self.schedule_idle_capture()
@@ -1911,20 +1912,28 @@ class EdgeDock(QWidget):
         if self._shutting_down or not self.isVisible():
             return
         self.hover_timer.stop()
+        opening = self.opening_glass
+        if opening is not None and opening.owner is self and opening.hover is not None:
+            if not hover:
+                opening.hover = False
+            return
         if self.progress == self.transition_to == 0:
             if self.opening_glass is None:
                 self.prefetch_dock_glass()
             opening = self.opening_glass
             if opening is not None and opening.owner is self:
-                prefetched = opening.hover is None
-                if opening.hover is not False:
-                    opening.hover = hover
+                opening.hover = hover
                 if opening.ready:
+                    self.reset_opening_tone(self)
                     self.finish_opening_glass()
-                elif prefetched:
+                    self.reveal_now()
+                else:
                     # Prefetch warms the worker. Only sample once opening is confirmed.
                     opening.deadline = time.monotonic() + self.OPENING_CAPTURE_SECONDS
+                    self.reset_opening_tone(self)
+                    self.late_opening_frame = True
                     self.capture_timer.start(self.OPENING_POLL_MS)
+                    self.reveal_now()
                     self.capture()
                 return
             self.reset_opening_tone(self)
@@ -1936,7 +1945,7 @@ class EdgeDock(QWidget):
         self.glass_idle_timer.stop()
         self.leave_at = time.monotonic() + self.HIDE_DELAY
         self.update_dock()
-        if (self.transition_to > 0 and self.glass_enabled and not capture_mode() and
+        if (self.opening_glass is None and self.transition_to > 0 and self.glass_enabled and not capture_mode() and
                 not energy_saver_active()):
             self.prepare_layer()
         if (self.progress == 1.0 and self.glass_enabled and not capture_mode() and
@@ -1945,8 +1954,6 @@ class EdgeDock(QWidget):
 
     def update_dock(self):
         if self._shutting_down or not self.isVisible():
-            return
-        if self.opening_glass is not None and self.opening_glass.owner is self:
             return
         now = time.monotonic()
         pointer = QCursor.pos()
@@ -1963,7 +1970,10 @@ class EdgeDock(QWidget):
         if self.panel is not None and self.panel.dismiss_if_idle(now, pointer, over_dock):
             return
         self.update_apps_hover(now)
-        keep_open = capture_mode() and self.transition_to > 0
+        opening = self.opening_glass
+        dock_opening = opening is not None and opening.owner is self
+        keep_open = ((capture_mode() and self.transition_to > 0) or
+                     (dock_opening and opening.hover is False))
         group_open = self.apps_expand_mode == 'hover' and (self.apps_expanded or self.apps_animation.running)
         target = float(self.panel is not None or self.pending_panel is not None or now < self.leave_at
                        or keep_open or group_open)
@@ -1990,10 +2000,12 @@ class EdgeDock(QWidget):
             self.layout_icons()
             if self.glass_enabled and self.layer.isVisible():
                 self.layer.update()
-            if self.progress == 1.0 and self.glass_enabled and not capture_mode():
+            if self.progress == 1.0 and self.glass_enabled and not dock_opening and not capture_mode():
                 # Let the final frame of the reveal paint before resuming capture.
                 self.glass_timer.start(24)
         if self.progress == 0.0 and not target:
+            if dock_opening:
+                self.cancel_hover_opening()
             if previous > 0.0:
                 self.hover_blocked = self.pointer_over_dock()
             if self.set_apps_expanded(False) or self.apps_animation.running:
@@ -2017,7 +2029,7 @@ class EdgeDock(QWidget):
                 self.animation.setInterval(interval)
             if not self.animation.isActive():
                 self.animation.start(interval)
-        if (self.pending_panel is not None and self.progress > self.ICONS_VISIBLE_AT and
+        if (self.pending_panel is not None and not dock_opening and self.progress > self.ICONS_VISIBLE_AT and
                 not self.pending_open_timer.isActive()):
             self.pending_open_timer.start(0)
 
@@ -2061,7 +2073,8 @@ class EdgeDock(QWidget):
                 not self.isVisible()):
             self.clear_pending_panel()
             return
-        if self.progress <= self.ICONS_VISIBLE_AT:
+        if (self.progress <= self.ICONS_VISIBLE_AT or
+                (self.opening_glass is not None and self.opening_glass.owner is self)):
             return
         if self.panel is not None and self.panel.key == request[0]:
             self.clear_pending_panel()
@@ -2417,8 +2430,11 @@ class EdgeDock(QWidget):
         if self._shutting_down or not self.isVisible():
             return
         if opening.owner is self:
-            if opening.hover is False or (opening.hover is True and self.pointer_over_dock()):
-                self.reveal_now()
+            self.refresh_handle()
+            if opening.hover is False:
+                self.leave_at = time.monotonic() + self.HIDE_DELAY
+            if self.pending_panel is not None and self.progress > self.ICONS_VISIBLE_AT:
+                self.pending_open_timer.start(0)
         elif self.panel is opening.owner and not self.panel.closing:
             elapsed_ms = round((time.monotonic() - opening.started) * 1000)
             if not self.animate_panel(self.panel, opening=True, elapsed_ms=elapsed_ms):
@@ -2481,9 +2497,12 @@ class EdgeDock(QWidget):
     def nativeEvent(self, event_type, message):
         msg = wintypes.MSG.from_address(int(message))
         if msg.message == PanelMousePress.MESSAGE:
-            session, target = msg.lParam, msg.wParam
-            QTimer.singleShot(0, self, lambda: self.dismiss_outside_click(session, target))
-            return True, 0
+            press = self.panel_mouse_press.button_press(msg)
+            if press is not None:
+                session, target = press
+                QTimer.singleShot(0, self, lambda: self.dismiss_outside_click(session, target))
+            # Keep Qt's default WM_INPUT path for Windows message cleanup.
+            return False, 0
         if msg.message == 0x0218 and msg.wParam in (0x000A, 0x0012):
             QTimer.singleShot(0, self.prepare_layer)
         return super().nativeEvent(event_type, message)
@@ -2495,7 +2514,7 @@ class EdgeDock(QWidget):
 
     def dismiss_inactive_panel(self, session):
         # The dock deliberately does not take focus when clicked. Let the
-        # mouse hook decide outside clicks while the pointer is on the dock.
+        # raw mouse input decide outside clicks while the pointer is on the dock.
         if (QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
                 and not self.pointer_over_dock()):
             self.dismiss_outside_click(session, foreground_window())
@@ -2577,8 +2596,9 @@ class EdgeDock(QWidget):
                     return
                 if previous_key == key:
                     return
-            if (self.progress <= self.ICONS_VISIBLE_AT and
-                    (self.can_capture_opening() or (self.motion_enabled and not direct))):
+            if ((self.opening_glass is not None and self.opening_glass.owner is self) or
+                    (self.progress <= self.ICONS_VISIBLE_AT and
+                     (self.can_capture_opening() or (self.motion_enabled and not direct)))):
                 self.pending_panel = (key, factory, persistent)
                 self.pending_panel_generation = generation
                 self.reveal()

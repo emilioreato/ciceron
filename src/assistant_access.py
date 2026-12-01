@@ -136,6 +136,8 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.mouse = AssistantMouse()
         self.hotkey_timer = QTimer(singleShot=True, interval=0)
         self.hotkey_timer.timeout.connect(self.dispatch)
+        self.mouse_device_timer = QTimer(singleShot=True, interval=150)
+        self.mouse_device_timer.timeout.connect(self.refresh_mouse_device)
         self.last_shortcut = QElapsedTimer()
 
     def start(self):
@@ -161,18 +163,27 @@ class AssistantAccess(QAbstractNativeEventFilter):
 
     def configure_mouse(self, back, forward):
         self.mouse.configure(back, forward)
-        if (back, forward) == ('off', 'off') and self.mouse.thread is not None:
+        self.refresh_mouse_device(notify=False)
+
+    def refresh_mouse_device(self, *, notify=True):
+        bindings = self.mouse.bindings
+        enabled = self.receiver is not None and bindings != ('off', 'off') and has_auxiliary_buttons()
+        if enabled:
+            self.mouse.start(int(self.receiver.winId()))
+        elif self.mouse.thread is not None:
             self.mouse.stop()
             self.mouse = AssistantMouse(self.mouse.state[0])
+            self.mouse.configure(*bindings)
             self.mouse_available = None
-        elif self.receiver is not None and (back, forward) != ('off', 'off'):
-            self.mouse.start(int(self.receiver.winId()))
+        if notify and self.status_changed is not None:
+            self.status_changed()
 
     def stop(self):
         if not self.active:
             return
         self.active = False
         self.cancel_pending()
+        self.mouse_device_timer.stop()
         self.last_shortcut.invalidate()
         app = QApplication.instance()
         app.removeNativeEventFilter(self)
@@ -197,6 +208,8 @@ class AssistantAccess(QAbstractNativeEventFilter):
     def nativeEventFilter(self, event_type, address):
         if event_type in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
             message = wintypes.MSG.from_address(int(address))
+            if self.active and self.receiver is not None and message.message == 0x0219:  # WM_DEVICECHANGE
+                self.mouse_device_timer.start()
             if self.active and self.registered and message.message == 0x0312 and message.wParam == self.SHORTCUT_ID:
                 if not self.hotkey_timer.isActive():
                     self.hotkey_timer.start()

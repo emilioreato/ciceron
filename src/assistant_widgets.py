@@ -1,15 +1,13 @@
 """Controls for the assistant's compact subtitles and expanded conversation."""
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 
 class CaptionStrip(QAbstractButton):
-    HEIGHT = 44
-    RADIUS = HEIGHT / 2
-    INSET = 36
-    DETAIL_INSET = 54
-    TEXT_BOTTOM = 8
+    HEIGHT = 54
+    INSET = 57
+    DETAIL_INSET = 70
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -25,7 +23,7 @@ class CaptionStrip(QAbstractButton):
 
     def set_missing_provider(self, missing):
         self.detail.move(self.width() - self.DETAIL_INSET + 3,
-                         (self.height() - self.TEXT_BOTTOM - self.detail.height()) // 2)
+                         (self.height() - self.detail.height()) // 2)
         self.detail.setVisible(missing)
         self.detail.raise_()
 
@@ -38,12 +36,12 @@ class CaptionStrip(QAbstractButton):
         # A single closed contour also works as the native Windows input mask.
         path = QPainterPath()
         left, right, top, bottom = rect.left(), rect.right(), rect.top(), rect.bottom()
-        inset = rect.width() * .17
+        inset = rect.width() * .125
         path.moveTo(left, top)
         path.lineTo(right, top)
         path.lineTo(right - inset + 5, bottom - 4)
-        path.quadTo(right - inset, bottom, right - inset - 8, bottom)
-        path.lineTo(left + inset + 8, bottom)
+        path.quadTo(right - inset, bottom, right - inset - 13, bottom)
+        path.lineTo(left + inset + 13, bottom)
         path.quadTo(left + inset, bottom, left + inset - 5, bottom - 4)
         path.closeSubpath()
         return path
@@ -61,12 +59,15 @@ class CaptionStrip(QAbstractButton):
                 brush = QPainter(tint)
                 for y in range(self.height()):
                     depth = (y + .5) / self.height()
-                    margin = self.width() * .17 * depth
+                    margin = self.width() * .125 * depth
                     edge = QLinearGradient(margin, 0, self.width() - margin, 0)
-                    alpha = round(145 * (1 - depth ** 2))
-                    feather = 20 / (self.width() - 2 * margin)
-                    for stop, value in ((0, 0), (feather, alpha), (1 - feather, alpha), (1, 0)):
-                        edge.setColorAt(stop, QColor(22, 24, 28, value))
+                    bottom = max(0.0, (depth - .50) / .50)
+                    alpha = round(184 * (1 - bottom * bottom * (3 - 2 * bottom)))
+                    feather = .18 * self.width() / (self.width() - 2 * margin)
+                    for fraction, opacity in ((0, 0), (.25, .156), (.5, .5), (.75, .844), (1, 1)):
+                        color = QColor(22, 24, 28, round(alpha * opacity))
+                        edge.setColorAt(feather * fraction, color)
+                        edge.setColorAt(1 - feather * fraction, color)
                     brush.fillRect(QRectF(0, y, rect.width(), 1), edge)
                 brush.end()
                 self._tint_key, self._tint = key, tint
@@ -74,6 +75,80 @@ class CaptionStrip(QAbstractButton):
         if self.hasFocus() and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
             painter.setPen(QPen(QColor(255, 255, 255, 180), 1))
             painter.drawPath(self.outline(rect.adjusted(2, 1, -2, -2)))
+
+
+class CaptionText(QLabel):
+    INK = '#eceef2'
+    EDGE_MARGIN = 14
+    FADE_WIDTH = 30
+    TEXT_LIFT = 11
+
+    def __init__(self):
+        super().__init__()
+        self.keep_start = False
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setStyleSheet(f'color: {self.INK}; font-family: "Segoe UI Variable Text", "Segoe UI";'
+                           'font-size: 14px; font-weight: 450;')
+
+    def show_line(self, text, *, keep_start=False):
+        self.keep_start = keep_start
+        self.setText(text)
+        self.update()
+
+    def visible_words(self, metrics, width):
+        words = self.text().split()
+        ordered = words if self.keep_start else reversed(words)
+        line = ''
+        for word in ordered:
+            candidate = (f'{line} {word}' if self.keep_start else f'{word} {line}').strip()
+            if (len(candidate) > 512 or metrics.horizontalAdvance(candidate) > width
+                    or metrics.tightBoundingRect(candidate).width() > width):
+                return line or '…', True
+            line = candidate
+        return line, False
+
+    def paintEvent(self, event):
+        area = QRectF(self.rect()).adjusted(self.EDGE_MARGIN, 3, -self.EDGE_MARGIN, -3)
+        if not self.text() or area.isEmpty():
+            return
+        font = self.font()
+        if self.keep_start:
+            font.setPixelSize(12)
+        metrics = QFontMetricsF(font)
+        text, cropped = self.visible_words(metrics, area.width())
+        bounds = metrics.tightBoundingRect(text)
+        x = area.center().x() - bounds.center().x()
+        baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2 - self.TEXT_LIFT
+        painter = QPainter(self)
+        painter.setClipRect(area)
+        painter.setFont(font)
+        painter.setPen(QColor(self.INK))
+        if not cropped or text == '…':
+            painter.drawText(QPointF(x, baseline), text)
+            return
+
+        # Mask the rendered glyphs so the fade leaves the glass underneath intact.
+        dpr = self.devicePixelRatioF()
+        layer = QPixmap(self.size() * dpr)
+        layer.setDevicePixelRatio(dpr)
+        layer.fill(Qt.GlobalColor.transparent)
+        ink = QPainter(layer)
+        ink.setClipRect(area)
+        ink.setFont(font)
+        ink.setPen(QColor(self.INK))
+        ink.drawText(QPointF(x, baseline), text)
+        feather = min(self.FADE_WIDTH, bounds.width() / 2)
+        edge = QLinearGradient(x + bounds.left(), 0, x + bounds.right(), 0)
+        for progress, alpha in ((0, 0), (.25, 40), (.5, 128), (.75, 215), (1, 255)):
+            position = progress * feather / bounds.width()
+            edge.setColorAt(1 - position if self.keep_start else position, QColor(0, 0, 0, alpha))
+        edge.setColorAt(0 if self.keep_start else 1, Qt.GlobalColor.black)
+        ink.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        ink.fillRect(QRectF(self.rect()), edge)
+        ink.end()
+        painter.drawPixmap(0, 0, layer)
 
 
 def voice_symbol(name):
@@ -143,7 +218,7 @@ def voice_symbol(name):
         path.lineTo(8, 13.5)
     elif name == 'more':
         for x in (4, 8, 12):
-            path.addEllipse(QPointF(x, 8), .65, .65)
+            path.addEllipse(QPointF(x, 8), .82, .82)
     elif name == 'stop':
         path.addRoundedRect(QRectF(4, 4, 8, 8), 1.65, 1.65)
     else:
@@ -159,7 +234,8 @@ class ComposerButton(QPushButton):
     def __init__(self, symbol, parent=None):
         super().__init__(parent)
         self.symbol = symbol
-        size = 24 if symbol == 'connection' else 36
+        self.setProperty('assistantIcon', 'connection' if symbol == 'connection' else 'action')
+        size = 24 if symbol == 'connection' else 30
         self.setFixedSize(size, size)
         self.setAutoDefault(False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -170,7 +246,8 @@ class ComposerButton(QPushButton):
         painter.translate(QRectF(self.rect()).center())
         painter.setPen(Qt.PenStyle.NoPen)
         primary = self.symbol == 'send'
-        fill = QColor('#fafafa') if primary else QColor(255, 255, 255, 24 if self.symbol == 'add' else 0)
+        stop = self.symbol == 'stop'
+        fill = QColor('#e8eaf0') if primary else QColor(255, 255, 255, 21 if stop or self.symbol == 'add' else 0)
         if not self.isEnabled():
             painter.setOpacity(.45)
         if self.isDown():
@@ -180,20 +257,20 @@ class ComposerButton(QPushButton):
         if self.hasFocus() and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
             painter.setPen(QPen(QColor('#9ecaff'), 2))
         painter.setBrush(fill)
-        radius = self.width() / 2 - 2
+        radius = 11 if primary or stop or self.symbol == 'add' else self.width() / 2 - 2
         painter.drawEllipse(QPointF(), radius, radius)
         if self.symbol == 'connection':
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor('#ff6963'))
             painter.drawEllipse(QPointF(), 3.5, 3.5)
             return
-        painter.scale(1.35, 1.35)
+        painter.scale(1.0, 1.0)
         painter.translate(-8, -8)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor('#202124' if primary else '#fafafa'), 1.65,
+        painter.setPen(QPen(QColor('#25262b' if primary else '#e4e6ed'), 1.4,
                             Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        if self.symbol == 'more':
-            painter.fillPath(voice_symbol(self.symbol), QColor('white'))
+        if self.symbol == 'more' or stop:
+            painter.fillPath(voice_symbol(self.symbol), QColor('#e4e6ed'))
         else:
             painter.drawPath(voice_symbol(self.symbol))
 

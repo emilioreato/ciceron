@@ -1,5 +1,5 @@
 """El inicio automático y la reanudación no deben desplegar el centro."""
-from ctypes import addressof, wintypes
+from ctypes import addressof, sizeof, wintypes
 import importlib.machinery
 import importlib.util
 import os
@@ -166,29 +166,48 @@ with TemporaryDirectory() as temporary:
     panel = dock.panel
     press = wintypes.MSG()
     press.message = PanelMousePress.MESSAGE
-    press.wParam = 100
-    press.lParam = dock.panel_session - 1
-    with patch('edge_dock.window_belongs_to', side_effect=lambda target, owner: target == owner):
-        assert dock.nativeEvent(b'windows_generic_MSG', addressof(press)) == (True, 0)
+    press.hWnd = int(dock.winId())
+    press.wParam = 1  # RIM_INPUTSINK
+    registration = []
+
+    def register(device, count, size):
+        registration.append((device._obj.flags, device._obj.target))
+        return True
+
+    def dispatch():
+        assert dock.nativeEvent(b'windows_generic_MSG', addressof(press)) == (False, 0)
         app.processEvents()
+
+    with (patch('edge_dock.window_belongs_to', side_effect=lambda target, owner: target == owner),
+          patch('windows_glass.register_raw_input', side_effect=register),
+          patch('windows_glass.get_tick_count', return_value=1000),
+          patch('windows_glass.get_raw_input', return_value=sizeof(dock.panel_mouse_press.packet)) as read,
+          patch('windows_glass.window_at', return_value=100) as hit):
+        dock.panel_mouse_press.start(press.hWnd, dock.panel_session)
+        press.time = 999
+        dispatch()
+        read.assert_not_called()
         assert dock.panel is panel
-
-        press.lParam = dock.panel_session
+        press.time = 1001
+        for buttons in (0, 0x0400, 0x0002):  # Movement, wheel, button release.
+            dock.panel_mouse_press.packet.buttons = buttons
+            dispatch()
+            assert dock.panel is panel
+        hit.assert_not_called()
+        dock.panel_mouse_press.packet.buttons = 1
         for internal in (int(dock.winId()), int(panel.winId())):
-            press.wParam = internal
-            dock.nativeEvent(b'windows_generic_MSG', addressof(press))
-            app.processEvents()
+            hit.return_value = internal
+            dispatch()
             assert dock.panel is panel
 
-        press.wParam = 100
+        hit.return_value = 100
         with patch.object(dock, 'tray_geometry', return_value=QRect(QCursor.pos(), QCursor.pos())):
-            dock.nativeEvent(b'windows_generic_MSG', addressof(press))
-            app.processEvents()
+            dispatch()
             assert dock.panel is panel
-        dock.nativeEvent(b'windows_generic_MSG', addressof(press))
-        app.processEvents()
+        dispatch()
         assert dock.panel is None and dock.progress == 0.0 and dock.handle.isVisible()
         assert not controller.window.isVisible() and dock.panel_mouse_press.receiver is None
+        assert registration == [(0x100, press.hWnd), (1, None)]
 
     controller.open_center()
     QTest.qWait(300)

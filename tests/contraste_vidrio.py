@@ -3,6 +3,7 @@ from ctypes import POINTER, byref, sizeof, wintypes
 import importlib.machinery
 import importlib.util
 from itertools import product
+from math import floor
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -44,6 +45,18 @@ def luminance(color):
 def contrast(first, second):
     low, high = sorted((luminance(first), luminance(second)))
     return (high + .05) / (low + .05)
+
+
+def sample_rgba(image, point, scale):
+    # Framebuffer samples are at pixel centers, including on fractional-scale screens.
+    x, y = point.x() * scale - .5, point.y() * scale - .5
+    left, top = floor(x), floor(y)
+    dx, dy = x - left, y - top
+    pixels = [image.pixelColor(left + col, top + row).getRgb()
+              for row, col in product(range(2), repeat=2)]
+    weights = ((1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy)
+    return tuple(sum(value * weight for value, weight in zip(channel, weights))
+                 for channel in zip(*pixels))
 
 
 tone_sample = QImage(10, 10, QImage.Format.Format_RGB32)
@@ -833,6 +846,8 @@ privacy = CapturePrivacy(app)
 privacy.set_private(True)
 count = QWidget()
 count.setWindowTitle('Timer')
+# The capture check models a notification that does not take focus from the panel.
+count.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 count.show()
 app.processEvents()
 assert affinity(count) == 0x11
@@ -847,7 +862,7 @@ assert affinity(dock) == affinity(panel) == affinity(count) == 0
 assert dock.backdrop is None and not panel.capture_enabled
 count.close()
 dock.shutdown()
-assert dock.panel_mouse_press.thread is None and not dock.panel_mouse_press.retiring
+assert dock.panel_mouse_press.receiver is None
 
 
 class OpeningDesktop(QWidget):
@@ -910,7 +925,7 @@ with (
                 light, panel.dark, panel.layer.frame, dock.backdrop.error if dock.backdrop else None)
             assert panel.layer.glass_mix == 1
             assert not panel.layer.grabFramebuffer().isNull()
-            assert dock.panel_mouse_press.thread is not None
+            assert dock.panel_mouse_press.receiver == (int(dock.winId()), dock.panel_session)
             assert dock.panel_fold is None and panel.mask().isEmpty()
             # Each destination reopens from a fresh sample at its own bounds.
             with (patch.object(panel, 'close', wraps=panel.close) as close,
@@ -1140,17 +1155,21 @@ try:
         layer.lower()
         layer.show()
         app.processEvents()
+        assert layer.clear_program is not None and layer.program is None
         sphere, caption = voice.voice_material_regions()
         assert sphere.width() == sphere.height() == voice.speaking_orb.SIZE
         assert caption.bottom() < sphere.center().y() and voice.rect().contains(caption.toRect())
-        assert caption.top() == 0 and caption.height() == 44 and caption.width() == 292
+        assert caption.top() == 0 and caption.height() == 54 and caption.width() == 360
         assert sphere.center().y() == 126 and abs(sphere.center().x() - caption.center().x()) <= 1
         caption_label = voice.voice_caption.geometry()
         assert abs(caption_label.center().x() - voice.voice_info.rect().center().x()) <= 1
+        assert abs(caption_label.center().y() - voice.voice_info.rect().center().y()) <= 1
         assert caption_label.right() < voice.voice_info.detail.x()
         assert voice.mask().contains(caption.topLeft().toPoint())
         for y in range(1, 29):
-            assert all(voice.mask().contains(QPoint(x, y)) for x in range(int(caption.left()) + 32, int(caption.right()) - 32))
+            left = int(caption.left()) + caption_label.left()
+            right = int(caption.left()) + caption_label.right()
+            assert all(voice.mask().contains(QPoint(x, y)) for x in range(left, right + 1))
         assert not voice.mask().contains(QPoint(int(caption.left()) + 8, 34))
         assert voice.mask().contains(caption.center().toPoint())
         assert voice.voice_caption.text() == 'Respuesta breve. Por aquí.'
@@ -1160,9 +1179,9 @@ try:
         painter = QPainter(source)
         painter.fillRect(center.x() + 22, 0, source.width(), source.height(), QColor('#167dbe'))
         painter.fillRect(center.x() + 96, 0, source.width(), source.height(), QColor('#1bd477'))
-        for y in range(int(caption.top()), int(caption.bottom()), 2):
-            painter.fillRect(0, y, source.width(), 1, QColor('white'))
-            painter.fillRect(0, y + 1, source.width(), 1, QColor('black'))
+        for y in range(int(caption.top()), int(caption.bottom()), 6):
+            painter.fillRect(0, y, source.width(), 3, QColor('white'))
+            painter.fillRect(0, y + 3, source.width(), 3, QColor('black'))
         painter.end()
         layer.set_frame(source)
         voice.set_live(True)
@@ -1183,7 +1202,8 @@ try:
             tint_sample.fill(QColor(background))
             layer.set_frame(tint_sample)
             voice.voice_caption.ensurePolished()
-            assert voice.voice_caption.palette().color(QPalette.ColorRole.WindowText) == QColor('white')
+            caption_ink = QColor(voice.voice_caption.INK)
+            assert voice.voice_caption.font().weight() == 450
             glass = layer.grabFramebuffer()
             pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.center().y() * scale))
             rgb = pixel.getRgb()[:3]
@@ -1192,7 +1212,7 @@ try:
             shades.append(sum(rgb))
             composited = QColor(*(round(channel * pixel.alphaF() + wall * (1 - pixel.alphaF()))
                                   for channel, wall in zip(rgb, QColor(background).getRgb()[:3])))
-            assert contrast(QColor('white'), composited) >= 4.5, (background, composited.name())
+            assert contrast(caption_ink, composited) >= 4.5, (background, composited.name())
         assert shades[-1] > shades[0] + 60
         layer.set_frame(source)
         orb = voice.speaking_orb
@@ -1234,14 +1254,19 @@ try:
         uniform = QImage(source.size(), source.format())
         uniform.fill(QColor('#829fbb'))
         layer.set_frame(uniform)
-        orb.wave = .34
+        # Isolate the wave from the caption's own tint where the two overlap.
         voice.voice_info.hide()
-        symmetric = layer.grabFramebuffer()
-        points = ((0, -75), (75, 0), (0, 75), (-75, 0))
-        samples = [symmetric.pixelColor(round((center.x() + dx) * scale), round((center.y() + dy) * scale))
-                   for dx, dy in points]
-        assert all(pixel.alpha() > 45 for pixel in samples)
-        assert max(max(channel) - min(channel) for channel in zip(*(pixel.getRgb() for pixel in samples))) <= 4
+        voice.update_voice_mask()
+        for phase, radius in ((.34, 75), (.56, 102), (.72, 113)):
+            orb.wave = phase
+            symmetric = layer.grabFramebuffer()
+            points = [center + QPoint(dx, dy)
+                      for dx, dy in ((0, -radius), (radius, 0), (0, radius), (-radius, 0))]
+            for point in points:
+                assert voice.mask().contains(point) and voice.rect().contains(point)
+            channels = [sample_rgba(symmetric, point, scale) for point in points]
+            assert all(alpha > 45 for _, _, _, alpha in channels)
+            assert max(max(channel) - min(channel) for channel in zip(*channels)) <= 4, (phase, channels)
         voice.update_voice_caption()
         layer.set_frame(source)
         voice.voice.level_changed.emit(0)
@@ -1262,7 +1287,7 @@ try:
         assert abs(start_panel.center().x() - end_panel.center().x()) <= 1
         assert start_panel == end_panel
         for button in (voice.attach_button, voice.send_button):
-            assert button.width() == button.height() and button.width() >= 36
+            assert button.width() == button.height() == 30
             origin = button.mapTo(voice, QPoint())
             assert end_panel.contains(QRectF(origin.x(), origin.y(), button.width(), button.height()))
         controls = [button.mapTo(voice, QPoint()) for button in

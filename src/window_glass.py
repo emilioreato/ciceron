@@ -155,9 +155,10 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
         sphere, caption = owner.voice_material_regions()
         orb = owner.speaking_orb
         caption_mode = CLEAR_MODE_ASSISTANT_STRIP if owner.compact_voice else CLEAR_MODE_ASSISTANT_CAPTION
+        caption_radius = owner.COMPOSER_RADIUS
         wave_over_caption = orb.wave >= 0.0 and not caption.isEmpty() and not sphere.isEmpty()
         if wave_over_caption:
-            draw(caption, 16, caption_mode)
+            draw(caption, caption_radius, caption_mode)
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         if not sphere.isEmpty():
@@ -168,7 +169,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                 if wave_over_caption:
                     GL.glDisable(GL.GL_BLEND)
         if not caption.isEmpty() and not wave_over_caption:
-            draw(caption, 16, caption_mode)
+            draw(caption, caption_radius, caption_mode)
         return
     window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
     draw(rect, radius, window_mode)
@@ -280,12 +281,13 @@ class GlassBackdrop(QOpenGLWidget):
     def initializeGL(self):
         try:
             self.clear_program, self.clear_uniforms = compile_lens()
-            self.program = shaders.compileProgram(
-                shaders.compileShader(VERTEX, GL.GL_VERTEX_SHADER),
-                shaders.compileShader(FRAGMENT, GL.GL_FRAGMENT_SHADER))
-            self.uniform = {name: GL.glGetUniformLocation(self.program, name) for name in
-                            ('backdrop', 'pixels', 'surface', 'tint', 'material',
-                             'transparency', 'floating_panel')}
+            if not (getattr(self, 'pure', False) and self.window().property('voiceOverlay')):
+                self.program = shaders.compileProgram(
+                    shaders.compileShader(VERTEX, GL.GL_VERTEX_SHADER),
+                    shaders.compileShader(FRAGMENT, GL.GL_FRAGMENT_SHADER))
+                self.uniform = {name: GL.glGetUniformLocation(self.program, name) for name in
+                                ('backdrop', 'pixels', 'surface', 'tint', 'material',
+                                 'transparency', 'floating_panel')}
             self.texture = GL.glGenTextures(1)
             self.mipmapped = False
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
@@ -503,7 +505,7 @@ class GlassBackdrop(QOpenGLWidget):
         base = (0.14 if dark else 0.94) if opaque else 0.0
         GL.glClearColor(base, base, base, float(opaque))
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
-        if self.frame is None or self.program is None:
+        if self.frame is None or (self.clear_program if pure else self.program) is None:
             return
         GL.glDisable(GL.GL_BLEND)
         GL.glDisable(GL.GL_DEPTH_TEST)

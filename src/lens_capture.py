@@ -194,7 +194,13 @@ class DockBackdropCapture:
                     self.opening_latest = opening, self.latest
                     fresh_native = True
                     continue
-                if not attempted_native and dock_native_lock.acquire(blocking=False):
+                lens = self.lens
+                lens_request = lens.request if lens is not None else None
+                native_due = dock_due and dock_requested and not cursor_near_glass(bounds)
+                # The interactive dock uses GDI near the pointer. Don't wake
+                # DXGI or import its dependencies until a client needs it.
+                if (not attempted_native and (native_due or lens_request is not None)
+                        and dock_native_lock.acquire(blocking=False)):
                     owns_native = True
                     attempted_native = True
                     try:
@@ -208,10 +214,7 @@ class DockBackdropCapture:
                             self.factory = getattr(dxcam, '__factory')
                     except (ImportError, OSError, RuntimeError, AttributeError):
                         pass
-                lens = self.lens
-                lens_request = lens.request if lens is not None else None
                 frames, lens_frame = (), None
-                native_due = dock_due and dock_requested and not cursor_near_glass(bounds)
                 if dock_due and dock_requested and not native_due:
                     fresh_native = True
                 if self.factory is not None and time.perf_counter() >= retry and (

@@ -1371,9 +1371,13 @@ class App:
         QTimer.singleShot(0, page, lambda: page.ensureWidgetVisible(self.assistant_option))
 
     def open_assistant_voice(self):
-        if (self.quick_assistant is not None and self.quick_assistant.isVisible()
+        assistant = self.quick_assistant
+        if (assistant is not None and assistant.isVisible()
                 and QApplication.activeModalWidget() is None):
-            self.quick_assistant.dismiss()
+            if assistant.voice_response_in_progress:
+                assistant.stop()
+            else:
+                assistant.dismiss()
             return
         self.activate_assistant_voice()
 

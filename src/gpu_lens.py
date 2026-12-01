@@ -155,29 +155,34 @@ void main() {
             float fade = 1.0;
             vec3 color;
             if (strip) {
-                float side = min(local.x, 1.0 - local.x) - 0.17 * local.y;
-                fade = smoothstep(0.0, 0.09, side) * (1.0 - smoothstep(0.46, 1.0, local.y));
+                float side = min(local.x, 1.0 - local.x) - 0.125 * local.y;
+                fade = smoothstep(0.0, 0.18, side) * (1.0 - smoothstep(0.50, 1.0, local.y));
                 if (fade <= 0.0) { gl_FragColor = vec4(0.0); return; }
                 // A binomial Gaussian kernel on the existing desktop mip chain.
-                vec2 step_uv = sample_scale / extent * (3.8 * fade);
+                vec2 step_uv = sample_scale / extent * 7.5;
                 color = vec3(0.0);
                 for (int j = -2; j <= 2; ++j) {
                     for (int i = -2; i <= 2; ++i) {
                         vec2 n = abs(vec2(float(i), float(j)));
                         float weight = (n.x < 0.5 ? 6.0 : (n.x < 1.5 ? 4.0 : 1.0))
                                      * (n.y < 0.5 ? 6.0 : (n.y < 1.5 ? 4.0 : 1.0));
-                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * step_uv, 2.4 * fade).rgb;
+                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * step_uv, 3.1).rgb;
                     }
                 }
                 color /= 256.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
                 color *= 0.91 / (1.0 + 1.4 * luma);
             } else {
-                vec2 d = 7.0 * sample_scale / extent;
-                color = texture2D(backdrop, coord, 2.5).rgb * 0.40;
-                color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
-                        + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
-                        + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
+                vec2 d = 8.0 * sample_scale / extent;
+                color = vec3(0.0);
+                for (int j = -1; j <= 1; ++j) {
+                    for (int i = -1; i <= 1; ++i) {
+                        vec2 n = abs(vec2(float(i), float(j)));
+                        float weight = (2.0 - n.x) * (2.0 - n.y);
+                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * d, 2.5).rgb;
+                    }
+                }
+                color /= 16.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
                 color = vec3(0.13 + 0.17 * luma) + 0.045 * (color - vec3(luma));
             }

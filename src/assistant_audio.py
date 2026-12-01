@@ -17,6 +17,7 @@ from assistant_settings import KEY_PROVIDERS
 
 
 RECORD_SECONDS = 20
+TURN_PAUSE_MS = 1200
 SAMPLE_RATE = 16_000
 MAX_AUDIO = 12_000_000
 MAX_TRANSCRIPT = 6000
@@ -35,7 +36,7 @@ def audio_level(data):
 class SpeechEnd:
     """Keep the start of the phrase and finish after a pause following speech."""
 
-    def __init__(self, frame_ms=80, *, start_ms=160, pause_ms=560):
+    def __init__(self, frame_ms=80, *, start_ms=160, pause_ms=TURN_PAUSE_MS):
         self.started = False
         self.loud = 0
         self.quiet = 0

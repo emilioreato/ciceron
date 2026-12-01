@@ -2,7 +2,6 @@
 import ctypes as C
 from ctypes import wintypes as W
 import os
-from threading import Event, Thread
 
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QImage
@@ -296,48 +295,62 @@ def run_mouse_hook(cancelled, notify, installed=None):
             uninstall_mouse_hook(hook)
 
 
+class RawInputRegistration(C.Structure):
+    _fields_ = [('page', W.USHORT), ('usage', W.USHORT), ('flags', W.DWORD), ('target', W.HWND)]
+
+
+class RawInputHeader(C.Structure):
+    _fields_ = [('kind', W.DWORD), ('size', W.DWORD), ('device', W.HANDLE), ('param', W.WPARAM)]
+
+
+class RawMouseInput(C.Structure):
+    _fields_ = [('header', RawInputHeader), ('flags', W.USHORT), ('buttons', W.DWORD),
+                ('raw_buttons', W.ULONG), ('x', W.LONG), ('y', W.LONG), ('extra', W.ULONG)]
+
+
+register_raw_input = bind(user, 'RegisterRawInputDevices', W.BOOL,
+                          C.POINTER(RawInputRegistration), W.UINT, W.UINT)
+get_raw_input = bind(user, 'GetRawInputData', W.UINT, W.HANDLE, W.UINT, C.c_void_p,
+                     C.POINTER(W.UINT), W.UINT)
+get_tick_count = bind(kernel, 'GetTickCount', W.DWORD)
+
+
 class PanelMousePress:
-    """Post the target of a button press without grabbing or consuming it."""
-    MESSAGE = 0x8351
+    """Observe button presses asynchronously while an attached panel exists."""
+    MESSAGE = 0x00FF  # WM_INPUT
 
     def __init__(self):
-        self.thread = None
-        self.cancelled = None
-        self.retiring = []
         self.receiver = None
+        self.started_at = 0
+        self.packet = RawMouseInput()
 
     def start(self, receiver, panel):
-        self.receiver = (receiver, panel)
-        if self.thread is None or not self.thread.is_alive():
-            self.retiring = [thread for thread in self.retiring if thread.is_alive()]
-            self.cancelled = Event()
-            self.thread = Thread(target=self.run, args=(self.cancelled,), name='Ciceron-Raton', daemon=True)
-            self.thread.start()
+        if self.receiver is None or self.receiver[0] != receiver:
+            self.stop()
+            device = RawInputRegistration(1, 2, 0x00000100, receiver)  # RIDEV_INPUTSINK, with legacy mouse input intact
+            if not register_raw_input(C.byref(device), 1, C.sizeof(device)):
+                return
+        self.started_at = get_tick_count()
+        self.receiver = receiver, panel
 
     def stop(self):
-        self.receiver = None
-        if self.thread is not None:
-            self.cancelled.set()
-            self.retiring.append(self.thread)
-            self.thread = None
+        if self.receiver is not None:
+            self.receiver = None
+            device = RawInputRegistration(1, 2, 0x00000001, None)  # RIDEV_REMOVE
+            register_raw_input(C.byref(device), 1, C.sizeof(device))
 
-    def shutdown(self):
-        self.stop()
-        for thread in self.retiring:
-            thread.join(timeout=.1)
-        self.retiring.clear()
-
-    def run(self, cancelled):
-        @mouse_hook_proc
-        def notify(code, message, data):
-            target = self.receiver
-            if not cancelled.is_set() and target and code == 0 and message in (0x0201, 0x0204, 0x0207):
-                receiver, panel = target
-                point = W.POINT.from_address(data)  # MSLLHOOKSTRUCT starts with the screen point.
-                post_message(receiver, self.MESSAGE, window_at(point) or 0, panel)
-            return next_mouse_hook(None, code, message, data)
-
-        run_mouse_hook(cancelled, notify)
+    def button_press(self, message):
+        registration = self.receiver
+        if registration is None or message.hWnd != registration[0]:
+            return None
+        if (message.time - self.started_at) & 0x80000000:  # Older queued input, including across DWORD wrap.
+            return None
+        size = W.UINT(C.sizeof(self.packet))
+        read = get_raw_input(message.lParam, 0x10000003, C.byref(self.packet), C.byref(size),
+                             C.sizeof(RawInputHeader))  # RID_INPUT
+        if read == C.sizeof(self.packet) and self.packet.header.kind == 0 and self.packet.buttons & 0x0015:
+            return registration[1], window_at(message.pt) or 0
+        return None
 
 
 def window_belongs_to(hwnd, top):

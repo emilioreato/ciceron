@@ -4,8 +4,10 @@ from collections import deque
 import os
 from pathlib import Path
 import re
+from unicodedata import normalize
 
 from PySide6.QtCore import QElapsedTimer, QObject, QProcess, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 
 from assistant_audio import (AudioConnection, MIC_BLOCK_BYTES, Microphone, RECORD_SECONDS,
                              SpeechEnd, audio_level, audio_token)
@@ -13,6 +15,18 @@ from assistant_audio import (AudioConnection, MIC_BLOCK_BYTES, Microphone, RECOR
 
 READ_SECTION_LIMIT = 3200
 SENTENCE_END = re.compile(r'\n+|[.!?…][”»\'\"]?\s+')
+STOP_PHRASES = ('frená acá', 'pará acá', 'cicerón pará', 'cicerón frená', 'detén la respuesta')
+
+
+def voice_words(text):
+    plain = normalize('NFKD', text.casefold()).encode('ascii', 'ignore').decode('ascii')
+    return ' '.join(re.findall(r'[a-z0-9]+', plain))
+
+
+def start_windows_voice(process, script):
+    command = b64encode(script.encode('utf-16-le')).decode('ascii')
+    exe = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    process.start(str(exe), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', command])
 
 
 def reading_sections(text):
@@ -41,6 +55,8 @@ try {
     $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
     $recognizer.SetInputToDefaultAudioDevice()
     $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(7)
+    $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(1200)
+    $recognizer.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(1200)
     Register-ObjectEvent -InputObject $recognizer -EventName RecognizeCompleted -SourceIdentifier DictationDone | Out-Null
     $recognizer.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
     [Console]::WriteLine('READY')
@@ -61,6 +77,87 @@ try {
     $recognizer.Dispose()
 }
 """
+
+STOP_LISTENING = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$recognizerType = [Windows.Media.SpeechRecognition.SpeechRecognizer,Windows.Media.SpeechRecognition,ContentType=WindowsRuntime]
+$listType = [Windows.Media.SpeechRecognition.SpeechRecognitionListConstraint,Windows.Media.SpeechRecognition,ContentType=WindowsRuntime]
+$compileType = [Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult,Windows.Media.SpeechRecognition,ContentType=WindowsRuntime]
+$resultType = [Windows.Media.SpeechRecognition.SpeechRecognitionResult,Windows.Media.SpeechRecognition,ContentType=WindowsRuntime]
+$language = $recognizerType::SupportedGrammarLanguages |
+    Where-Object { $_.LanguageTag -like 'es-*' } | Select-Object -First 1
+if (!$language) { exit 3 }
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+function Read-WindowsSpeechResult($operation, $type) {
+    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
+    $task.GetAwaiter().GetResult()
+}
+$recognizer = $recognizerType::new($language)
+try {
+    $collectionType = $recognizerType.GetProperty('Constraints').PropertyType.GetInterfaces() |
+        Where-Object { $_.Name -eq 'ICollection`1' } | Select-Object -First 1
+    $constraint = $listType::new([string[]]@(__PHRASES__))
+    $collectionType.GetMethod('Add').Invoke($recognizer.Constraints, @($constraint))
+    $compilation = Read-WindowsSpeechResult ($recognizer.CompileConstraintsAsync()) $compileType
+    if ($compilation.Status -ne 'Success') { exit 3 }
+    $recognizer.Timeouts.InitialSilenceTimeout = [TimeSpan]::FromSeconds(3)
+    $recognizer.Timeouts.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(300)
+    $recognizer.Timeouts.BabbleTimeout = [TimeSpan]::FromSeconds(1)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt 60) {
+        $result = Read-WindowsSpeechResult ($recognizer.RecognizeAsync()) $resultType
+        if ($result.Status -eq 'Success' -and $result.Confidence -eq 'High') {
+            [Console]::WriteLine($result.Text)
+        } elseif ($result.Status -notin @('Success', 'TimeoutExceeded', 'PauseLimitExceeded', 'AudioQualityFailure')) {
+            break
+        }
+    }
+} finally {
+    $recognizer.Dispose()
+}
+""".replace('__PHRASES__', ', '.join(f"'{phrase}'" for phrase in STOP_PHRASES))
+
+
+class VoiceStopListener(QObject):
+    """Recognize only interruption commands locally during a voice response."""
+    recognized = Signal(str)
+    commands = {voice_words(phrase) for phrase in STOP_PHRASES}
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.process = None
+
+    def start(self):
+        if self.process is not None or QGuiApplication.platformName() != 'windows':
+            return
+        process = self.process = QProcess(self)
+        process.started.connect(lambda: process.kill() if process is not self.process else None)
+        process.readyReadStandardOutput.connect(lambda: self.read_commands(process))
+        process.finished.connect(lambda: self.release(process))
+        process.errorOccurred.connect(
+            lambda error: self.release(process) if error == QProcess.ProcessError.FailedToStart else None)
+        start_windows_voice(process, STOP_LISTENING)
+
+    def read_commands(self, process):
+        while process is self.process and process.canReadLine():
+            command = voice_words(bytes(process.readLine()).decode('utf-8', errors='replace'))
+            if command in self.commands:
+                self.recognized.emit(command)
+
+    def release(self, process):
+        if self.process is process:
+            self.process = None
+        process.deleteLater()
+
+    def stop(self):
+        process, self.process = self.process, None
+        if process is not None:
+            process.kill()
 
 WINDOWS_WAVE = """
 $ErrorActionPreference = 'Stop'
@@ -252,10 +349,8 @@ class AssistantVoice(QObject):
         self.output = bytearray()
         self.dictation_text = ''
         self.ready = False
-        command = b64encode(script.encode('utf-16-le')).decode('ascii')
-        exe = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         self.deadline.start(duration)
-        self.process.start(str(exe), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', command])
+        start_windows_voice(self.process, script)
 
     def finish_dictation(self):
         if self.microphone is None:
@@ -367,16 +462,17 @@ class AssistantVoice(QObject):
 
     def check_pause(self):
         data = self.microphone.read_pcm()
+        last = False
         for offset in range(0, len(data), MIC_BLOCK_BYTES):
             frame = data[offset:offset + MIC_BLOCK_BYTES]
             level = audio_level(frame)
             self.level_changed.emit(level)
             _, last = self.capture_speech.feed(frame, level)
-            if last:
-                self.finish_dictation()
-                return
+        if last:
+            self.finish_dictation()
+            return
         if not self.capture_speech.started and self.capture_clock.elapsed() >= 6000:
-            self.cloud_error('No se detectó una frase. Vuelve a pulsar para hablar.')
+            self.cloud_error('Sin frase. Toca el micrófono.')
 
     def stop_meter(self):
         if self.meter.isActive() or self.levels or self.mode == 'dictate':
@@ -409,7 +505,7 @@ class AssistantVoice(QObject):
             if self.dictation_text:
                 self.transcript.emit(self.dictation_text)
             else:
-                self.failed.emit('No se detectó una frase. Puedes reintentar o escribir.')
+                self.failed.emit('Sin frase. Toca el micrófono.')
         else:
             self.spoken.emit()
         self.ended.emit()

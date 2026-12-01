@@ -137,6 +137,9 @@ class SpeakingOrb(QAbstractButton):
                 painter.drawLine(QPointF(0, -7), QPointF(5.5, -1.5))
             elif self.glyph == 'stop':
                 painter.drawRoundedRect(QRectF(-5, -5, 10, 10), 2, 2)
+            elif self.glyph == 'wait':
+                for x in (-5.5, 0, 5.5):
+                    painter.drawPoint(QPointF(x, 0))
             elif self.glyph == 'edit':
                 painter.drawLine(QPointF(-5, 5), QPointF(5, -5))
                 painter.drawLine(QPointF(-5, 5), QPointF(-5, 1))
