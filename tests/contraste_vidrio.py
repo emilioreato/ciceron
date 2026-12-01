@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
@@ -1087,23 +1087,50 @@ previous_capture = app.property('captureMode')
 app.setProperty('captureMode', True)
 try:
     with TemporaryDirectory() as temporary:
+        staged = VoiceOpening(SimpleNamespace(dark=True, glass=True), Path(temporary) / 'config.json')
+        staged.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        staged.prepare_voice_opening()
+        material = staged.material
+        assert not staged.isVisible() and material.capture_source is None and not material.timer.isActive()
+        with patch('window_glass.capture_mode', return_value=False), \
+                patch('window_glass.apply_capture_affinity', return_value=True), \
+                patch('window_glass.get_style', return_value=0x00080000):
+            staged.open_at_cursor(shortcut=True)
+            assert staged.isVisible() and staged.windowOpacity() > .98 and staged.awaiting_reveal
+            assert staged.material is material and material.deferred_start.isActive()
+            assert material.capture_source is None
+            staged.dismiss()
+            assert not material.deferred_start.isActive() and material.capture_source is None
+            wait_for_opening(lambda: not staged.isVisible())
+        assert material.capture_hwnd is None and material.frame is None
+        assert staged.voice_idle_timer.interval() == 5000 and not staged.voice_idle_timer.isActive()
+        staged.voice_idle_timer.setInterval(240)
+        staged.open_at_cursor(shortcut=True)
+        QTest.qWait(145)
+        staged.note_voice_level(.2)
+        QTest.qWait(145)
+        assert staged.isVisible() and not staged.closing_fade.running
+        wait_for_opening(lambda: staged.closing_fade.running)
+        assert staged.isVisible()
+        wait_for_opening(lambda: not staged.isVisible())
+        assert not staged.voice_idle_timer.isActive()
+
         voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json')
         voice.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         voice.open_at_cursor(shortcut=True)
         wait_for_opening(lambda: voice.windowOpacity() > .98 and not voice.fade.running)
         assert voice.shows == 1 and voice.hides == 0
-        voice.awaiting_reveal = True
-        voice.apply_reveal(0.0)
-        voice.show_opening_hint()
-        assert voice.awaiting_reveal and voice.speaking_orb.opening_hint and voice.windowOpacity() > .8
-        voice.present_material_opening(voice.material_opening_opacity)
-        assert not voice.speaking_orb.opening_hint and voice.windowOpacity() > .8
-        wait_for_opening(lambda: not voice.fade.running)
+        assert not voice.awaiting_reveal and not voice.live
         geometry = voice.geometry()
         voice.set_status('Escuchando…')
         voice.set_voice_transcript('Una consulta de prueba')
         voice.set_status('Respondiendo…')
         voice.append_voice_caption('Respuesta breve.')
+        assert voice.caption_timer.isActive()
+        voice.append_voice_caption(' Por aquí.')
+        assert voice.caption_pending and voice.voice_caption.text() == 'Respuesta breve.'
+        wait_for_opening(lambda: not voice.caption_pending)
+        assert voice.voice_caption.text() == 'Respuesta breve. Por aquí.'
         app.processEvents()
         assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
 
@@ -1116,7 +1143,17 @@ try:
         sphere, caption = voice.voice_material_regions()
         assert sphere.width() == sphere.height() == voice.speaking_orb.SIZE
         assert caption.bottom() < sphere.center().y() and voice.rect().contains(caption.toRect())
-        assert caption.top() == 0 and caption.height() == 55
+        assert caption.top() == 0 and caption.height() == 44 and caption.width() == 292
+        assert sphere.center().y() == 126 and abs(sphere.center().x() - caption.center().x()) <= 1
+        caption_label = voice.voice_caption.geometry()
+        assert abs(caption_label.center().x() - voice.voice_info.rect().center().x()) <= 1
+        assert caption_label.right() < voice.voice_info.detail.x()
+        assert voice.mask().contains(caption.topLeft().toPoint())
+        for y in range(1, 29):
+            assert all(voice.mask().contains(QPoint(x, y)) for x in range(int(caption.left()) + 32, int(caption.right()) - 32))
+        assert not voice.mask().contains(QPoint(int(caption.left()) + 8, 34))
+        assert voice.mask().contains(caption.center().toPoint())
+        assert voice.voice_caption.text() == 'Respuesta breve. Por aquí.'
         center = sphere.center().toPoint()
         source = QImage(voice.width(), voice.height(), QImage.Format.Format_RGBA8888)
         source.fill(QColor('#e85136'))
@@ -1138,19 +1175,25 @@ try:
         assert frame.pixelColor(4, 4).alpha() == 0
         blurred = [frame.pixelColor(round(caption.center().x() * scale),
                                     round((caption.center().y() + offset) * scale)) for offset in range(-4, 5)]
-        assert all(pixel.alpha() > 140 and 12 < pixel.red() < 105 for pixel in blurred)
+        assert all(pixel.alpha() > 190 and 45 < pixel.red() < 106 for pixel in blurred), [p.getRgb() for p in blurred]
         assert max(pixel.red() for pixel in blurred) - min(pixel.red() for pixel in blurred) < 20
         shades = []
-        for background in ('#122738', '#f4e3d3'):
+        for background in ('black', '#143dff', '#f4e3d3', 'white'):
             tint_sample = QImage(source.size(), source.format())
             tint_sample.fill(QColor(background))
             layer.set_frame(tint_sample)
+            voice.voice_caption.ensurePolished()
+            assert voice.voice_caption.palette().color(QPalette.ColorRole.WindowText) == QColor('white')
             glass = layer.grabFramebuffer()
-            pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.height() * .25 * scale))
+            pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.center().y() * scale))
             rgb = pixel.getRgb()[:3]
-            assert max(rgb) - min(rgb) < 12 and max(rgb) < 105
+            if background == '#143dff':
+                assert rgb[2] > rgb[0] + 60, rgb
             shades.append(sum(rgb))
-        assert shades[1] > shades[0] + 30
+            composited = QColor(*(round(channel * pixel.alphaF() + wall * (1 - pixel.alphaF()))
+                                  for channel, wall in zip(rgb, QColor(background).getRgb()[:3])))
+            assert contrast(QColor('white'), composited) >= 4.5, (background, composited.name())
+        assert shades[-1] > shades[0] + 60
         layer.set_frame(source)
         orb = voice.speaking_orb
         assert layer.capture_interval() == 40
@@ -1192,27 +1235,41 @@ try:
         uniform.fill(QColor('#829fbb'))
         layer.set_frame(uniform)
         orb.wave = .34
+        voice.voice_info.hide()
         symmetric = layer.grabFramebuffer()
         points = ((0, -75), (75, 0), (0, 75), (-75, 0))
         samples = [symmetric.pixelColor(round((center.x() + dx) * scale), round((center.y() + dy) * scale))
                    for dx, dy in points]
         assert all(pixel.alpha() > 45 for pixel in samples)
         assert max(max(channel) - min(channel) for channel in zip(*(pixel.getRgb() for pixel in samples))) <= 4
+        voice.update_voice_caption()
         layer.set_frame(source)
         voice.voice.level_changed.emit(0)
         QTest.qWait(orb.WAVE_MS + 80)
         assert orb.wave < 0 and not orb.timer.isActive()
         assert voice.voice_material_regions()[0] == sphere and not voice.voice_waving
         assert layer.grabFramebuffer().pixelColor(outer).alpha() == 0
-        chat_center = voice.caption_button.mapTo(voice, voice.caption_button.rect().center())
-        QTest.mouseClick(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, chat_center)
+        caption_side = QPoint(round(caption.left() + 38), round(caption.center().y()))
+        QTest.mousePress(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, caption_side)
+        assert voice.voice_info.isDown() and voice.compact_voice
+        QTest.mouseRelease(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, caption_side)
         assert voice.isVisible() and not voice.compact_voice and voice.shows == 1 and voice.hides == 0
+        assert not voice.voice_idle_timer.isActive()
         assert voice.material is layer and voice.speaking_orb.isVisible() and voice.pos() == geometry.topLeft()
         start_panel = voice.voice_material_regions()[1]
         wait_for_opening(lambda: not voice.composer_reveal.running)
         end_panel = voice.voice_material_regions()[1]
         assert abs(start_panel.center().x() - end_panel.center().x()) <= 1
-        assert end_panel.width() > start_panel.width() and start_panel.top() == end_panel.top()
+        assert start_panel == end_panel
+        for button in (voice.attach_button, voice.send_button):
+            assert button.width() == button.height() and button.width() >= 36
+            origin = button.mapTo(voice, QPoint())
+            assert end_panel.contains(QRectF(origin.x(), origin.y(), button.width(), button.height()))
+        controls = [button.mapTo(voice, QPoint()) for button in
+                    (voice.history_button, voice.expand_button, voice.fold_button)]
+        assert len({point.y() for point in controls}) == 1
+        assert controls[0].x() < controls[1].x() < controls[2].x()
+        assert controls[0].y() < voice.question.mapTo(voice, QPoint()).y()
         orb.wave = -1.0
         uniform = QImage(voice.size(), QImage.Format.Format_RGBA8888)
         uniform.fill(QColor('#829fbb'))

@@ -408,6 +408,12 @@ class WaterCanvas(QOpenGLWidget):
                     painter.setPen(pen)
                     painter.drawLine(QPointF(*a[:2]), QPointF(*b[:2]))
 
+    def retire(self):
+        # This canvas owns its top-level window and OpenGL context. Let Qt
+        # discard them together after the switch handler returns.
+        self.hide()
+        self.deleteLater()
+
     def closeEvent(self, event):
         if self.isValid():
             self.makeCurrent()
@@ -476,8 +482,7 @@ class DesktopWaterTrail(QObject):
         self.timer.stop()
         self.stop_capture()
         for canvas in self.canvases.values():
-            canvas.close()
-            canvas.deleteLater()
+            canvas.retire()
         self.canvases.clear()
         self.strokes.clear()
         self.pulses.clear()
@@ -696,8 +701,7 @@ class DesktopWaterTrail(QObject):
         screens = QApplication.screens()
         for screen in self.canvases.keys() - set(screens):
             canvas = self.canvases.pop(screen)
-            canvas.close()
-            canvas.deleteLater()
+            canvas.retire()
 
         active = {}
         regions = {}

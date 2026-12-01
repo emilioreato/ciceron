@@ -20,6 +20,41 @@ class MouseEvent(ctypes.Structure):
     _fields_ = [('point', wintypes.POINT), ('mouse_data', wintypes.DWORD)]
 
 
+class RawInputDevice(ctypes.Structure):
+    _fields_ = [('handle', wintypes.HANDLE), ('kind', wintypes.DWORD)]
+
+
+class RawInputInfo(ctypes.Structure):
+    # Read the mouse fields of the union. The keyboard member takes six DWORDs.
+    _fields_ = [('size', wintypes.DWORD), ('kind', wintypes.DWORD), ('mouse_id', wintypes.DWORD),
+                ('buttons', wintypes.DWORD), ('remaining', wintypes.DWORD * 4)]
+
+
+raw_devices = bind(user, 'GetRawInputDeviceList', wintypes.UINT,
+                   ctypes.POINTER(RawInputDevice), ctypes.POINTER(wintypes.UINT), wintypes.UINT)
+raw_info = bind(user, 'GetRawInputDeviceInfoW', wintypes.UINT,
+                wintypes.HANDLE, wintypes.UINT, ctypes.POINTER(RawInputInfo), ctypes.POINTER(wintypes.UINT))
+
+
+def has_auxiliary_buttons():
+    count = wintypes.UINT()
+    size = ctypes.sizeof(RawInputDevice)
+    if raw_devices(None, ctypes.byref(count), size) != 0 or not count.value:
+        return False
+    devices = (RawInputDevice * count.value)()
+    found = raw_devices(devices, ctypes.byref(count), size)
+    if found > len(devices):
+        return False
+    for device in devices[:found]:
+        if device.kind == 0:  # RIM_TYPEMOUSE
+            info = RawInputInfo(size=ctypes.sizeof(RawInputInfo))
+            length = wintypes.UINT(info.size)
+            if raw_info(device.handle, 0x2000000B, ctypes.byref(info), ctypes.byref(length)) == info.size:
+                if info.buttons > 3:
+                    return True
+    return False
+
+
 def pressed_modifier():
     if any(key_state(key) & 0x8000 for key in (0x12, 0x5B, 0x5C)):  # Alt and Windows keys
         return None
@@ -95,6 +130,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.status_changed = status_changed
         self.active = False
         self.registered = False
+        self.keyboard_binding = (0x06, 0x20)
         self.mouse_available = None
         self.receiver = None
         self.mouse = AssistantMouse()
@@ -110,9 +146,18 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.active = True
         if app.platformName() == 'windows':
             self.receiver = QWindow()
-            hwnd = int(self.receiver.winId())
-            self.registered = bool(register_hotkey(hwnd, self.SHORTCUT_ID, 0x4006, 0x20))
+            self.configure_keyboard(*self.keyboard_binding)
             self.configure_mouse(*self.mouse.bindings)
+
+    def configure_keyboard(self, modifiers, key):
+        binding = (modifiers, key)
+        if self.receiver is not None and (not self.registered or binding != self.keyboard_binding):
+            hwnd = int(self.receiver.winId())
+            if self.registered:
+                unregister_hotkey(hwnd, self.SHORTCUT_ID)
+            self.hotkey_timer.stop()
+            self.registered = bool(register_hotkey(hwnd, self.SHORTCUT_ID, modifiers | 0x4000, key))
+        self.keyboard_binding = binding
 
     def configure_mouse(self, back, forward):
         self.mouse.configure(back, forward)

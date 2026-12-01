@@ -13,6 +13,18 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 1 de diciembre de 2026 · Corrección de la barra de voz
+
+La cápsula flotante de 368 px daba demasiado peso a los subtítulos. La barra vuelve al borde superior con 264 px de ancho, texto blanco seminegrita y un desenfoque que se disuelve hacia la base y los lados. La esfera recupera su onda e iconos originales. El volumen modula suavemente su refracción interior. Un punto rojo da acceso a Conexiones si falta el proveedor. [Recorridos del asistente](asistente-ia.md)
+
+### 1 de diciembre de 2026 · Acceso al asistente con teclado
+
+El atajo global abre la voz aunque el ratón solo tenga los botones habituales. Ajustes muestra su selector cuando Windows no detecta botones laterales o estos no están disponibles para el asistente. Así se puede cambiar de combinación desde el equipo que la necesita. [Activación y atajos](asistente-ia.md)
+
+### 1 de diciembre de 2026 · Subtítulos como acceso a la conversación
+
+La cápsula de subtítulos es más baja y abre la conversación al pulsarla en cualquier punto. El texto blanco muestra lo que se dice y los avisos del turno. El desenfoque usa la luminosidad del escritorio con un tono perla para evitar dominantes azules y mantener legible el texto. La esfera se acerca a la cápsula y conserva el control del turno de voz. [Recorridos del asistente](asistente-ia.md)
+
 ### 1 de diciembre de 2026 · Subtítulos y conversación
 
 La esfera abre el micrófono antes de preparar el vidrio. Cicerón conserva los primeros fragmentos de audio mientras conecta con OpenAI, siguiendo el recorrido de ASISOP. Se muestra un renglón de subtítulos encima de la esfera. Desde ahí se puede abrir el mismo chat en el que aparecen las consultas escritas y de voz. [Recorridos del asistente](asistente-ia.md)

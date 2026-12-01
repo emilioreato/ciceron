@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QAbstractButton
 
 class SpeakingOrb(QAbstractButton):
     SIZE = 132
-    WAVE_SIZE = 264
+    WAVE_SIZE = 252
     WAVE_MS = 880
     optics_changed = Signal()
 
@@ -22,7 +22,6 @@ class SpeakingOrb(QAbstractButton):
         self.level = self.target = self.phase = 0.0
         self.reveal = 1.0
         self.active = self.backdrop = False
-        self.opening_hint = False
         self.glyph = 'mic'
         self.clock = QElapsedTimer()
         self.wave_clock = QElapsedTimer()
@@ -66,10 +65,6 @@ class SpeakingOrb(QAbstractButton):
             self.wave = -1.0
             self.level = 0.0
         self.wake_animation()
-        self.update()
-
-    def set_opening_hint(self, visible):
-        self.opening_hint = visible
         self.update()
 
     def launch_wave(self):
@@ -122,7 +117,7 @@ class SpeakingOrb(QAbstractButton):
         scale = .68 + .32 * self.reveal
         painter.scale(scale, scale)
         rim = QRectF(-41, -41, 82, 82)
-        if not self.backdrop and not self.opening_hint:
+        if not self.backdrop:
             painter.setBrush(QColor(48, 48, 50, 222))
             painter.setPen(QPen(QColor(255, 255, 255, 115), 1.0))
             painter.drawEllipse(rim)

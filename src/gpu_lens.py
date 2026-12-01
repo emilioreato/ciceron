@@ -142,7 +142,7 @@ void main() {
             edge -= (0.12 * pulse + 0.085 * dot(normal, motion)) * min(length(motion), 1.0) * exp(-reach * 0.85);
         }
         bool strip = clear_mode > 9.5;
-        if (edge >= 0.975 && !strip) {
+        if (!strip && edge >= 0.975) {
             gl_FragColor = vec4(0.0);
             return;
         }
@@ -152,17 +152,36 @@ void main() {
         if (clear_mode > 8.5) {
             // A Gaussian fill only. The caption has no optical lip.
             vec2 coord = sample_origin + local * sample_scale;
-            vec2 d = 7.0 * sample_scale / extent;
-            vec3 color = texture2D(backdrop, coord, 2.5).rgb * 0.40;
-            color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
-                    + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
-                    + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
-            float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            color = vec3(0.13 + (strip ? 0.22 : 0.17) * luma) + 0.045 * (color - vec3(luma));
-            float sides = smoothstep(0.0, 18.0, min(local.x, 1.0 - local.x) * extent.x);
-            float alpha = strip ? glass_opacity * 0.96 * sides * (1.0 - smoothstep(0.48, 1.0, local.y))
-                                : coverage * 0.96;
-            alpha *= glass_mix;
+            float fade = 1.0;
+            vec3 color;
+            if (strip) {
+                float side = min(local.x, 1.0 - local.x) - 0.17 * local.y;
+                fade = smoothstep(0.0, 0.09, side) * (1.0 - smoothstep(0.46, 1.0, local.y));
+                if (fade <= 0.0) { gl_FragColor = vec4(0.0); return; }
+                // A binomial Gaussian kernel on the existing desktop mip chain.
+                vec2 step_uv = sample_scale / extent * (3.8 * fade);
+                color = vec3(0.0);
+                for (int j = -2; j <= 2; ++j) {
+                    for (int i = -2; i <= 2; ++i) {
+                        vec2 n = abs(vec2(float(i), float(j)));
+                        float weight = (n.x < 0.5 ? 6.0 : (n.x < 1.5 ? 4.0 : 1.0))
+                                     * (n.y < 0.5 ? 6.0 : (n.y < 1.5 ? 4.0 : 1.0));
+                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * step_uv, 2.4 * fade).rgb;
+                    }
+                }
+                color /= 256.0;
+                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                color *= 0.91 / (1.0 + 1.4 * luma);
+            } else {
+                vec2 d = 7.0 * sample_scale / extent;
+                color = texture2D(backdrop, coord, 2.5).rgb * 0.40;
+                color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
+                        + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
+                        + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
+                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                color = vec3(0.13 + 0.17 * luma) + 0.045 * (color - vec3(luma));
+            }
+            float alpha = (strip ? glass_opacity * fade : coverage) * 0.97 * glass_mix;
             gl_FragColor = vec4(color * alpha, alpha);
             return;
         }

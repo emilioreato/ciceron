@@ -140,9 +140,9 @@ def check_provider(quick):
             quick.set_voice_transcript('Conservar al fallar')
             quick.send(spoken=True)
             settle(quick.connection.answered, quick.connection.failed)
-            assert quick.voice_caption.text() and quick.voice_indicator.isVisible()
-            assert 'Sin saldo de API.' in quick.caption_button.toolTip() and quick.voice_review
-            quick.caption_button.click()
+            assert quick.voice_caption.text().startswith('Sin saldo') and quick.status.text() == 'Sin saldo de API.'
+            assert 'Sin saldo de API.' in quick.voice_info.toolTip() and quick.voice_review
+            quick.voice_info.click()
             assert not quick.compact_voice and quick.question.toPlainText() == 'Conservar al fallar'
 
             chat = AssistantConnection()
@@ -454,13 +454,13 @@ def check_realtime(quick):
         mic.read_pcm.return_value = b'\x00\x20' * FRAME_BYTES + bytes(19 * FRAME_BYTES)
         mic.finish.return_value = b''
         quick.open_at_cursor(shortcut=True)
-        assert voice.busy and quick.compact_voice and quick.voice_indicator.isVisible()
+        assert voice.busy and quick.compact_voice and quick.voice_info.isVisible()
         assert quick.voice_caption.text() == 'Escuchando…'
         generation = voice.generation
         voice.handle(generation, 'question_preview', 'Ya estoy hablando en directo')
         assert quick.voice_caption.text().endswith('en directo')
-        assert quick.voice_caption.toolTip() == 'Ya estoy hablando en directo'
-        quick.caption_button.click()
+        assert quick.voice_info.accessibleDescription() == 'Ya estoy hablando en directo'
+        quick.voice_info.click()
         assert not quick.compact_voice and voice.busy
         assert quick.answer.bubbles[-1].text() == 'Ya estoy hablando en directo'
         voice.tick()
@@ -554,7 +554,7 @@ def check_daily_flow(quick, access, dock_button, directory):
     quick.expand_button.click()
     assert quick.expanded and quick.answer.height() > 180
     quick.expand_button.click()
-    assert not quick.expanded and quick.answer.height() == 180
+    assert not quick.expanded and quick.answer.height() == quick.HISTORY_HEIGHT
 
     clipboard.text.reset_mock()
     with patch.object(quick.connection, 'send') as send, patch.object(QApplication, 'clipboard', return_value=clipboard):
@@ -615,13 +615,13 @@ def check_daily_flow(quick, access, dock_button, directory):
     with patch('window_glass.paint_optic') as optic:
         draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
                             (quick.width(), quick.height()), 18, controls=False)
-        assert [x.kwargs['clear_mode'] for x in optic.call_args_list] == [
+        assert sorted(x.kwargs['clear_mode'] for x in optic.call_args_list) == [
             CLEAR_MODE_ASSISTANT_DROP, CLEAR_MODE_ASSISTANT_STRIP]
         optic.reset_mock()
         quick.set_voice_transcript('Una consulta de prueba')
         draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
                             (quick.width(), quick.height()), 18, controls=False)
-        assert [x.kwargs['clear_mode'] for x in optic.call_args_list] == [
+        assert sorted(x.kwargs['clear_mode'] for x in optic.call_args_list) == [
             CLEAR_MODE_ASSISTANT_DROP, CLEAR_MODE_ASSISTANT_STRIP]
     quick.hide()
     access.last_shortcut.invalidate()
@@ -666,7 +666,7 @@ def check_daily_flow(quick, access, dock_button, directory):
         assert send.call_args.args[1] == 'Qué día es hoy' and send.call_args.kwargs['spoken']
         assert not send.call_args.args[2]
         assert 'tres frases cortas' in provider.payload('Pregunta', '', [], spoken=True)['messages'][0]['content']
-    assert quick.voice_caption.text() == '… día es hoy'
+    assert quick.voice_caption.text() == 'Qué día es hoy'
     assert quick.compact_voice and quick.geometry() == bounds
     with patch.object(quick.voice, 'start', return_value=True) as voice:
         quick.append_answer('Es domingo. ')
@@ -835,6 +835,20 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
                   if control.accessibleName() == 'Activar el asistente local')
     option.setChecked(True)
     assert center.assistant_access.active
+    with patch.object(QApplication, 'platformName', return_value='windows'), \
+            patch('assistant_access.has_auxiliary_buttons', return_value=False), \
+            patch.object(center.assistant_access, 'registered', True):
+        center.update_assistant_shortcut_detail()
+        keyboard = center.assistant_keyboard_row
+        assert not keyboard.parentWidget().isHidden()
+        assert all(control.parentWidget().isHidden() for control in center.assistant_mouse_controls)
+        keyboard.setCurrentIndex(keyboard.findData('ctrl-shift-f9'))
+        assert center.assistant_access.keyboard_binding == (0x06, 0x78)
+        assert module.read(module.CONFIG, {})[0]['assistant_hotkey'] == 'ctrl-shift-f9'
+        with patch('assistant_access.has_auxiliary_buttons', return_value=True):
+            center.update_assistant_shortcut_detail()
+            assert keyboard.parentWidget().isHidden()
+            assert all(not control.parentWidget().isHidden() for control in center.assistant_mouse_controls)
     check_mouse_shortcuts(center)
     dock_button = center.dock.assistant_button
     assert dock_button is not None and dock_button.accessibleName() == 'Asistente'

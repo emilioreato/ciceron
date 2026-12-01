@@ -261,6 +261,8 @@ class GlassBackdrop(QOpenGLWidget):
         self.opening_timer = QTimer(self, singleShot=True, interval=round(GLASS_OPENING_SECONDS * 1000),
                                     timerType=Qt.TimerType.PreciseTimer)
         self.opening_timer.timeout.connect(self.finish_opening)
+        self.deferred_start = QTimer(self, singleShot=True, interval=20, timerType=Qt.TimerType.PreciseTimer)
+        self.deferred_start.timeout.connect(lambda: self.start_capture(opening=True))
         self.opening_opacity = None
         self.opening_bounds = None
         self.opening_token = None
@@ -296,7 +298,8 @@ class GlassBackdrop(QOpenGLWidget):
             self.error = str(error)
 
     def start(self, *, opening=False):
-        if self.timer.isActive() or capture_mode() or not self.window().isVisible() or self.window().isMinimized():
+        if (self.timer.isActive() or self.deferred_start.isActive() or capture_mode()
+                or not self.window().isVisible() or self.window().isMinimized()):
             return
         hwnd = int(self.window().winId())
         if not get_style(hwnd, -20) & 0x00080000:
@@ -306,8 +309,19 @@ class GlassBackdrop(QOpenGLWidget):
         if opening:
             owner = self.window()
             self.opening_opacity = getattr(owner, 'material_opening_opacity', owner.windowOpacity())
-            self.window().setWindowOpacity(0.0)
         self.capture_hwnd = hwnd
+        if opening and self.window().property('voiceOverlay') and self.window().compact_voice:
+            # Paint the native voice controls before initializing the first OpenGL context.
+            self.deferred_start.start()
+            return
+        if opening:
+            self.window().setWindowOpacity(0.0)
+        self.start_capture(opening=opening)
+
+    def start_capture(self, *, opening):
+        if capture_mode() or not self.window().isVisible() or self.window().isMinimized():
+            self.stop()
+            return
         self.setGeometry(self.window().rect())
         self.lower()
         self.show()
@@ -355,6 +369,7 @@ class GlassBackdrop(QOpenGLWidget):
 
     def stop(self):
         active = self.timer.isActive() or self.frame is not None or self.ready
+        self.deferred_start.stop()
         self.timer.stop()
         if self.capture_hwnd is not None:
             apply_capture_affinity(self.window(), live=False)

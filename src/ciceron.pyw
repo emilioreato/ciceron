@@ -37,8 +37,13 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
                dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False,
-               assistant_back='ctrl', assistant_forward='ctrl')
+               assistant_back='ctrl', assistant_forward='ctrl', assistant_hotkey='ctrl-shift-space')
 ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
+ASSISTANT_HOTKEYS = {
+    'ctrl-shift-space': ('Ctrl+Shift+Espacio', 0x06, 0x20),
+    'ctrl-alt-space': ('Ctrl+Alt+Espacio', 0x03, 0x20),
+    'ctrl-shift-f9': ('Ctrl+Shift+F9', 0x06, 0x78),
+}
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE = 'Ciceron'
 STARTUP_ARGUMENT = '--inicio-silencioso'
@@ -397,6 +402,9 @@ class App:
         for key in ('assistant_back', 'assistant_forward'):
             if self.cfg[key] not in ASSISTANT_MOUSE:
                 self.cfg[key] = DEFAULT[key]
+        hotkey = self.cfg['assistant_hotkey']
+        if not isinstance(hotkey, str) or hotkey not in ASSISTANT_HOTKEYS:
+            self.cfg['assistant_hotkey'] = DEFAULT['assistant_hotkey']
         pins = self.cfg['dock_pins']
         self.cfg['dock_pins'] = list(dict.fromkeys(pin for pin in pins[:256]
                                                   if isinstance(pin, str) and 0 < len(pin) <= 4096)
@@ -854,7 +862,7 @@ class App:
         assistant.setAccessibleName('Activar el asistente local')
         assistant.setChecked(self.cfg['assistant_enabled'])
         assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
-        self.assistant_shortcut_detail = row('Asistente de Cicerón', 'Ctrl+Shift+Espacio abre la conversación por voz.',
+        self.assistant_shortcut_detail = row('Asistente de Cicerón', 'Activa el acceso al asistente desde la barra.',
                                              control=assistant)
         self.assistant_tools = QWidget()
         tools_layout = QHBoxLayout(self.assistant_tools)
@@ -865,6 +873,17 @@ class App:
             tools_layout.addWidget(button)
         self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
         row('Herramientas del asistente', control=self.assistant_tools)
+        keyboard = PreferenceBox()
+        keyboard.setAccessibleName('Atajo de teclado del asistente')
+        for value, (label, _, _) in ASSISTANT_HOTKEYS.items():
+            keyboard.addItem(label, value)
+        keyboard.setCurrentIndex(keyboard.findData(self.cfg['assistant_hotkey']))
+        keyboard.currentIndexChanged.connect(lambda index: self.change_preference(
+            'assistant_hotkey', keyboard.itemData(index), keyboard))
+        keyboard_detail = row('Atajo de teclado', 'Abre el asistente por voz desde cualquier aplicación.',
+                              control=keyboard)
+        self.assistant_keyboard_row = keyboard
+        self.assistant_keyboard_detail = keyboard_detail
         self.assistant_mouse_controls = []
         for key, title, action in (
             ('assistant_back', 'Botón Atrás', 'Abrir la voz al pulsarlo con la tecla elegida.'),
@@ -1025,7 +1044,7 @@ class App:
             self.dock_expand_control.setEnabled(self.cfg['dock_group_apps'])
             self.refresh_dock()
             return
-        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward'):
+        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward', 'assistant_hotkey'):
             self.update_assistant_access()
             if key == 'assistant_enabled':
                 self.refresh_dock()
@@ -1044,6 +1063,8 @@ class App:
             self.render_library()
         elif key == 'status':
             self.refresh_status()
+        elif key == 'settings':
+            self.update_assistant_shortcut_detail()
 
     def open_page(self, key):
         self.select_page(key)
@@ -1299,21 +1320,37 @@ class App:
             from assistant_access import AssistantAccess
             self.assistant_access = AssistantAccess(self.open_quick_assistant,
                                                    status_changed=self.update_assistant_shortcut_detail)
-            self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
-            self.assistant_access.start()
+        access = self.assistant_access
+        _, modifiers, key = ASSISTANT_HOTKEYS[self.cfg['assistant_hotkey']]
+        access.configure_keyboard(modifiers, key)
+        access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
+        if not access.active:
+            access.start()
             QTimer.singleShot(800, self.window, self.prepare_assistant)
-        else:
-            self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
         self.update_assistant_shortcut_detail()
 
     def update_assistant_shortcut_detail(self):
         access = self.assistant_access
-        detail = 'Ctrl+Shift+Espacio abre la conversación por voz.'
+        detail = 'Activa el acceso al asistente desde la barra.'
+        show_keyboard = show_mouse = False
         if access is not None and QApplication.platformName() == 'windows':
+            from assistant_access import has_auxiliary_buttons
+            show_mouse = has_auxiliary_buttons()
+            show_keyboard = not show_mouse or access.mouse.bindings == ('off', 'off') or not access.registered
+            label = ASSISTANT_HOTKEYS[self.cfg['assistant_hotkey']][0]
+            detail = 'Disponible desde la barra.'
+            if not show_mouse:
+                self.assistant_keyboard_detail.setText('Windows no detectó botones laterales. Usa este atajo para abrir la voz.')
+            else:
+                self.assistant_keyboard_detail.setText('Abre el asistente por voz desde cualquier aplicación.')
             if not access.registered:
-                detail = 'Windows no pudo registrar Ctrl+Shift+Espacio. Puedes usar el icono de la barra.'
-            if access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
-                detail += ' Windows no pudo conectar los botones laterales.'
+                detail = f'Windows no pudo registrar {label}. Elige otro atajo o usa el icono de la barra.'
+            elif show_mouse and access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
+                detail = f'Los botones laterales no están disponibles. Usa {label} para abrir la voz.'
+                show_keyboard = True
+        self.assistant_keyboard_row.parentWidget().setVisible(show_keyboard)
+        for control in self.assistant_mouse_controls:
+            control.parentWidget().setVisible(show_mouse)
         self.assistant_shortcut_detail.setText(detail)
 
     def stop_assistant(self):
@@ -1358,7 +1395,7 @@ class App:
 
     def prepare_assistant(self):
         if self.cfg['assistant_enabled'] and self.assistant_access is not None:
-            self.assistant_window()
+            self.assistant_window().prepare_voice_opening()
 
     def configure_assistant(self):
         if self.cfg['assistant_enabled']:

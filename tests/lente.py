@@ -10,6 +10,7 @@ from PySide6.QtCore import QPoint,QPointF,Qt,QTimer
 from PySide6.QtGui import QColor,QImage,QLinearGradient,QPainter,QPen
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QWidget
+from shiboken6 import isValid
 from desktop_water import CAPTURE_PAD, TILE_SIZE, DesktopWaterTrail
 from gpu_lens import DesktopBubble
 
@@ -246,7 +247,11 @@ def check_native_water(center):
                     break
             assert pixel.red() > pixel.blue() + 25, 'El fondo refractado debe actualizarse bajo el agua quieta.'
             worker = water.worker
-            water.close()
+            with patch.object(canvas, 'makeCurrent', side_effect=AssertionError('El apagado activó OpenGL.')):
+                water.close()
+            assert not canvas.isVisible() and not water.canvases and not water.timer.isActive()
+            QTest.qWait(20)
+            assert not isValid(canvas)
             worker.thread.join(timeout=1)
             assert worker.closed.is_set() and not worker.thread.is_alive()
     finally:

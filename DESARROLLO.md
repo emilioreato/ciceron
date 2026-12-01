@@ -114,6 +114,8 @@ El asistente incorpora su capa OpenGL antes de mostrar la ventana por primera ve
 
 Si la captura de voz tarda más de 85 ms, el símbolo de la gota se muestra mientras se confirma el primer fotograma. El vidrio utiliza las dos lecturas del fondo de esa apertura y se incorpora en la misma ventana con un fundido de 105 ms. El círculo del asistente en la barra deja un margen de pintura para que la máscara nativa no corte los píxeles suavizados por el shader.
 
+La vista compacta del asistente prepara sus controles después del arranque si está habilitada. Si el centro usa vidrio, prepara también la ventana nativa oculta. La primera señal visible usa los controles nativos mientras se prepara OpenGL y se confirma el recorte de esa apertura. Cerrar la vista cancela el inicio gráfico pendiente y libera la captura. La preparación mantiene el micrófono y la red inactivos.
+
 La onda y la deformación por audio reutilizan la última textura del escritorio. La vista de voz pide un recorte cada 40 ms después de confirmar el primer fotograma, y anima el shader con su propio temporizador mientras hay voz u onda. El fondo de los subtítulos usa un Gaussian blur de cinco muestras sin borde refractivo. Conserva la separación entre la cadencia de captura y la de animación para que las pulsaciones y la llegada de texto no fuercen nuevas capturas.
 
 El editor se revela dentro del mismo diálogo de la gota, usando el mismo capturador y la misma superficie OpenGL. La máscara recorta la zona visible del editor durante la apertura. El contorno de la gota se estabiliza cuando la señal de voz vuelve a silencio, incluso si hay un dictado abierto o una respuesta pendiente.
