@@ -32,6 +32,8 @@ El panel de conversación desenfoca el escritorio y conserva parte de su color. 
 
 ### Contexto de cada pregunta
 
+Si una consulta falla o la detienes mientras escribes la siguiente, el texto que estás editando conserva su sitio. **Borradores** permite recuperar la pregunta anterior con el recorte de portapapeles que tenía al enviarse. Al elegir un borrador, el que estabas escribiendo queda disponible en el mismo menú. Los borradores duran la sesión y **Nueva consulta** los vacía junto con el historial.
+
 Cicerón detecta en el equipo si la pregunta se refiere al texto copiado y toma el recorte al enviarla. En Voz rápida, OpenAI solicita la herramienta `leer_portapapeles` y Cicerón comprueba que la transcripción del turno la autorice. El mismo borrador de texto conserva su recorte al reintentar. Los archivos seleccionados se leen en segundo plano y quedan disponibles para repreguntar durante la sesión. Cicerón busca coincidencias de palabras en tu equipo, cita los nombres y las líneas enviados e indica cuándo tuvo que recortar. Cambiar la conexión de texto o iniciar **Nueva consulta** vacía los archivos preparados.
 
 Podés pegar hasta 16.000 caracteres en el editor. Se admiten hasta 16 archivos de 256 kB cada uno en TXT, Markdown, CSV, TSV, JSON, LOG o RST, como texto UTF-8 o UTF-16 con marca inicial. El proveedor recibe hasta 16.000 caracteres de contexto adicional por pregunta. Al resumir un archivo más largo, Cicerón procura incluir fragmentos del principio, del final y de las secciones intermedias. Los archivos se conservan en memoria durante la sesión. **Cuaderno** permite guardar manualmente un intercambio con los fragmentos usados.

@@ -240,6 +240,7 @@ class QuickAssistant(GlassDialog):
         self.question.document().documentLayout().documentSizeChanged.connect(self.queue_prompt_layout)
         self.question.cursorPositionChanged.connect(self.queue_prompt_layout)
         self.submitted_draft = None
+        self.other_drafts = []
         self.attach_button = ComposerButton('add')
         self.attach_button.setAccessibleName('Añadir archivos de texto')
         self.attach_button.setToolTip('Añadir archivos de texto')
@@ -260,6 +261,15 @@ class QuickAssistant(GlassDialog):
         self.attached.clicked.connect(self.preview_context)
         self.attached.hide()
         layout.addWidget(self.attached, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.drafts_button = QPushButton(objectName='assistantSources')
+        self.drafts_button.setAutoDefault(False)
+        self.drafts_button.setToolTip('Elegir un borrador de esta sesión')
+        self.drafts_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.drafts_menu = QMenu(self.drafts_button)
+        self.drafts_menu.aboutToShow.connect(self.populate_drafts)
+        self.drafts_button.setMenu(self.drafts_menu)
+        self.drafts_button.hide()
+        layout.addWidget(self.drafts_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.input_group)
         self.connect_button = QPushButton('Conectar', objectName='assistantConnect')
         self.connect_button.setAutoDefault(False)
@@ -346,7 +356,7 @@ class QuickAssistant(GlassDialog):
         card.addStretch()
         root.addWidget(self.voice_card)
         controls = (self.connect_button, self.latest_button, self.speak_button, self.history_button,
-                    self.expand_button, self.fold_button, self.answer, self.attached, self.attach_button,
+                    self.expand_button, self.fold_button, self.answer, self.attached, self.drafts_button, self.attach_button,
                     self.question, self.send_button, self.stop_button)
         for first, second in zip(controls, controls[1:]):
             QWidget.setTabOrder(first, second)
@@ -999,10 +1009,9 @@ class QuickAssistant(GlassDialog):
 
     def realtime_failed(self, message):
         transcript = self.live_question
-        retry = bool(transcript and not self.question.toPlainText().strip())
-        if retry:
-            self.question.setPlainText(transcript)
-        self.show_error(message, retry=retry)
+        if transcript:
+            self.recover_draft(transcript, None)
+        self.show_error(message, retry=bool(transcript))
         self.render_conversation()
         self.update_controls()
 
@@ -1044,10 +1053,38 @@ class QuickAssistant(GlassDialog):
             return
         sent, copied = self.submitted_draft
         self.submitted_draft = None
-        draft = self.question.toPlainText()
-        self.question.setPlainText(f'{sent}\n\n{draft}' if draft.strip() else sent)
-        if not draft.strip():
+        self.recover_draft(sent, copied)
+
+    def recover_draft(self, text, copied):
+        if self.question.toPlainText().strip():
+            self.other_drafts.append((text, copied))
+            self.refresh_drafts()
+        else:
+            self.question.setPlainText(text)
             self.copied_text = copied
+
+    def refresh_drafts(self):
+        count = len(self.other_drafts)
+        self.drafts_button.setText(f'Borradores ({count})')
+        self.drafts_button.setVisible(bool(count))
+
+    def populate_drafts(self):
+        self.drafts_menu.clear()
+        for index in reversed(range(len(self.other_drafts))):
+            text = ' '.join(self.other_drafts[index][0].split())
+            preview = text if len(text) <= 56 else text[:55] + '…'
+            action = self.drafts_menu.addAction(preview.replace('&', '&&'))
+            action.triggered.connect(lambda checked=False, i=index: self.open_draft(i))
+
+    def open_draft(self, index):
+        text, copied = self.other_drafts.pop(index)
+        current = self.question.toPlainText()
+        if current.strip():
+            self.other_drafts.append((current, self.copied_text))
+        self.question.setPlainText(text)
+        self.copied_text = copied
+        self.refresh_drafts()
+        self.question.setFocus()
 
     def render_conversation(self):
         entries = [(turn.question, turn.answer) for turn in self.session.turns]
@@ -1287,6 +1324,7 @@ class QuickAssistant(GlassDialog):
         real_turn = self.realtime.busy
         heard = self.live_reply.strip() if real_turn else ''
         spoken_question = self.live_question.strip()
+        recovered_voice = real_turn and bool(spoken_question) and not heard
         context = self.realtime.result.context if self.realtime.result else ''
         self.voice_stop.stop()
         self.connection.cancel()
@@ -1302,10 +1340,13 @@ class QuickAssistant(GlassDialog):
         elif spoken_question and heard:
             partial = self.session.begin(spoken_question, copied_text=context)
             self.session.complete(partial.id, heard)
+        elif recovered_voice:
+            self.recover_draft(spoken_question, None)
+            self.voice_review = True
         if request is not None or real_turn:
             self.render_conversation()
         self.live_question = self.live_reply = ''
-        self.set_status('')
+        self.set_status('Dictado listo para revisar.' if recovered_voice else '')
         self.update_controls()
         if self.isVisible() and not self.compact_voice:
             self.question.setFocus()
@@ -1318,14 +1359,18 @@ class QuickAssistant(GlassDialog):
         self.hide()
 
     def reset(self):
-        if ((self.session.turns or self.session.clipboard or self.session.paths or self.question.toPlainText().strip()) and
+        has_content = (self.session.turns or self.session.clipboard or self.session.paths
+                       or self.other_drafts or self.question.toPlainText().strip())
+        if (has_content and
                 QMessageBox.question(self, 'Nueva consulta',
-                                     '¿Empezar otra consulta y limpiar esta conversación del panel?',
+                                     '¿Empezar otra consulta y quitar la conversación, los archivos y los borradores del panel?',
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                                      QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes):
             return
         self.stop()
         self.session.reset()
+        self.other_drafts.clear()
+        self.refresh_drafts()
         self.saved_turn = 0
         self.question.clear()
         self.render_conversation()

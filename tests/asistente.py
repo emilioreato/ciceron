@@ -134,6 +134,26 @@ def check_provider(quick):
             assert failed.count() == 1 and 'HTTP 302' in quick.status.text(), (failed.count(), quick.status.text())
             assert len(server.received) == 3 and quick.question.toPlainText() == 'Conservar al fallar'
             assert quick.answer.bubbles[-1].text() == 'En directo' and len(quick.session.turns) == 2
+            with patch.object(quick.connection, 'send'):
+                quick.question.setPlainText('Resume lo que copié')
+                quick.copied_text = 'Fragmento original'
+                quick.send()
+                quick.question.setPlainText('Otra pregunta independiente')
+                quick.answer_failed('Sin conexión.')
+                assert quick.question.toPlainText() == 'Otra pregunta independiente'
+                assert quick.drafts_button.isVisible()
+                quick.populate_drafts()
+                quick.drafts_menu.actions()[0].trigger()
+                assert quick.question.toPlainText() == 'Resume lo que copié'
+                assert quick.copied_text == 'Fragmento original'
+                quick.send()
+                assert 'Fragmento original' in quick.session.pending.context
+                quick.stop()
+                quick.question.clear()
+                quick.open_draft(0)
+                assert quick.question.toPlainText() == 'Otra pregunta independiente'
+                assert not quick.drafts_button.isVisible()
+                quick.question.setPlainText('Conservar al fallar')
             clipboard = Mock()
             with patch.object(QApplication, 'clipboard', return_value=clipboard):
                 quick.copy_reply_action.trigger()
@@ -608,6 +628,12 @@ def check_realtime(quick):
         quick.open_at_cursor()
         quick.speaking_orb.click()
         assert voice.busy and voice.microphone is mic and not quick.compact_voice
+        voice.handle(voice.generation, 'question_preview', 'Revisar el plano')
+        quick.stop_button.click()
+        assert quick.question.toPlainText() == 'Revisar el plano' and not voice.busy
+        quick.question.clear()
+        quick.start_voice_turn()
+        assert voice.busy
         quick.dismiss()
         assert quick.isVisible() and quick.closing_fade.running and not voice.busy
         settle(quick.closing_fade.finished)
