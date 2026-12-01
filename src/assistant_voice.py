@@ -7,7 +7,8 @@ import re
 
 from PySide6.QtCore import QElapsedTimer, QObject, QProcess, QTimer, Signal
 
-from assistant_audio import AudioConnection, Microphone, RECORD_SECONDS, audio_token
+from assistant_audio import (AudioConnection, MIC_BLOCK_BYTES, Microphone, RECORD_SECONDS,
+                             SpeechEnd, audio_level, audio_token)
 
 
 READ_SECTION_LIMIT = 3200
@@ -197,6 +198,8 @@ class AssistantVoice(QObject):
         self.connection.failed.connect(self.cloud_error)
         self.microphone = None
         self.capture_route = None
+        self.capture_speech = None
+        self.capture_clock = QElapsedTimer()
         self.sections = deque()
         self.read_route = None
         self.read_total = 0
@@ -212,7 +215,7 @@ class AssistantVoice(QObject):
     def busy(self):
         return self.mode is not None or self.process_pending
 
-    def start(self, mode, text='', *, settings=None, changes=None):
+    def start(self, mode, text='', *, settings=None, changes=None, end_on_pause=False):
         if self.busy or self.process.state() != QProcess.ProcessState.NotRunning:
             return False
         route = getattr(settings, mode) if settings is not None else None
@@ -232,6 +235,8 @@ class AssistantVoice(QObject):
         if remote:
             self.microphone = Microphone()
             self.capture_route = route, token
+            self.capture_speech = SpeechEnd() if end_on_pause else None
+            self.capture_clock.start()
             self.capture_deadline.start()
         self.mode = mode
         if remote:
@@ -260,13 +265,14 @@ class AssistantVoice(QObject):
         microphone, self.microphone = self.microphone, None
         route, token = self.capture_route
         self.capture_route = None
+        self.capture_speech = None
         try:
             audio = microphone.finish()
         except (OSError, ValueError) as error:
             self.cloud_error(str(error))
             return
         if len(audio) < 6400:
-            self.cloud_error('El dictado fue demasiado corto. Podés reintentar.')
+            self.cloud_error('El dictado fue demasiado corto. Puedes reintentar.')
             return
         try:
             self.connection.start('dictate', route, token, audio)
@@ -343,6 +349,9 @@ class AssistantVoice(QObject):
     def update_level(self):
         if self.microphone is not None:
             try:
+                if self.capture_speech is not None:
+                    self.check_pause()
+                    return
                 level = self.microphone.level()
             except (OSError, ValueError) as error:
                 self.cloud_error(str(error))
@@ -355,6 +364,19 @@ class AssistantVoice(QObject):
             self.level_changed.emit(self.levels[index] / 255)
         else:
             self.stop_meter()
+
+    def check_pause(self):
+        data = self.microphone.read_pcm()
+        for offset in range(0, len(data), MIC_BLOCK_BYTES):
+            frame = data[offset:offset + MIC_BLOCK_BYTES]
+            level = audio_level(frame)
+            self.level_changed.emit(level)
+            _, last = self.capture_speech.feed(frame, level)
+            if last:
+                self.finish_dictation()
+                return
+        if not self.capture_speech.started and self.capture_clock.elapsed() >= 6000:
+            self.cloud_error('No se detectó una frase. Vuelve a pulsar para hablar.')
 
     def stop_meter(self):
         if self.meter.isActive() or self.levels or self.mode == 'dictate':
@@ -387,7 +409,7 @@ class AssistantVoice(QObject):
             if self.dictation_text:
                 self.transcript.emit(self.dictation_text)
             else:
-                self.failed.emit('No se detectó una frase. Podés reintentar o escribir.')
+                self.failed.emit('No se detectó una frase. Puedes reintentar o escribir.')
         else:
             self.spoken.emit()
         self.ended.emit()
@@ -415,6 +437,7 @@ class AssistantVoice(QObject):
         self.read_total = 0
         microphone, self.microphone = self.microphone, None
         self.capture_route = None
+        self.capture_speech = None
         self.input = b''
         if self.process.state() != QProcess.ProcessState.NotRunning:
             self.process.kill()
@@ -422,4 +445,4 @@ class AssistantVoice(QObject):
             try:
                 microphone.finish(discard=True)
             except (OSError, ValueError):
-                self.failed.emit('Windows informó un error al cerrar el micrófono. Revisá el dispositivo.')
+                self.failed.emit('Windows informó un error al cerrar el micrófono. Revisa el dispositivo.')

@@ -21,8 +21,12 @@ AUDIO_PRESETS = {
         'openai': ('https://api.openai.com/v1/audio/transcriptions', 'gpt-transcribe', ''),
         'xai': ('https://api.x.ai/v1/stt', 'grok-voice-transcribe-2.0', ''),
     },
-    'read': {'xai': ('https://api.x.ai/v1/tts', '', 'eve')},
+    'read': {
+        'openai': ('https://api.openai.com/v1/audio/speech', 'gpt-4o-mini-tts', 'marin'),
+        'xai': ('https://api.x.ai/v1/tts', '', 'eve'),
+    },
 }
+REALTIME_VOICES = ('cedar', 'marin')
 
 
 @dataclass(frozen=True)
@@ -38,9 +42,9 @@ class AudioRoute:
             return None
         if self.service == 'custom':
             if not self.model or (capability == 'read' and not self.voice):
-                raise ValueError('Completá el modelo y, para la lectura, la voz.')
+                raise ValueError('Completa el modelo y, para la lectura, la voz.')
             if self.token_env and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.token_env):
-                raise ValueError('Indicá el nombre de la variable de entorno de la clave.')
+                raise ValueError('Indica el nombre de la variable de entorno de la clave.')
             return endpoint(self.url), self.model, self.voice
         preset = AUDIO_PRESETS[capability].get(self.service)
         if preset is None:
@@ -66,7 +70,7 @@ def windows_secret(value, *, protect):
     operation.restype = wintypes.BOOL
     if not operation(ctypes.byref(original), None, None, None, None, 1, ctypes.byref(result)):
         raise ValueError('Windows no pudo proteger la clave.' if protect else
-                         'Volvé a ingresar la clave con esta cuenta de Windows.')
+                         'Vuelve a ingresar la clave con esta cuenta de Windows.')
     release = ctypes.WinDLL('kernel32').LocalFree
     release.argtypes = (ctypes.c_void_p,)
     release.restype = ctypes.c_void_p
@@ -89,6 +93,8 @@ class AssistantSettings:
     dictate: AudioRoute = AudioRoute()
     read: AudioRoute = AudioRoute()
     keys: dict = field(default_factory=dict, repr=False)
+    realtime: bool = False
+    realtime_voice: str = 'cedar'
 
     @classmethod
     def load(cls, path):
@@ -105,14 +111,24 @@ class AssistantSettings:
             if not isinstance(keys, dict) or any(key not in KEY_PROVIDERS or not isinstance(value, str)
                                                  for key, value in keys.items()):
                 raise ValueError('Configuración de claves inválida.')
-            settings = cls(read_fields(Provider, data['text']), read_fields(AudioRoute, data['dictate']),
-                           read_fields(AudioRoute, data['read']), keys)
+            text = read_fields(Provider, data['text'])
+            dictate = read_fields(AudioRoute, data['dictate'])
+            realtime = data.get('realtime', text.profile == 'openai' and dictate.service == 'openai')
+            if not isinstance(realtime, bool):
+                raise ValueError('Configuración de voz rápida inválida.')
+            voice = data.get('realtime_voice', 'cedar')
+            read = read_fields(AudioRoute, data['read'])
+            if 'realtime' not in data and realtime and read.service == 'windows':
+                read = AudioRoute('openai', voice=voice)
+            settings = cls(text, dictate, read, keys, realtime, voice)
         else:
             raise ValueError('La versión de la configuración es incompatible.')
         settings.validate()
         return settings
 
     def validate(self):
+        if self.realtime_voice not in REALTIME_VOICES:
+            raise ValueError('Selecciona una voz de OpenAI disponible.')
         if self.text.url:
             self.text.validate()
         self.dictate.target('dictate')
@@ -128,7 +144,7 @@ class AssistantSettings:
             try:
                 return windows_secret(b64decode(encrypted, validate=True), protect=False).decode('ascii')
             except ValueError as error:
-                raise ValueError(f'Volvé a ingresar la clave API de {KEY_PROVIDERS[provider][0]} en Conexiones.') from error
+                raise ValueError(f'Vuelve a ingresar la clave API de {KEY_PROVIDERS[provider][0]} en Conexiones.') from error
         return os.environ.get(KEY_PROVIDERS[provider][1], '')
 
     def save(self, path, changes):
@@ -139,7 +155,7 @@ class AssistantSettings:
                 keys.pop(provider, None)
                 continue
             if not re.fullmatch(r'[!-~]{1,4096}', value):
-                raise ValueError('Revisá la clave. Los espacios y saltos de línea no son válidos.')
+                raise ValueError('Revisa la clave. Los espacios y saltos de línea no son válidos.')
             keys[provider] = b64encode(windows_secret(value.encode('ascii'), protect=True)).decode('ascii')
         atomic_json(path, {**asdict(self), 'version': 1, 'keys': keys})
-        return AssistantSettings(self.text, self.dictate, self.read, keys)
+        return AssistantSettings(self.text, self.dictate, self.read, keys, self.realtime, self.realtime_voice)

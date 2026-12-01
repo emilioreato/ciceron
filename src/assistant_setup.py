@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from assistant_audio import AudioConnection, SAMPLE_RATE, audio_token, pcm_wave
 from assistant_connection import ANTHROPIC, PROTOCOL, TEXT_PRESETS, AssistantConnection, Provider
-from assistant_settings import AUDIO_PRESETS, KEY_PROVIDERS, AssistantSettings, AudioRoute
+from assistant_settings import AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_VOICES, AssistantSettings, AudioRoute
 from assistant_voice import AssistantVoice
 
 
@@ -116,7 +116,7 @@ class AudioSetup(QWidget):
         if service == 'windows':
             hint = 'Usa las voces en español instaladas en Windows.'
         elif self.capability == 'dictate':
-            hint = 'Al terminar el dictado, se envía el audio al servicio elegido. Podés editar el texto antes de preguntar.'
+            hint = 'Al terminar el dictado, se envía el audio al servicio elegido. Puedes editar el texto antes de preguntar.'
         else:
             hint = 'Al pulsar Leer en voz alta, se envía la respuesta elegida al servicio para generar una voz sintética.'
         self.hint.setText(hint)
@@ -154,6 +154,17 @@ class ConnectionSetup(QDialog):
         self.text_setup = TextSetup(settings.text)
         self.dictate_setup = AudioSetup('dictate', settings.dictate)
         self.read_setup = AudioSetup('read', settings.read)
+        self.realtime_option = QCheckBox('Conversación en directo con OpenAI')
+        self.realtime_option.setChecked(settings.realtime)
+        self.realtime_option.setToolTip(
+            'En el acceso rápido, una pausa termina la pregunta y la voz empieza a sonar en cuanto llega. '
+            'Envía audio a OpenAI y consume saldo por el audio de entrada y salida.')
+        self.dictate_setup.layout().addRow(self.realtime_option)
+        self.realtime_voice = QComboBox()
+        for voice in REALTIME_VOICES:
+            self.realtime_voice.addItem(voice.capitalize(), voice)
+        self.realtime_voice.setCurrentIndex(self.realtime_voice.findData(settings.realtime_voice))
+        self.dictate_setup.layout().addRow('Voz de conversación', self.realtime_voice)
         self.tabs.addTab(self.text_setup, 'Texto')
         self.tabs.addTab(self.dictate_setup, 'Dictado')
         self.tabs.addTab(self.read_setup, 'Lectura')
@@ -208,9 +219,12 @@ class ConnectionSetup(QDialog):
             page.url.textEdited.connect(self.error.clear)
             page.token.textEdited.connect(self.error.clear)
         self.text_setup.protocol.currentIndexChanged.connect(self.error.clear)
+        self.text_setup.service.currentIndexChanged.connect(self.refresh_realtime)
+        self.realtime_option.toggled.connect(self.refresh_realtime)
         self.read_setup.voice.textEdited.connect(self.error.clear)
         self.finished.connect(self.cancel_test)
         self.refresh_test()
+        self.refresh_realtime()
         self.resize(535, self.sizeHint().height())
 
     def use_economical_openai(self):
@@ -218,9 +232,15 @@ class ConnectionSetup(QDialog):
             page.service.setCurrentIndex(page.service.findData(provider))
         self.text_setup.model.clear()
         self.dictate_setup.model.clear()
+        self.realtime_option.setChecked(False)
         self.tabs.setCurrentIndex(3)
         self.credentials['openai'][0].setFocus()
         self.error.setText('Luna · Dictado de OpenAI · Voz de Windows')
+
+    def refresh_realtime(self):
+        self.realtime_option.setEnabled(self.text_setup.service.currentData() == 'openai')
+        self.dictate_setup.layout().setRowVisible(
+            self.realtime_voice, self.realtime_option.isEnabled() and self.realtime_option.isChecked())
 
     def refresh_test(self):
         self.error.clear()
@@ -264,7 +284,7 @@ class ConnectionSetup(QDialog):
             route = page.route()
             if page is self.text_setup:
                 token = self.settings.token(route.profile, changes)
-                self.text_check.send(route, 'Respondé solo con la palabra Hola.', '', [], token)
+                self.text_check.send(route, 'Responde solo con la palabra Hola.', '', [], token, spoken=True)
             elif page is self.dictate_setup:
                 token = audio_token(self.settings, route, changes)
                 sample = pcm_wave(bytes(SAMPLE_RATE * 4), SAMPLE_RATE)
@@ -272,7 +292,7 @@ class ConnectionSetup(QDialog):
             else:
                 settings = AssistantSettings(read=route, keys=self.settings.keys)
                 if not self.voice_check.start('read', VOICE_SAMPLE, settings=settings, changes=changes) and self.testing:
-                    self.finish_test('El audio todavía se está deteniendo. Volvé a probar.')
+                    self.finish_test('El audio todavía se está deteniendo. Vuelve a probar.')
         except (ValueError, OSError) as error:
             self.finish_test(str(error))
 
@@ -294,7 +314,9 @@ class ConnectionSetup(QDialog):
         changes = self.pending_keys()
         try:
             settings = AssistantSettings(self.text_setup.route(), self.dictate_setup.route(), self.read_setup.route(),
-                                         self.settings.keys)
+                                         self.settings.keys,
+                                         self.realtime_option.isEnabled() and self.realtime_option.isChecked(),
+                                         self.realtime_voice.currentData())
             self.settings = settings.save(self.path, changes)
         except (ValueError, OSError) as error:
             self.error.setText(str(error))

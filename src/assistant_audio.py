@@ -5,7 +5,7 @@ from ctypes import wintypes
 from io import BytesIO
 import json
 import os
-from struct import error as StructError
+from struct import error as StructError, iter_unpack
 from uuid import uuid4
 import wave
 
@@ -23,6 +23,38 @@ MAX_TRANSCRIPT = 6000
 MIC_BLOCK_BYTES = SAMPLE_RATE * 2 * 80 // 1000
 MIC_BUFFER_COUNT = 8
 WAVE_HEADER_DONE = 1
+
+
+def audio_level(data):
+    if not data:
+        return 0.0
+    squares = sum(sample * sample for (sample,) in iter_unpack('<h', data))
+    return min(1.0, (squares / (len(data) // 2)) ** .5 / 2800)
+
+
+class SpeechEnd:
+    """Keep the start of the phrase and finish after a pause following speech."""
+
+    def __init__(self, frame_ms=80, *, start_ms=160, pause_ms=560):
+        self.started = False
+        self.loud = 0
+        self.quiet = 0
+        self.start_frames = (start_ms + frame_ms - 1) // frame_ms
+        self.pause_frames = (pause_ms + frame_ms - 1) // frame_ms
+        self.lead = deque(maxlen=max(1, 320 // frame_ms))
+
+    def feed(self, frame, level):
+        if self.started:
+            self.quiet = self.quiet + 1 if level < .09 else 0
+            return frame, self.quiet >= self.pause_frames
+        self.lead.append(frame)
+        self.loud = self.loud + 1 if level >= .13 else 0
+        if self.loud < self.start_frames:
+            return b'', False
+        self.started = True
+        initial = b''.join(self.lead)
+        self.lead.clear()
+        return initial, False
 
 
 class WaveFormat(ctypes.Structure):
@@ -56,7 +88,7 @@ def usable_wav(data):
 
 
 class Microphone:
-    def __init__(self):
+    def __init__(self, rate=SAMPLE_RATE, *, frame_ms=80):
         if os.name != 'nt':
             raise ValueError('La captura del micrófono requiere Windows.')
         self.api = ctypes.WinDLL('winmm')
@@ -68,15 +100,18 @@ class Microphone:
         for name in ('waveInStart', 'waveInReset', 'waveInClose'):
             getattr(self.api, name).argtypes = (ctypes.c_void_p,)
         self.device = ctypes.c_void_p()
+        self.rate = rate
+        self.block_bytes = rate * 2 * frame_ms // 1000
+        self.read_offset = 0
         self.samples = bytearray()
         self.buffers = []
         self.queued = deque()
-        audio_format = WaveFormat(1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16, 0)
+        audio_format = WaveFormat(1, 1, rate, rate * 2, 2, 16, 0)
         if self.api.waveInOpen(ctypes.byref(self.device), 0xffffffff, ctypes.byref(audio_format), 0, 0, 0):
-            raise ValueError('No se pudo abrir el micrófono predeterminado. Revisá el dispositivo y sus permisos.')
+            raise ValueError('No se pudo abrir el micrófono predeterminado. Revisa el dispositivo y sus permisos.')
         try:
-            for _ in range(MIC_BUFFER_COUNT):
-                block = ctypes.create_string_buffer(MIC_BLOCK_BYTES)
+            for _ in range(MIC_BUFFER_COUNT * 80 // frame_ms):
+                block = ctypes.create_string_buffer(self.block_bytes)
                 header = WaveHeader(ctypes.cast(block, ctypes.c_void_p), len(block))
                 if self.api.waveInPrepareHeader(self.device, ctypes.byref(header), ctypes.sizeof(header)):
                     raise ValueError('No se pudo preparar la captura del micrófono.')
@@ -95,7 +130,7 @@ class Microphone:
 
     def collect(self, *, recording):
         latest = b''
-        remaining = SAMPLE_RATE * 2 * RECORD_SECONDS - len(self.samples)
+        remaining = self.rate * 2 * RECORD_SECONDS - len(self.samples)
         # The driver owns queued blocks until WHDR_DONE. Keep their order
         # when collecting both full blocks and the final partial one.
         while self.queued and self.queued[0][0].flags & WAVE_HEADER_DONE:
@@ -117,7 +152,13 @@ class Microphone:
                    for offset in range(0, len(samples), 10))
         return min(1.0, (peak / 32768) ** .5 * 1.25)
 
-    def finish(self, *, discard=False):
+    def read_pcm(self):
+        self.collect(recording=True)
+        data = bytes(self.samples[self.read_offset:])
+        self.read_offset = len(self.samples)
+        return data
+
+    def finish(self, *, discard=False, pcm=False):
         if not self.device:
             return b''
         self.api.waveInReset(self.device)
@@ -130,7 +171,9 @@ class Microphone:
         self.buffers.clear()
         self.queued.clear()
         try:
-            return pcm_wave(self.samples, SAMPLE_RATE) if self.samples and not discard else b''
+            if self.samples and not discard:
+                return bytes(self.samples[self.read_offset:]) if pcm else pcm_wave(self.samples, self.rate)
+            return b''
         finally:
             self.samples.clear()
 
@@ -143,7 +186,7 @@ def audio_token(settings, route, changes=None):
         return token
     token = settings.token(route.service, changes)
     if not token:
-        raise ValueError(f'Agregá la clave API de {KEY_PROVIDERS[route.service][0]} en Conexiones.')
+        raise ValueError(f'Añade la clave API de {KEY_PROVIDERS[route.service][0]} en Conexiones.')
     return token
 
 
@@ -166,7 +209,7 @@ class AudioConnection(QObject):
         self.network = QNetworkAccessManager(self)
         self.reply = None
         self.deadline = QTimer(self, interval=55_000, singleShot=True)
-        self.deadline.timeout.connect(lambda: self.fail('El proveedor de voz tardó demasiado. Podés reintentar.'))
+        self.deadline.timeout.connect(lambda: self.fail('El proveedor de voz tardó demasiado. Puedes reintentar.'))
         self.buffer = bytearray()
 
     def start(self, capability, route, token, content, *, allow_empty_transcript=False):
@@ -230,7 +273,7 @@ class AudioConnection(QObject):
                 self.failed.emit('El proveedor devolvió una transcripción incompatible.')
                 return
             if (not text and not self.allow_empty_transcript) or len(text) > MAX_TRANSCRIPT:
-                self.failed.emit('No se recibió un dictado utilizable. Podés reintentar o escribir.')
+                self.failed.emit('No se recibió un dictado utilizable. Puedes reintentar o escribir.')
                 return
             self.transcript.emit(text)
         elif usable_wav(data):

@@ -964,7 +964,7 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
     dock.pure = version in ('v3', 'v4')
     dock.set_glass(not dock.monochrome)
     dock.set_entries([(str(i), 'clock', lambda: None) for i in range(9)], primary_count=3,
-                     group_apps=True, expand_mode=mode)
+                     group_apps=True, expand_mode=mode, assistant=('Asistente', 'assistant', lambda: None))
     dock.show()
     try:
         with patch.object(dock, 'pointer_over_dock', return_value=True), patch.object(dock, 'prepare_layer'):
@@ -973,8 +973,20 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
             app.processEvents()
             viewport = client_bounds(int(dock.winId()))
             compact = dock.capsule_height
+            inset = dock.assistant_space
+            circle = dock.assistant_rect()
+            center = circle.center().toPoint()
+            gap = QPoint(center.x(), round((circle.bottom() + dock.material_rect().top()) / 2))
+            assert circle.width() == circle.height() == dock.material_rect().width() - dock.ASSISTANT_WIDTH_REDUCTION
+            assert circle.center().x() == dock.material_rect().center().x()
+            assert circle.bottom() < dock.material_rect().top()
+            assert dock.mask().contains(center) and not dock.mask().contains(gap)
+            assert dock.childAt(center) is dock.assistant_button
+            assert circle.top() >= dock.ASSISTANT_PAINT_MARGIN
+            assert dock.mask().contains((circle.topLeft() + QPointF(circle.width() / 2, -1)).toPoint())
+            assert not dock.assistant_button.hitButton(QPoint())
             assert dock.layer.isHidden() == dock.monochrome
-            below = QPoint(round(dock.optic_rect().center().x()), compact + 4)
+            below = QPoint(round(dock.optic_rect().center().x()), inset + compact + 4)
             assert dock.rect().contains(below) and not dock.mask().contains(below)
             if mode == 'hover':
                 # The dark pocket has a visible lip and a shaded interior in one contour.
@@ -993,11 +1005,17 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
                 frame = QImage(viewport[2], viewport[3], QImage.Format.Format_RGB32)
                 frame.fill(QColor('#294071'))
                 with QPainter(frame) as painter:
-                    cutoff = round(compact * viewport[3] / dock.height())
+                    cutoff = round((inset + compact) * viewport[3] / dock.height())
                     painter.fillRect(0, cutoff, frame.width(), frame.height() - cutoff, QColor('#218de5'))
                 dock.layer.set_frame(frame, viewport, notify_parent=False)
                 dock.using_glass = True
-                dock.layer.grabFramebuffer()
+                pixels = dock.layer.grabFramebuffer()
+                density = pixels.width() / dock.width()
+                circle_color = pixels.pixelColor(center * density)
+                rail_color = pixels.pixelColor(dock.material_rect().center().toPoint() * density)
+                assert circle_color.alpha() > 150
+                assert max(abs(first - second) for first, second in zip(circle_color.getRgb(), rail_color.getRgb())) <= 3
+                assert pixels.pixelColor(gap * density).alpha() == 0
                 fbo = dock.layer.defaultFramebufferObject()
             dock.toggle_apps()
             assert dock.apps_animation.running and dock.capsule_height == compact
@@ -1008,7 +1026,8 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
                 arrow_y = dock.handle.mapToGlobal(QPoint()).y() + dock.handle.arrow_path().elementAt(1).y
                 assert arrow_y == dock.screen.geometry().center().y(), (version, mode, tick)
                 assert dock.capsule_height > compact
-                assert dock.mask().contains(QPoint(round(dock.optic_rect().center().x()), dock.capsule_height - 12))
+                assert dock.assistant_rect() == circle
+                assert dock.mask().contains(QPoint(round(dock.optic_rect().center().x()), inset + dock.capsule_height - 12))
                 if dock.monochrome:
                     pixels = dock.grab().toImage()
                 else:
@@ -1017,7 +1036,7 @@ for version, mode in product(('v1', 'v2', 'v3', 'v4'), ('click', 'hover')):
                     assert dock.layer.glass_mix == 1.0 and dock.layer.frame_bounds == viewport
                 scale = pixels.devicePixelRatio()
                 x = round((dock.optic_rect().right() - 8) * scale)
-                y = round((dock.capsule_height - 27) * scale)
+                y = round((inset + dock.capsule_height - 27) * scale)
                 pixel = pixels.pixelColor(x, y)
                 if dock.monochrome:
                     assert pixel.name() == '#f7f7f7' and pixel.alpha() == 255, pixel
@@ -1073,11 +1092,18 @@ try:
         voice.open_at_cursor(shortcut=True)
         wait_for_opening(lambda: voice.windowOpacity() > .98 and not voice.fade.running)
         assert voice.shows == 1 and voice.hides == 0
+        voice.awaiting_reveal = True
+        voice.apply_reveal(0.0)
+        voice.show_opening_hint()
+        assert voice.awaiting_reveal and voice.speaking_orb.opening_hint and voice.windowOpacity() > .8
+        voice.present_material_opening(voice.material_opening_opacity)
+        assert not voice.speaking_orb.opening_hint and voice.windowOpacity() > .8
+        wait_for_opening(lambda: not voice.fade.running)
         geometry = voice.geometry()
-        voice.set_status('Escuchando…', 'Vos')
+        voice.set_status('Escuchando…')
         voice.set_voice_transcript('Una consulta de prueba')
-        voice.set_status('Respondiendo…', 'Asistente')
-        voice.voice_caption.setPlainText('Respuesta breve.')
+        voice.set_status('Respondiendo…')
+        voice.append_voice_caption('Respuesta breve.')
         app.processEvents()
         assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
 
@@ -1089,14 +1115,15 @@ try:
         app.processEvents()
         sphere, caption = voice.voice_material_regions()
         assert sphere.width() == sphere.height() == voice.speaking_orb.SIZE
-        assert sphere.bottom() <= caption.top() and voice.rect().contains(caption.toRect())
+        assert caption.bottom() < sphere.center().y() and voice.rect().contains(caption.toRect())
+        assert caption.top() == 0 and caption.height() == 55
         center = sphere.center().toPoint()
         source = QImage(voice.width(), voice.height(), QImage.Format.Format_RGBA8888)
         source.fill(QColor('#e85136'))
         painter = QPainter(source)
         painter.fillRect(center.x() + 22, 0, source.width(), source.height(), QColor('#167dbe'))
         painter.fillRect(center.x() + 96, 0, source.width(), source.height(), QColor('#1bd477'))
-        for y in range(int(caption.top()), source.height(), 2):
+        for y in range(int(caption.top()), int(caption.bottom()), 2):
             painter.fillRect(0, y, source.width(), 1, QColor('white'))
             painter.fillRect(0, y + 1, source.width(), 1, QColor('black'))
         painter.end()
@@ -1111,8 +1138,20 @@ try:
         assert frame.pixelColor(4, 4).alpha() == 0
         blurred = [frame.pixelColor(round(caption.center().x() * scale),
                                     round((caption.center().y() + offset) * scale)) for offset in range(-4, 5)]
-        assert all(pixel.alpha() > 180 and 30 < pixel.red() < 220 for pixel in blurred)
+        assert all(pixel.alpha() > 140 and 12 < pixel.red() < 105 for pixel in blurred)
         assert max(pixel.red() for pixel in blurred) - min(pixel.red() for pixel in blurred) < 20
+        shades = []
+        for background in ('#122738', '#f4e3d3'):
+            tint_sample = QImage(source.size(), source.format())
+            tint_sample.fill(QColor(background))
+            layer.set_frame(tint_sample)
+            glass = layer.grabFramebuffer()
+            pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.height() * .25 * scale))
+            rgb = pixel.getRgb()[:3]
+            assert max(rgb) - min(rgb) < 12 and max(rgb) < 105
+            shades.append(sum(rgb))
+        assert shades[1] > shades[0] + 30
+        layer.set_frame(source)
         orb = voice.speaking_orb
         assert layer.capture_interval() == 40
         orb.set_active(True)
@@ -1123,8 +1162,16 @@ try:
         voice.voice.level_changed.emit(.9)
         QTest.qWait(68)
         assert orb.level > .4
-        assert layer.grabFramebuffer() != frame
-        orb.pressed.emit()
+        reacting = layer.grabFramebuffer()
+        assert reacting != frame
+        for dx, dy in ((44, 0), (-44, 0), (0, 44), (0, -44)):
+            edge_pixel = QPoint(round((center.x() + dx) * scale), round((center.y() + dy) * scale))
+            assert reacting.pixelColor(edge_pixel).alpha() == frame.pixelColor(edge_pixel).alpha()
+        with patch.object(voice, 'configure_voice') as clicked:
+            QTest.mousePress(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+            assert orb.isDown() and orb.wave < 0
+            QTest.mouseRelease(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+            clicked.assert_called_once()
         assert orb.wave >= 0 and voice.voice_waving
         assert voice.voice_material_regions()[0].width() == orb.WAVE_SIZE
         assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
@@ -1135,23 +1182,50 @@ try:
         orb.wave = .56
         ripple = layer.grabFramebuffer().pixelColor(outer)
         assert ripple.alpha() > 70 and ripple.blue() > 145, ripple.name()
+        wave_bounds = voice.voice_material_regions()[0]
+        assert voice.rect().contains(wave_bounds.toRect())
+        below = QPoint(round(center.x() * scale), round((center.y() + 102) * scale))
+        assert abs(layer.grabFramebuffer().pixelColor(below).alpha() - ripple.alpha()) < 4
+        strip_bottom = frame.pixelColor(round(caption.center().x() * scale), round((caption.bottom() - 3) * scale))
+        assert strip_bottom.alpha() < 30
+        uniform = QImage(source.size(), source.format())
+        uniform.fill(QColor('#829fbb'))
+        layer.set_frame(uniform)
+        orb.wave = .34
+        symmetric = layer.grabFramebuffer()
+        points = ((0, -75), (75, 0), (0, 75), (-75, 0))
+        samples = [symmetric.pixelColor(round((center.x() + dx) * scale), round((center.y() + dy) * scale))
+                   for dx, dy in points]
+        assert all(pixel.alpha() > 45 for pixel in samples)
+        assert max(max(channel) - min(channel) for channel in zip(*(pixel.getRgb() for pixel in samples))) <= 4
+        layer.set_frame(source)
         voice.voice.level_changed.emit(0)
         QTest.qWait(orb.WAVE_MS + 80)
         assert orb.wave < 0 and not orb.timer.isActive()
         assert voice.voice_material_regions()[0] == sphere and not voice.voice_waving
         assert layer.grabFramebuffer().pixelColor(outer).alpha() == 0
-        voice.open_at_cursor()
+        chat_center = voice.caption_button.mapTo(voice, voice.caption_button.rect().center())
+        QTest.mouseClick(voice.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, chat_center)
         assert voice.isVisible() and not voice.compact_voice and voice.shows == 1 and voice.hides == 0
-        assert voice.material is layer and voice.speaking_orb.isVisible() and voice.geometry() == geometry
+        assert voice.material is layer and voice.speaking_orb.isVisible() and voice.pos() == geometry.topLeft()
         start_panel = voice.voice_material_regions()[1]
         wait_for_opening(lambda: not voice.composer_reveal.running)
         end_panel = voice.voice_material_regions()[1]
         assert abs(start_panel.center().x() - end_panel.center().x()) <= 1
         assert end_panel.width() > start_panel.width() and start_panel.top() == end_panel.top()
-        close = voice.close_button
-        hit = close.mapTo(voice, close.rect().center())
-        assert close.isVisible() and voice.mask().contains(hit) and voice.childAt(hit) is close
-        QTest.mouseClick(close, Qt.MouseButton.LeftButton)
+        orb.wave = -1.0
+        uniform = QImage(voice.size(), QImage.Format.Format_RGBA8888)
+        uniform.fill(QColor('#829fbb'))
+        layer.set_frame(uniform)
+        chat_frame = layer.grabFramebuffer()
+        assert end_panel.contains(QPointF(center + QPoint(0, 102)))
+        orb.launch_wave()
+        orb.wave = .56
+        wave_over_chat = layer.grabFramebuffer()
+        assert wave_over_chat.pixelColor(below).blue() > chat_frame.pixelColor(below).blue() + 30
+        QTest.keyClick(voice.question, Qt.Key.Key_Escape)
+        assert voice.isVisible() and voice.closing_fade.running
+        wait_for_opening(lambda: not voice.isVisible())
         assert not voice.isVisible()
         assert voice.hides == 1
 finally:

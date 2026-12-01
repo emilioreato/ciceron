@@ -160,10 +160,8 @@ class AssistantAccess(QAbstractNativeEventFilter):
                     and self.receiver is not None and message.hWnd == int(self.receiver.winId())):
                 if message.message == self.mouse.MESSAGE and message.wParam in (1, 2):
                     if message.lParam == self.mouse.state[0] and self.mouse.bindings[message.wParam - 1] != 'off':
-                        if message.wParam == 1:
-                            self.dispatch()
-                        else:
-                            self.open_assistant()
+                        if not self.hotkey_timer.isActive():
+                            self.hotkey_timer.start()
                     return True, 0
                 if message.message == self.mouse.STATUS and message.lParam == id(self.mouse):
                     self.mouse_available = bool(message.wParam)

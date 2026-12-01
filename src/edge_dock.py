@@ -10,7 +10,7 @@ from OpenGL import GL
 from OpenGL.error import GLError
 from shiboken6 import isValid as qobject_is_valid
 from PySide6.QtCore import (QAbstractNativeEventFilter, QEasingCurve, QEvent, QPoint, QPointF,
-                           QRect, QRectF, Qt, QTimer)
+                           QRect, QRectF, QSize, Qt, QTimer)
 from PySide6.QtGui import (
     QColor, QCursor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
     QRegion, QShortcut, QSurfaceFormat
@@ -75,11 +75,12 @@ def tool_icon(name, *, light_background=False):
             path.moveTo(11, y)
             path.lineTo(right, y)
     elif name == 'assistant':
-        path.addEllipse(QRectF(5, 5, 22, 22))
-        path.moveTo(9, 18)
-        path.cubicTo(13, 13, 16, 24, 23, 13)
-        path.moveTo(12, 12)
-        path.quadTo(14, 9, 17, 10)
+        path.moveTo(16, 5.5)
+        path.quadTo(17.7, 14.3, 26.5, 16)
+        path.quadTo(17.7, 17.7, 16, 26.5)
+        path.quadTo(14.3, 17.7, 5.5, 16)
+        path.quadTo(14.3, 14.3, 16, 5.5)
+        path.closeSubpath()
     elif name in ('apps', 'less'):
         if name == 'less':
             path.moveTo(10, 17)
@@ -125,6 +126,7 @@ class DockIcon(QToolButton):
         super().__init__(parent)
         self.wheel = wheel
         self.gesture_mark = False
+        self.circular = False
         self.row_opacity = 1.0
         self.panel_key = panel_key or ({'clock': 'clock', 'browser': 'browser', 'lens': 'effects',
                            'calendar': 'calendar', 'assistant': 'assistant'}.get(icon)
@@ -155,16 +157,35 @@ class DockIcon(QToolButton):
         if self.gesture_mark:
             self.paint_gesture_pocket(painter, center, dock.is_light())
             return
-        if self.hasFocus():
+        if self.circular and (self.hasFocus() or self.underMouse() or self.isDown()):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 36) if dock.is_light() else QColor(255, 255, 255, 38))
+            painter.drawEllipse(QRectF(self.rect()).adjusted(2, 2, -2, -2))
+        elif self.hasFocus():
             painter.setPen(QPen(QColor('#e5e5e5'), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(QRectF(center.x() - 19, center.y() - 19, 38, 38), 10, 10)
-        size = round(min(self.width(), self.height()) * .68)
+        icon_scale = .46 if self.circular else .68
+        size = round(min(self.width(), self.height()) * icon_scale)
         if size > 0:
-            area = QRect(round(center.x() - size / 2), round(center.y() - size / 2), size, size)
             light = dock.is_light()
             icon = self.light_icon if light and self.light_icon is not None else self.icon()
-            icon.paint(painter, area)
+            if self.circular:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                center = dock.assistant_rect().center() - QPointF(self.pos())
+                glyph = icon.pixmap(QSize(size, size), painter.device().devicePixelRatioF())
+                bounds = glyph.deviceIndependentSize()
+                painter.drawPixmap(center - QPointF(bounds.width() / 2, bounds.height() / 2), glyph)
+            else:
+                area = QRect(round(center.x() - size / 2), round(center.y() - size / 2), size, size)
+                icon.paint(painter, area)
+
+    def hitButton(self, pos):
+        if not self.circular:
+            return super().hitButton(pos)
+        circle = self.parentWidget().assistant_rect().translated(-QPointF(self.pos()))
+        offset = QPointF(pos) - circle.center()
+        return QPointF.dotProduct(offset, offset) <= (circle.width() / 2) ** 2
 
     def paint_gesture_pocket(self, painter, center, light):
         active = self.underMouse() or self.hasFocus() or self.isDown()
@@ -372,9 +393,18 @@ class DockOptics(QOpenGLWidget):
     def draw_glass(self, width):
         owner = self.parentWidget()
         dock = owner if isinstance(owner, EdgeDock) else owner.dock
+        if owner is dock:
+            self.draw_material(width, dock, dock.material_rect(), owner.CORNER_RADIUS, dock.glass_opacity())
+            circle = dock.assistant_rect()
+            if not circle.isEmpty():
+                self.draw_material(width, dock, circle, circle.width() / 2, dock.assistant_opacity())
+        else:
+            self.draw_material(width, dock, owner.optic_rect(), owner.CORNER_RADIUS, 1.0)
+
+    def draw_material(self, width, dock, rect, corner, opacity):
+        owner = self.parentWidget()
         phase = time.monotonic() - dock.started
         viewport_w, viewport_h = self.width(), self.height()
-        rect = owner.material_rect() if owner is dock else owner.optic_rect()
         surface = (rect.x() / viewport_w, rect.y() / viewport_h,
                    rect.width() / viewport_w, rect.height() / viewport_h)
         current = client_bounds(int(owner.winId()))
@@ -400,12 +430,11 @@ class DockOptics(QOpenGLWidget):
         if getattr(dock, 'pure', False):
             from window_glass import draw_clear_material
             draw_clear_material(self, self.program, self.uniform, rect, sample,
-                                (physical_width, physical_height), owner.CORNER_RADIUS,
-                                dock.glass_opacity() if owner is dock else 1.0,
+                                (physical_width, physical_height), corner, opacity,
                                 controls=owner is not dock, light=light if owner is dock else not owner.dark,
                                 glass_mix=glass_mix, provisional=provisional)
             return
-        radius = owner.CORNER_RADIUS * view_width / viewport_w
+        radius = corner * view_width / viewport_w
         # Keep the shader's perimeter wave available; the dock rests still.
         paint_optic(self.program, self.uniform, physical_width, sample, QPointF(), phase,
                     ((-1, -1), (1, -1), (1, 1), (-1, 1)),
@@ -414,14 +443,15 @@ class DockOptics(QOpenGLWidget):
                     panel_radius=min(physical_width / 2, physical_height / 2, radius),
                     glass_tone=float(bool(self.light)),
                     glass_blur=(2.35 if owner is dock else 3.2) - math.log2(captured_width / width),
-                    glass_opacity=dock.glass_opacity() if owner is dock else 1.0,
+                    glass_opacity=opacity,
                     glass_mix=glass_mix, provisional=provisional)
 
     def set_frame(self, frame, bounds, *, notify_parent=True, stabilize=False):
         # Brief exposures while the foreground changes must not reverse the
         # palette for one frame. Keep the previous texture and ink together.
         owner = self.parentWidget()
-        sample_height = owner.compact_height / max(1, self.height()) if isinstance(owner, EdgeDock) else 1.0
+        sample_height = ((owner.compact_height + owner.assistant_space) / max(1, self.height())
+                         if isinstance(owner, EdgeDock) else 1.0)
         light = backdrop_is_light(frame, self.light, sample_height=sample_height)
         if stabilize and self.light is not None and light != self.light:
             now = time.monotonic()
@@ -1106,6 +1136,9 @@ class EdgeDock(QWidget):
     CORNER_RADIUS = 16
     STEP = 38
     DIAMETER = 34
+    ASSISTANT_WIDTH_REDUCTION = 4
+    ASSISTANT_PAINT_MARGIN = 2
+    ASSISTANT_GAP = 8
     HOVER_DELAY_MS = 16
     HOVER_PROBE_MS = 40
     HOVER_IDLE_PROBE_MS = 120
@@ -1156,6 +1189,8 @@ class EdgeDock(QWidget):
         self.layer.setVisible(QApplication.platformName() == 'windows')
         self.open_settings = open_settings
         self.entries = []
+        self.assistant_button = None
+        self.assistant_space = 0
         self.primary_count = 0
         self.group_apps = False
         self.apps_expand_mode = 'click'
@@ -1277,8 +1312,18 @@ class EdgeDock(QWidget):
             self.set_screen(screen)
         return screen
 
-    def set_entries(self, entries, *, primary_count=None, group_apps=False, expand_mode='click', open_library=None):
+    def set_entries(self, entries, *, primary_count=None, group_apps=False, expand_mode='click',
+                    open_library=None, assistant=None):
         self.rows = []
+        if self.assistant_button is not None:
+            self.assistant_button.hide()
+            self.assistant_button.deleteLater()
+        self.assistant_button = None
+        if assistant is not None:
+            self.assistant_button = DockIcon(self, *assistant)
+            self.assistant_button.circular = True
+            self.assistant_button.setToolTip('Abrir o cerrar el asistente')
+            self.assistant_button.hide()
         for button in self.entries:
             button.hide()
             button.deleteLater()
@@ -1405,35 +1450,42 @@ class EdgeDock(QWidget):
         if area.isEmpty():
             self.apps_animation.stop()
             return
-        slots = max(1, (area.height() - 16) // self.STEP)
-        collapsed = self.visible_rows(slots, expanded=False)
-        width = min(self.WIDTH, area.width())
         handle_height = DockHandle.height_for_work_area(area.height())
+        width = min(self.WIDTH, area.width())
+        capsule_width = min(self.CAPSULE_WIDTH, width - self.EDGE_INSET)
+        header = (max(1, capsule_width - self.ASSISTANT_WIDTH_REDUCTION)
+                  + self.ASSISTANT_GAP + self.ASSISTANT_PAINT_MARGIN)
+        self.assistant_space = header if self.assistant_button is not None and area.height() >= header + handle_height else 0
+        available = area.height() - self.assistant_space
+        slots = max(1, (available - 16) // self.STEP)
+        collapsed = self.visible_rows(slots, expanded=False)
         self.handle_work_height = handle_height
         has_toggle = self.apps_toggle in collapsed
         gesture = has_toggle and self.apps_expand_mode == 'hover'
         rows_height = len(collapsed) * self.STEP + 16
         if gesture:
             rows_height -= self.STEP - self.APPS_GESTURE_HEIGHT
-        collapsed_height = min(max(handle_height, rows_height), area.height())
+        collapsed_height = min(max(handle_height, rows_height), available)
         center_y = max(area.top(), min(area.bottom(), screen.geometry().center().y()))
-        top = max(area.top(), min(center_y - collapsed_height // 2, area.bottom() + 1 - collapsed_height))
+        first_top = area.top() + self.assistant_space
+        top = max(first_top, min(center_y - collapsed_height // 2, area.bottom() + 1 - collapsed_height))
         if has_toggle:
             # Leave room for at least one app or the library without shifting the trigger on open.
             first_app_height = (len(collapsed) + (0 if gesture else 1)) * self.STEP + 16
-            top = min(top, area.bottom() + 1 - first_app_height)
+            top = max(first_top, min(top, area.bottom() + 1 - first_app_height))
         available_height = area.bottom() + 1 - top
         # Keep the toggle and the pinned tools under the pointer as the list grows.
         slots_below = max(1, (available_height - 16) // self.STEP)
         expanded = self.visible_rows(slots_below, expanded=True) if has_toggle else collapsed
         expanded_height = min(max(handle_height, len(expanded) * self.STEP + 16), available_height)
         self.compact_height = collapsed_height
-        self.handle_center_y = center_y - top
+        viewport_top = top - self.assistant_space
+        self.handle_center_y = center_y - viewport_top
         self.rows = expanded if self.apps_expanded else collapsed
         height = expanded_height if self.apps_expanded else collapsed_height
         # A native resize reallocates the OpenGL framebuffer and backing store.
         # Reserve the expanded viewport once and animate its visible capsule.
-        viewport = QRect(area.right() + 1 - width, top, width, expanded_height)
+        viewport = QRect(area.right() + 1 - width, viewport_top, width, expanded_height + self.assistant_space)
         if (animate and self.motion_enabled and self.isVisible() and self.progress == 1.0 and
                 viewport == self.apps_viewport and height != self.capsule_height):
             if gesture and not self.apps_expanded:
@@ -1482,6 +1534,8 @@ class EdgeDock(QWidget):
         self.handle.update()
         for button in (*self.entries, self.gear, self.apps_toggle, self.apps_library):
             button.update()
+        if self.assistant_button is not None:
+            self.assistant_button.update()
 
     def is_light(self):
         if self.glass_enabled and self.layer.light is not None:
@@ -1791,7 +1845,11 @@ class EdgeDock(QWidget):
 
     def pointer_over_dock(self):
         point = self.mapFromGlobal(QCursor.pos())
-        return self.mask().contains(point)
+        if self.mask().contains(point):
+            return True
+        circle = self.assistant_rect()
+        return (not circle.isEmpty() and circle.left() <= point.x() <= circle.right()
+                and circle.bottom() <= point.y() <= self.material_rect().top())
 
     def confirm_hover(self):
         if self.isVisible() and not self.hover_blocked and self.pointer_over_dock():
@@ -2097,31 +2155,32 @@ class EdgeDock(QWidget):
         x = max(0, round(rect.right() - (capsule_width + size) / 2))
         gear_moving = (self.apps_animation.running and self.apps_expand_mode == 'click'
                        and self.apps_toggle in rows)
-        gear_y = self.capsule_height - size - (self.STEP - size) // 2 - 8
+        capsule_bottom = self.capsule_height + self.assistant_space
+        gear_y = capsule_bottom - size - (self.STEP - size) // 2 - 8
         self.gear.setEnabled(not gear_moving)
         for index, button in enumerate(rows):
             retiring = button in self.apps_retracting
             if button is not self.gear:
                 button.setEnabled(not retiring)
-            y = round(8 + index * self.STEP + (self.STEP - size) / 2)
+            y = round(self.assistant_space + 8 + index * self.STEP + (self.STEP - size) / 2)
             if gear_moving and button is self.gear:
                 y = max(0, gear_y)
             elif len(rows) == 1:
-                y = min(y, self.capsule_height - size)
+                y = min(y, capsule_bottom - size)
             height = size
             if button.gesture_mark:
                 # Use the existing bottom padding as part of the gesture target.
                 y = self.gear.geometry().bottom() + 2
-                height = max(1, self.compact_height - y - 3)
+                height = max(1, self.assistant_space + self.compact_height - y - 3)
             button.setGeometry(x, y, size, height)
             button.row_opacity = 1.0
             if button.gesture_mark and self.apps_animation.running:
                 button.row_opacity = max(0.0, 1 - (self.capsule_height - self.compact_height) / 12)
             elif retiring or (self.apps_animation.running and self.apps_expand_mode == 'hover' and self.apps_expanded
                               and index > self.primary_count):
-                room = self.capsule_height - button.geometry().bottom() - 1
+                room = capsule_bottom - button.geometry().bottom() - 1
                 button.row_opacity = min(1.0, max(0.0, room / 8))
-            visible = (icons_visible and button.geometry().bottom() < self.capsule_height and
+            visible = (icons_visible and button.geometry().bottom() < capsule_bottom and
                        button.row_opacity > 0 and region.contains(button.geometry().center()))
             if gear_moving and button is not self.gear and button.geometry().bottom() >= gear_y:
                 visible = False
@@ -2131,6 +2190,17 @@ class EdgeDock(QWidget):
             button.update()
         # The hover probe uses this region even where the window paints nothing.
         hit_region = region.united(handle_hit.translated(self.handle.pos()))
+        if self.assistant_button is not None:
+            circle = self.assistant_rect()
+            self.assistant_button.setVisible(not circle.isEmpty())
+            if not circle.isEmpty():
+                geometry = circle.toRect()
+                self.assistant_button.setGeometry(geometry)
+                self.assistant_button.raise_()
+                self.assistant_button.update()
+                margin = self.ASSISTANT_PAINT_MARGIN
+                mask_rect = circle.adjusted(-margin, -margin, margin, margin).toAlignedRect()
+                hit_region = hit_region.united(QRegion(mask_rect, QRegion.RegionType.Ellipse))
         if self.mask() != hit_region:
             self.setMask(hit_region)
         if not self.using_glass:
@@ -2158,8 +2228,20 @@ class EdgeDock(QWidget):
         width = min(right, 18 + (self.CAPSULE_WIDTH - 18) * shape)
         folded_height = min(42, self.compact_height)
         height = folded_height + max(0, self.capsule_height - 4 - folded_height) * shape
-        center = self.handle_center_y + (self.capsule_height / 2 - self.handle_center_y) * shape
+        anchor = self.assistant_space + self.capsule_height / 2
+        center = self.handle_center_y + (anchor - self.handle_center_y) * shape
         return QRectF(right - width, center - height / 2, width, height)
+
+    def assistant_rect(self):
+        if self.assistant_button is None or not self.assistant_space or self.progress <= self.ICONS_VISIBLE_AT:
+            return QRectF()
+        body = self.material_rect()
+        size = max(1.0, body.width() - self.ASSISTANT_WIDTH_REDUCTION)
+        return QRectF(body.center().x() - size / 2, self.assistant_space - self.ASSISTANT_GAP - size, size, size)
+
+    def assistant_opacity(self):
+        t = max(0.0, min(1.0, (self.progress - self.ICONS_VISIBLE_AT) / (1.0 - self.ICONS_VISIBLE_AT)))
+        return t * t * (3 - 2 * t) * self.glass_opacity()
 
     def material_rect(self):
         rect = self.optic_rect()
@@ -2199,6 +2281,10 @@ class EdgeDock(QWidget):
             painter.setBrush(QColor('#2b2b2b' if self.theme_dark else '#f7f7f7'))
         radius = min(self.CORNER_RADIUS, rect.width() / 2)
         painter.drawRoundedRect(rect, radius, radius)
+        circle = self.assistant_rect()
+        if not circle.isEmpty():
+            painter.setOpacity(self.assistant_opacity())
+            painter.drawEllipse(circle)
 
     def capture_interval(self):
         if self.opening_glass is not None:
@@ -2291,7 +2377,7 @@ class EdgeDock(QWidget):
         if area is not None and area != opening.bounds:
             opening.bounds = area
             opening.token = object()
-            height = self.compact_height / max(1, self.layer.height()) if opening.owner is self else 1.0
+            height = (self.assistant_space + self.compact_height) / max(1, self.layer.height()) if opening.owner is self else 1.0
             self.opening_source.submit(int(opening.owner.winId()), opening=opening.token,
                                        deadline=opening.deadline, sample_height=height,
                                        staged_bounds=area if staged else None)
@@ -2376,8 +2462,16 @@ class EdgeDock(QWidget):
         painter.fillPath(outline, QColor(245, 245, 245, 70) if window.layer.light else QColor(32, 33, 35, 95))
         painter.setPen(QPen(QColor(243, 246, 250, 158), 1))
         painter.drawPath(outline)
+        if window is self:
+            circle = self.assistant_rect()
+            if not circle.isEmpty():
+                painter.setOpacity(self.assistant_opacity())
+                painter.setBrush(QColor(245, 245, 245, 70) if window.layer.light else QColor(32, 33, 35, 95))
+                painter.drawEllipse(circle.translated(QPointF(offset)))
         painter.setOpacity(1)
         widgets = [*self.apps_retracting, *self.rows, self.handle] if window is self else [window.scroll]
+        if window is self and self.assistant_button is not None:
+            widgets.append(self.assistant_button)
         for widget in widgets:
             if widget.isVisible() and widget.geometry().translated(offset).intersects(QRect(QPoint(), area.size())):
                 widget.render(painter, offset + widget.pos(), QRegion(), QWidget.RenderFlag.DrawChildren)

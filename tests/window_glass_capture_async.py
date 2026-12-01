@@ -162,6 +162,7 @@ def grab_region(*, region, **_):
 camera.grab.side_effect = grab_region
 fake_com = Mock(COMError=OSError)
 with (patch.dict(sys.modules, {'dxcam': SimpleNamespace(__factory=object())}),
+      patch('lens_capture.cursor_near_glass', return_value=False) as pointer_near,
       patch('lens_capture.comtypes', fake_com),
       patch.object(DockBackdropCapture, 'create_camera',
                    return_value=(camera, desktop, 'test')) as create_camera):
@@ -178,6 +179,20 @@ with (patch.dict(sys.modules, {'dxcam': SimpleNamespace(__factory=object())}),
         while (worker.latest is None or worker.latest[0][0] != bounds[0]) and time.monotonic() < deadline:
             time.sleep(.005)
         assert worker.latest is not None and worker.latest[0][0] == bounds[0]
+        assert worker.backend == 'dxgi'
+        pointer_near.return_value = True
+        worker.submit(bounds)
+        deadline = time.monotonic() + 1
+        while worker.backend != 'gdi' and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.backend == 'gdi' and worker.latest[0][0] == bounds[0]
+        pointer_near.return_value = False
+        worker.submit(bounds)
+        deadline = time.monotonic() + 1
+        while worker.backend != 'dxgi' and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.backend == 'dxgi'
+        assert camera.grab.call_args.kwargs['new_frame_only']
         create_camera.assert_called_once_with(name='test')
     finally:
         worker.close()

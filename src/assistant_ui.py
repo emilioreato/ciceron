@@ -134,7 +134,7 @@ class AssistantDialog(ExpandableDialog):
         note = self.kind.currentData() == 'nota'
         label = 'Nota' if note else 'Pregunta'
         self.text.setAccessibleName(label)
-        self.text.setPlaceholderText('Escribí tu nota…' if note else 'Escribí tu pregunta…')
+        self.text.setPlaceholderText('Escribe tu nota…' if note else 'Escribe tu pregunta…')
         self.save_button.setText('Guardar nota' if note else 'Guardar consulta')
         self.copy_button.setText('Copiar nota' if note else 'Copiar consulta')
 
@@ -148,7 +148,7 @@ class AssistantDialog(ExpandableDialog):
             self.status.setText('El portapapeles no contiene texto.')
             return
         if len(text) > TEXT_LIMIT:
-            self.status.setText('Elegí un fragmento de hasta 60.000 caracteres.')
+            self.status.setText('Elige un fragmento de hasta 60.000 caracteres.')
             return
         self.context = text
         self.context_preview.setText('Texto adjunto · ' + text[:160].strip() + ('…' if len(text) > 160 else ''))

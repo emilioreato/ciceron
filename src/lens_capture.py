@@ -1,10 +1,12 @@
 """Capture desktop regions for the lens and dock, off the Qt thread."""
 import threading
 import time
+from ctypes import byref
+from ctypes.wintypes import POINT
 from functools import partial
 
 from PySide6.QtGui import QImage
-from windows_glass import BackdropCapture, backdrop_is_light, client_bounds, dwm_flush, virtual_desktop_bounds
+from windows_glass import BackdropCapture, backdrop_is_light, client_bounds, dwm_flush, get_cursor_pos, virtual_desktop_bounds
 
 # comtypes initializes COM on its first importing thread and finalizes it at
 # process exit. Keep that lifetime on the UI thread; workers own separate apartments.
@@ -16,6 +18,17 @@ except (ImportError, OSError):
 
 capture_lock = threading.Lock()
 dock_native_lock = threading.Lock()
+
+
+def cursor_near_glass(bounds):
+    # Allow for scaled pointers and hotspots away from the top-left corner.
+    padding = 96
+    pointer = POINT()
+    if not get_cursor_pos(byref(pointer)):
+        return True
+    return any(x - padding <= pointer.x < x + width + padding
+               and y - padding <= pointer.y < y + height + padding
+               for x, y, width, height in (area for area in bounds if area is not None))
 
 
 def release_camera(camera):
@@ -198,8 +211,11 @@ class DockBackdropCapture:
                 lens = self.lens
                 lens_request = lens.request if lens is not None else None
                 frames, lens_frame = (), None
+                native_due = dock_due and dock_requested and not cursor_near_glass(bounds)
+                if dock_due and dock_requested and not native_due:
+                    fresh_native = True
                 if self.factory is not None and time.perf_counter() >= retry and (
-                        (dock_due and dock_requested) or lens_request is not None):
+                        native_due or lens_request is not None):
                     try:
                         if bounds[0] is not None:
                             x, y = bounds[0][:2]
@@ -217,7 +233,7 @@ class DockBackdropCapture:
                                 secondary = secondary_rect = secondary_name = None
                         if camera is not None:
                             frames, lens_frame = self.capture_native(camera, output_rect, output_name,
-                                                                     bounds if dock_due else (None, None), lens_request,
+                                                                     bounds if native_due else (None, None), lens_request,
                                                                      fresh=fresh_native)
                         if lens_frame is None and lens_request is not None and len(lens_request[3]) == 1:
                             name = lens_request[3][0][0]
@@ -250,9 +266,14 @@ class DockBackdropCapture:
                             self.com.CoUninitialize()
                             initialized = False
                             self.factory = None
+                # DXGI may contain a pointer composited in the desktop image.
+                # Recheck after the read in case the pointer entered during it.
+                if dock_due and frames and cursor_near_glass(bounds):
+                    frames = None
+                    fresh_native = True
                 if dock_due and frames:
                     self.latest, self.backend = frames, 'dxgi'
-                elif dock_due and (frames is None or camera is None or self.latest is None or
+                elif dock_due and (not native_due or frames is None or camera is None or self.latest is None or
                                    tuple(area for area, _ in self.latest) != bounds):
                     self.latest = tuple((rect, source.capture_reduced(rect)) if rect else (None, None)
                                         for rect, source in zip(bounds, sources))

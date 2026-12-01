@@ -5,7 +5,8 @@ from uuid import uuid4
 from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, context_for
 
 
-QUESTION_LIMIT = 6000
+QUESTION_LIMIT = 16_000
+HISTORY_MESSAGE_LIMIT = 6000
 TURN_LIMIT = 32
 HISTORY_TURNS = 3
 
@@ -54,6 +55,17 @@ class AssistantSession:
     def pending(self):
         return self._pending
 
+    def ensure_available(self):
+        if self._pending is not None:
+            raise ValueError('Ya hay una pregunta en curso.')
+        if len(self._turns) >= TURN_LIMIT:
+            raise ValueError('Llegaste a 32 intercambios. Puedes copiar la conversación antes de empezar otra.')
+
+    def history(self):
+        start = max(self._history_start, len(self._turns) - HISTORY_TURNS)
+        return tuple((role, text[:HISTORY_MESSAGE_LIMIT]) for turn in self._turns[start:]
+                     for role, text in (('user', turn.question), ('assistant', turn.answer)))
+
     def set_clipboard(self, text):
         text = text.strip()
         if len(text) > CONTEXT_LIMIT:
@@ -63,7 +75,7 @@ class AssistantSession:
     def add_files(self, files):
         added = {file.path: file for file in files}
         if len(self._files.keys() | added.keys()) > FILE_LIMIT:
-            raise ValueError(f'Podés reunir hasta {FILE_LIMIT} archivos por consulta.')
+            raise ValueError(f'Puedes reunir hasta {FILE_LIMIT} archivos por consulta.')
         self._files.update(added)
 
     def remove_file(self, path):
@@ -74,23 +86,17 @@ class AssistantSession:
 
     def begin(self, question, *, detailed=False, copied_text=None):
         question = question.strip()
-        if self._pending is not None:
-            raise ValueError('Ya hay una pregunta en curso.')
+        self.ensure_available()
         if not question:
-            raise ValueError('Escribí o dictá una pregunta.')
+            raise ValueError('Escribe o dictá una pregunta.')
         if len(question) > QUESTION_LIMIT:
-            raise ValueError('La pregunta admite hasta 6.000 caracteres. Podés adjuntar un fragmento más largo.')
-        if len(self._turns) >= TURN_LIMIT:
-            raise ValueError('Llegaste a 32 intercambios. Podés copiar la conversación antes de empezar otra.')
+            raise ValueError('La pregunta admite hasta 16.000 caracteres. Puedes adjuntar un archivo más largo.')
         if copied_text is not None and len(copied_text) > CONTEXT_LIMIT:
             raise ValueError('El texto copiado admite hasta 16.000 caracteres.')
-        history = []
-        for turn in self._turns[max(self._history_start, len(self._turns) - HISTORY_TURNS):]:
-            history.extend((('user', turn.question), ('assistant', turn.answer[:QUESTION_LIMIT])))
         self._pending_clipboard = self._clipboard if copied_text is None else None
         source = self._clipboard if copied_text is None else copied_text
         context = context_for(question, source, self._files.values())
-        self._pending = TurnRequest(uuid4().hex, question, context, tuple(history), detailed)
+        self._pending = TurnRequest(uuid4().hex, question, context, self.history(), detailed)
         return self._pending
 
     def complete(self, request_id, answer):

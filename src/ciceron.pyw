@@ -868,7 +868,7 @@ class App:
         self.assistant_mouse_controls = []
         for key, title, action in (
             ('assistant_back', 'Botón Atrás', 'Abrir la voz al pulsarlo con la tecla elegida.'),
-            ('assistant_forward', 'Botón Adelante', 'Abrir el editor al pulsarlo con la tecla elegida.'),
+            ('assistant_forward', 'Botón Adelante', 'Abrir la voz al pulsarlo con la tecla elegida.'),
         ):
             control = PreferenceBox()
             control.setAccessibleName(f'Tecla para {title}')
@@ -1169,9 +1169,10 @@ class App:
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
             ('Gadgets', 'lens', lambda: self.open_tool('effects')),
         ]
-        if self.cfg['assistant_enabled']:
-            entries.append(('Asistente', 'assistant', self.open_assistant_voice,
-                            'passthrough', 'assistant', (('Escribir', self.open_quick_assistant),)))
+        assistant = (('Asistente', 'assistant', self.open_assistant_voice,
+                      'passthrough', 'assistant', (('Hablar', self.activate_assistant_voice),
+                                                   ('Escribir', self.open_quick_assistant)))
+                     if self.cfg['assistant_enabled'] else None)
         featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
         secondary = []
         for entry in dock_apps:
@@ -1194,7 +1195,8 @@ class App:
             entries.append(('Notas', 'notes', lambda: self.open_tool('notes')))
         entries.extend(secondary)
         self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
-                              expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'))
+                              expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'),
+                              assistant=assistant)
         self.dock_signature = signature
 
     @staticmethod
@@ -1216,7 +1218,7 @@ class App:
 
     def open_tool(self, key, *, from_start=False):
         if key == 'assistant':
-            self.open_quick_assistant()
+            self.activate_assistant_voice()
             return
         if key == 'notes':
             if item := self.installed_notes():
@@ -1299,6 +1301,7 @@ class App:
                                                    status_changed=self.update_assistant_shortcut_detail)
             self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
             self.assistant_access.start()
+            QTimer.singleShot(800, self.window, self.prepare_assistant)
         else:
             self.assistant_access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
         self.update_assistant_shortcut_detail()
@@ -1308,7 +1311,7 @@ class App:
         detail = 'Ctrl+Shift+Espacio abre la conversación por voz.'
         if access is not None and QApplication.platformName() == 'windows':
             if not access.registered:
-                detail = 'Windows no pudo registrar Ctrl+Shift+Espacio. Podés usar el icono de la barra.'
+                detail = 'Windows no pudo registrar Ctrl+Shift+Espacio. Puedes usar el icono de la barra.'
             if access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
                 detail += ' Windows no pudo conectar los botones laterales.'
         self.assistant_shortcut_detail.setText(detail)
@@ -1324,17 +1327,21 @@ class App:
 
     def open_assistant_entry(self):
         if self.cfg['assistant_enabled']:
-            self.open_quick_assistant()
+            self.activate_assistant_voice()
             return
         self.open_page('settings')
         page = self.pages.widget(self.page_ids['settings'])
         QTimer.singleShot(0, page, lambda: page.ensureWidgetVisible(self.assistant_option))
 
     def open_assistant_voice(self):
-        if self.assistant_access is not None:
-            self.assistant_access.dispatch()
-        else:
-            self.open_quick_assistant(shortcut=True)
+        if (self.quick_assistant is not None and self.quick_assistant.isVisible()
+                and QApplication.activeModalWidget() is None):
+            self.quick_assistant.dismiss()
+            return
+        self.activate_assistant_voice()
+
+    def activate_assistant_voice(self):
+        self.open_quick_assistant(shortcut=True)
 
     def open_quick_assistant(self, *, dictate=False, shortcut=False):
         if not self.cfg['assistant_enabled']:
@@ -1348,6 +1355,10 @@ class App:
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
             self.quick_assistant = QuickAssistant(self.window, path)
         return self.quick_assistant
+
+    def prepare_assistant(self):
+        if self.cfg['assistant_enabled'] and self.assistant_access is not None:
+            self.assistant_window()
 
     def configure_assistant(self):
         if self.cfg['assistant_enabled']:

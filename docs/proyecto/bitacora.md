@@ -13,9 +13,19 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 1 de diciembre de 2026 · Subtítulos y conversación
+
+La esfera abre el micrófono antes de preparar el vidrio. Cicerón conserva los primeros fragmentos de audio mientras conecta con OpenAI, siguiendo el recorrido de ASISOP. Se muestra un renglón de subtítulos encima de la esfera. Desde ahí se puede abrir el mismo chat en el que aparecen las consultas escritas y de voz. [Recorridos del asistente](asistente-ia.md)
+
+### 1 de diciembre de 2026 · Preguntar con un gesto
+
+El acceso rápido termina una frase al detectar una pausa. Ctrl+Adelante abre la voz y Ctrl+Atrás abre el editor. La voz rápida de OpenAI se elige en Conexiones y permite reproducir la respuesta conforme llega. La conversación con un borrador o archivos conserva la revisión antes de enviar.
+
+De Leo adoptamos el gesto directo para consultas simples y las herramientas limitadas al contexto autorizado. Cicerón valida la solicitud de portapapeles contra la transcripción del turno. Los archivos se eligen en el editor y, cuando hay que recortar, se muestran los fragmentos que entran en la consulta. [Asistente de Cicerón](asistente-ia.md) · [Contrato de Leo en AssistOp](https://github.com/emilioreato/asistente-operacional/blob/main/application/docs/domains/leo.md)
+
 ### 30 de noviembre de 2026 · La gota del asistente
 
-La voz abre una gota que desvía los píxeles capturados del escritorio. La misma gota termina el dictado, detiene una respuesta o abre la revisión cuando hay archivos adjuntos. El acceso de escritura va directo a la pregunta. Cuaderno y Conexiones quedan en Ajustes. La × y Escape liberan el audio y ocultan ambas vistas. El texto copiado se toma al enviar una pregunta que se refiera a él, para que copiar algo y preguntar sea un solo recorrido. [Recorridos del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
+La voz abre una gota que desvía los píxeles capturados del escritorio. La misma gota termina el dictado, detiene una respuesta o abre la revisión cuando hay archivos adjuntos. El acceso de escritura va directo a la pregunta. Cuaderno y Conexiones quedan en Ajustes. Al volver a tocar la estrella de la barra o pulsar Escape, se libera el audio y se ocultan ambas vistas. El texto copiado se toma al enviar una pregunta que se refiera a él, para que copiar algo y preguntar sea un solo recorrido. [Recorridos del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
 
 El toque desplaza el fondo alrededor de la gota y la amplitud del audio mueve su contorno. El desenfoque de los subtítulos se simplificó para que la animación de voz y el texto puedan avanzar sobre la última captura. [Cadencia de la captura y el primer fotograma](../../DESARROLLO.md#primer-fotograma-de-liquid-glass)
 

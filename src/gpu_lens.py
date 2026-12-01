@@ -31,6 +31,7 @@ CLEAR_MODE_GAUSSIAN_FROST = 6.0
 CLEAR_MODE_GAUSSIAN_BACKGROUND = 7.0
 CLEAR_MODE_ASSISTANT_DROP = 8.0
 CLEAR_MODE_ASSISTANT_CAPTION = 9.0
+CLEAR_MODE_ASSISTANT_STRIP = 10.0
 BACKDROP_TONE_SETTLE_SECONDS = .075
 
 FRAGMENT = '''#version 120
@@ -63,9 +64,7 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float voice = clamp(motion.x, 0.0, 1.0);
     float phase = elapsed;
     float angle = atan(radial.y, radial.x + 0.00001);
-    float radius = 0.63 + 0.058 * voice;
-    radius += 0.051 * voice
-            * (sin(3.0 * angle + phase) + 0.42 * cos(5.0 * angle - phase * 1.4));
+    float radius = 0.63;
     float distance = r - radius;
     float feather = 2.0 / (extent.x * core);
     float face = 1.0 - smoothstep(-feather, feather, distance);
@@ -89,7 +88,7 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     // The fold magnifies the desktop inside the drop and compresses it
     // around the contact line. Its displacement falls to zero outside.
     float meniscus = exp(-distance * distance / 0.025);
-    float bend = 0.45 * r * face + meniscus * (0.13 + voice * 0.055);
+    float bend = 0.45 * r * face + meniscus * (0.13 + voice * (0.044 + 0.011 * cos(angle - phase)));
     vec2 lookup = vec2(0.5) + 0.5 * (point - radial * core * (bend * wet * inflation + wave_bend));
     vec2 coordinate = sample_origin + lookup * sample_scale;
     vec2 dispersion = radial * sample_scale / extent * (1.45 * meniscus + 0.20 * wave);
@@ -101,7 +100,7 @@ vec4 assistant_drop(vec2 point, vec2 extent) {
     float glint = lip * (0.16 + 0.44 * pow(max(direction, 0.0), 3.0));
     vec3 color = refracted * (1.0 - face * (0.14 - 0.08 * direction));
     color = mix(color, vec3(1.0), glint);
-    color = clamp(color + 0.12 * wave_bend * direction, 0.0, 1.0);
+    color = clamp(color + 0.12 * wave_bend, 0.0, 1.0);
     return vec4(color * coverage, coverage);
 }
 
@@ -142,7 +141,8 @@ void main() {
             float pulse = sin(reach * 3.8 - elapsed * 17.0);
             edge -= (0.12 * pulse + 0.085 * dot(normal, motion)) * min(length(motion), 1.0) * exp(-reach * 0.85);
         }
-        if (edge >= 0.975) {
+        bool strip = clear_mode > 9.5;
+        if (edge >= 0.975 && !strip) {
             gl_FragColor = vec4(0.0);
             return;
         }
@@ -157,8 +157,12 @@ void main() {
             color += (texture2D(backdrop, coord + d, 2.5).rgb + texture2D(backdrop, coord - d, 2.5).rgb
                     + texture2D(backdrop, coord + vec2(d.x, -d.y), 2.5).rgb
                     + texture2D(backdrop, coord + vec2(-d.x, d.y), 2.5).rgb) * 0.15;
-            color = mix(color, vec3(0.96, 0.945, 0.91), 0.57);
-            float alpha = coverage * glass_mix;
+            float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+            color = vec3(0.13 + (strip ? 0.22 : 0.17) * luma) + 0.045 * (color - vec3(luma));
+            float sides = smoothstep(0.0, 18.0, min(local.x, 1.0 - local.x) * extent.x);
+            float alpha = strip ? glass_opacity * 0.96 * sides * (1.0 - smoothstep(0.48, 1.0, local.y))
+                                : coverage * 0.96;
+            alpha *= glass_mix;
             gl_FragColor = vec4(color * alpha, alpha);
             return;
         }

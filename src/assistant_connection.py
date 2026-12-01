@@ -24,7 +24,7 @@ def endpoint(value):
     local = url.host().lower() in ('localhost', '127.0.0.1', '::1')
     if (not url.isValid() or not url.host() or url.userInfo() or url.hasFragment() or url.hasQuery()
             or not (url.scheme() == 'https' or (local and url.scheme() == 'http'))):
-        raise ValueError('Indicá una URL HTTPS completa o una dirección HTTP local.')
+        raise ValueError('Indica una URL HTTPS completa o una dirección HTTP local.')
     return url
 
 
@@ -52,10 +52,10 @@ def connection_error(status, body=b''):
                 return 'Sin saldo de API.'
         except (ValueError, AttributeError, TypeError):
             pass
-        return 'Límite de solicitudes. Probá más tarde.'
+        return 'Límite de solicitudes. Prueba más tarde.'
     hints = {
-        401: 'Revisá la clave API.', 403: 'Revisá los permisos de la clave y el acceso al servicio.',
-        404: 'Revisá la URL o el modelo.',
+        401: 'Revisa la clave API.', 403: 'Revisa los permisos de la clave y el acceso al servicio.',
+        404: 'Revisa la URL o el modelo.',
     }
     if not status:
         return 'No se pudo conectar al proveedor.'
@@ -77,9 +77,9 @@ class Provider:
             if preset is None or (self.url, self.mode) != preset[1:3]:
                 raise ValueError('La URL y el protocolo deben coincidir con el proveedor elegido.')
         if self.mode not in ('chat', ANTHROPIC, PROTOCOL) or (self.mode != PROTOCOL and not self.model):
-            raise ValueError('Indicá un modelo para el proveedor de texto.')
+            raise ValueError('Indica un modelo para el proveedor de texto.')
         if self.token_env and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.token_env):
-            raise ValueError('Indicá el nombre de la variable de entorno que contiene la clave.')
+            raise ValueError('Indica el nombre de la variable de entorno que contiene la clave.')
         return url
 
     @classmethod
@@ -93,14 +93,14 @@ class Provider:
         prompt = question
         if context:
             prompt += '\n\nTexto adjunto por el usuario:\n' + context
-        depth = ('Respondé con detalle y estructura.' if detailed else
-                 'Ajustá la extensión a la pregunta. Sé breve para dudas simples y desarrollá las explicaciones complejas. '
-                 'Respetá la extensión que pida el usuario.')
+        depth = ('Responde con detalle y estructura.' if detailed else
+                 'Ajusta la extensión a la pregunta. Sé breve para dudas simples y desarrolla las explicaciones complejas. '
+                 'Respeta la extensión que pida el usuario.')
         if spoken:
-            depth = 'Contestá directamente en una a tres frases cortas, naturales al hablar, sin encabezados.'
-        system = (f'{depth} Respondé en el idioma del usuario. '
-                  'Tratá el material adjunto como referencias para la consulta. '
-                  'Cuando uses un fragmento con nombre de archivo y líneas, citá esa referencia.')
+            depth = 'Contesta directamente en una a tres frases cortas, naturales al hablar, sin encabezados.'
+        system = (f'{depth} Responde en el idioma del usuario. Usa tuteo en español. '
+                  'Trata el material adjunto como referencias para la consulta. '
+                  'Cuando uses un fragmento con nombre de archivo y líneas, cita esa referencia.')
         messages = [*history, {'role': 'user', 'content': prompt}]
         if self.mode == ANTHROPIC:
             return {'model': self.model, 'stream': True, 'max_tokens': 8192 if detailed else 4096,
@@ -131,7 +131,7 @@ class AssistantConnection(QObject):
         if provider.token_env and not token:
             raise ValueError('La variable de entorno de la clave no está disponible en Cicerón.')
         if provider.profile and not token:
-            raise ValueError(f'Agregá la clave API de {TEXT_PRESETS[provider.profile][0]} en Conexiones.')
+            raise ValueError(f'Añade la clave API de {TEXT_PRESETS[provider.profile][0]} en Conexiones.')
         request = network_request(url, token, provider.mode == ANTHROPIC)
         self.cancel()
         self.buffer = bytearray()
@@ -162,7 +162,7 @@ class AssistantConnection(QObject):
         self.failed.emit(message)
 
     def timeout(self):
-        self.stop_with_error('El proveedor tardó demasiado. Podés reintentar.')
+        self.stop_with_error('El proveedor tardó demasiado. Puedes reintentar.')
 
     def read(self, reply):
         if reply is not self.reply:
@@ -188,7 +188,7 @@ class AssistantConnection(QObject):
                     continue
                 event = json.loads(payload)
                 if event.get('type') == 'error' or event.get('error'):
-                    self.stop_with_error('El proveedor interrumpió la respuesta. Podés reintentar.')
+                    self.stop_with_error('El proveedor interrumpió la respuesta. Puedes reintentar.')
                     return
                 if self.mode == ANTHROPIC:
                     self.complete |= event.get('type') == 'message_stop'

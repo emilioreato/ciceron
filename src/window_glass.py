@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from animation_timing import screen_for_widget
 from center_ui import APP_CARD_IDENTITY_RADIUS, AppCardIdentity, V3_CONTROL_RADIUS
 from gpu_lens import (BACKDROP_TONE_SETTLE_SECONDS, CLEAR_MODE_ASSISTANT_CAPTION, CLEAR_MODE_ASSISTANT_DROP,
+                      CLEAR_MODE_ASSISTANT_STRIP,
                       CLEAR_MODE_GAUSSIAN_BACKGROUND,
                       CLEAR_MODE_GAUSSIAN_FROST, CLEAR_MODE_LIQUID_GLASS,
                       EDGE_OPTICS, VERTEX,
@@ -153,19 +154,21 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
     if voice_overlay:
         sphere, caption = owner.voice_material_regions()
         orb = owner.speaking_orb
+        caption_mode = CLEAR_MODE_ASSISTANT_STRIP if owner.compact_voice else CLEAR_MODE_ASSISTANT_CAPTION
+        wave_over_caption = orb.wave >= 0.0 and not caption.isEmpty() and not sphere.isEmpty()
+        if wave_over_caption:
+            draw(caption, 16, caption_mode)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         if not sphere.isEmpty():
-            draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(), orb.reveal,
-                 interaction=(orb.wave, 0.0), lens_shape=(orb.SIZE / sphere.width(), 1.0, 0.0))
-        if not caption.isEmpty():
-            # The lens can run behind the caption while the wave expands.
-            if orb.wave >= 0.0:
-                GL.glEnable(GL.GL_BLEND)
-                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
             try:
-                draw(caption, 16, CLEAR_MODE_ASSISTANT_CAPTION)
+                draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(), orb.reveal,
+                     interaction=(orb.wave, 0.0), lens_shape=(orb.SIZE / sphere.width(), 1.0, 0.0))
             finally:
-                if orb.wave >= 0.0:
+                if wave_over_caption:
                     GL.glDisable(GL.GL_BLEND)
+        if not caption.isEmpty() and not wave_over_caption:
+            draw(caption, 16, caption_mode)
         return
     window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
     draw(rect, radius, window_mode)

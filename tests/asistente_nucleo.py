@@ -5,15 +5,16 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from assistant_context import ContextFile, refers_to_copied_text
+from assistant_context import CONTEXT_LIMIT, ContextFile, context_for, refers_to_copied_text
 from assistant_session import AssistantSession
 
 for question in ('Resumí lo que copié', '¿Qué significa el texto que acabo de copiar?',
                  'Mirá mi portapapeles', 'Resumime esto que copié', 'Explicame lo del portapapeles',
-                 'Translate what I just copied'):
+                 'Translate what I just copied', '¿Qué dice el portapapeles?'):
     assert refers_to_copied_text(question), question
 for question in ('¿Cómo funciona el portapapeles?', 'Resumí esto', 'No leas lo que copié', 'No me leas lo que copié',
-                 'Sin usar el portapapeles, ¿qué significa lo que copié?', 'Explicá la frase «mirá mi portapapeles»'):
+                 'Sin usar el portapapeles, ¿qué significa lo que copié?', 'Explicá la frase «mirá mi portapapeles»',
+                 '¿Cómo se dice lee el portapapeles en inglés?', "Don't print what I just copied."):
     assert not refers_to_copied_text(question), question
 
 with TemporaryDirectory() as temporary:
@@ -52,6 +53,16 @@ with TemporaryDirectory() as temporary:
     assert not session.begin('Pregunta independiente').context
     session.reset()
     assert not session.turns and session.pending is None
+
+    text = 'párrafo\n' * 1700
+    long_request = session.begin(text)
+    assert long_request.question == text.strip()
+    session.cancel(long_request.id)
+    file.write_text('Primera sección.\n' + 'Texto variado del proyecto.\n' * 950 + '\nÚltimo apartado.',
+                    encoding='utf-8')
+    excerpts = context_for('Resumí el archivo', '', [ContextFile.read(file)])
+    assert 'Primera sección' in excerpts and 'Último apartado' in excerpts
+    assert 'Archivos recortados' in excerpts and len(excerpts) <= CONTEXT_LIMIT
 
 assert not any(module.startswith(('PySide6', 'ciceron', 'assistant_quick', 'app_paths')) for module in sys.modules)
 print('Núcleo del asistente: uso sin Qt, contexto, reintento, respuestas tardías y cambio de conexión verificados.')

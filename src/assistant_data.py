@@ -44,7 +44,7 @@ class Entry:
             if not isinstance(value, str) or len(value) > limit:
                 raise ValueError(f'El texto supera el límite de {limit:,} caracteres.')
         if not self.text.strip():
-            raise ValueError('Escribí una nota o una pregunta antes de guardar.')
+            raise ValueError('Escribe una nota o una pregunta antes de guardar.')
 
     @property
     def label(self):
