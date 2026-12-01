@@ -12,9 +12,14 @@ from assistant_voice import AssistantVoice
 VOICE_SAMPLE = 'Hola, soy el asistente de Cicerón. Esta es una prueba de lectura.'
 
 
-def fields(editor, *rows):
+def fields(page, *rows):
+    editor = QFormLayout(page)
+    editor.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    editor.setContentsMargins(2, 14, 2, 4)
+    editor.setSpacing(10)
     for name, widget in rows:
         editor.addRow(name, widget)
+    return editor
 
 
 class TextSetup(QWidget):
@@ -22,7 +27,6 @@ class TextSetup(QWidget):
         super().__init__()
         self.models = {provider.profile or 'custom': provider.model}
         self.previous = None
-        form = QFormLayout(self)
         self.service = QComboBox()
         self.service.addItem('Sin conexión de texto', '')
         for key, (name, _, _, _) in TEXT_PRESETS.items():
@@ -38,7 +42,7 @@ class TextSetup(QWidget):
         self.url.setPlaceholderText('http://127.0.0.1:11434/v1/chat/completions')
         self.token = QLineEdit(provider.token_env)
         self.token.setPlaceholderText('Opcional')
-        fields(form, ('Proveedor de texto', self.service), ('Modelo', self.model), ('Protocolo', self.protocol),
+        fields(self, ('Proveedor de texto', self.service), ('Modelo', self.model), ('Protocolo', self.protocol),
                ('URL', self.url), ('Variable de la clave', self.token))
         self.service.setCurrentIndex(self.service.findData(provider.profile or ('custom' if provider.url else '')))
         self.service.currentIndexChanged.connect(self.refresh)
@@ -77,7 +81,6 @@ class AudioSetup(QWidget):
         self.presets = AUDIO_PRESETS[capability]
         self.values = {route.service: (route.model, route.voice)}
         self.previous = None
-        form = QFormLayout(self)
         self.service = QComboBox()
         self.service.addItem('Windows · en este equipo', 'windows')
         for key in self.presets:
@@ -88,8 +91,8 @@ class AudioSetup(QWidget):
         self.url = QLineEdit(route.url)
         self.token = QLineEdit(route.token_env)
         self.token.setPlaceholderText('Opcional')
-        fields(form, ('Servicio', self.service), ('Modelo', self.model), ('Voz', self.voice), ('URL', self.url),
-               ('Variable de la clave', self.token))
+        form = fields(self, ('Servicio', self.service), ('Modelo', self.model), ('Voz', self.voice),
+                      ('URL', self.url), ('Variable de la clave', self.token))
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         form.addRow(self.hint)
@@ -150,7 +153,11 @@ class ConnectionSetup(QDialog):
         self.voice_check.spoken.connect(lambda: self.finish_test('Se completó la prueba de lectura.'))
         self.voice_check.failed.connect(self.finish_test)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
         self.tabs = QTabWidget()
+        self.tabs.setObjectName('assistantTabs')
+        self.tabs.setDocumentMode(True)
         self.text_setup = TextSetup(settings.text)
         self.dictate_setup = AudioSetup('dictate', settings.dictate)
         self.read_setup = AudioSetup('read', settings.read)
@@ -169,7 +176,7 @@ class ConnectionSetup(QDialog):
         self.tabs.addTab(self.dictate_setup, 'Dictado')
         self.tabs.addTab(self.read_setup, 'Lectura')
         credentials = QWidget()
-        form = QFormLayout(credentials)
+        form = fields(credentials)
         self.credentials = {}
         for provider, (name, variable) in KEY_PROVIDERS.items():
             entry = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
@@ -202,6 +209,7 @@ class ConnectionSetup(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         self.save_button.setText('Guardar')
+        self.save_button.setObjectName('primary')
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('Cancelar')
         self.test_button = buttons.addButton('Probar', QDialogButtonBox.ButtonRole.ActionRole)
         self.test_button.setAutoDefault(False)

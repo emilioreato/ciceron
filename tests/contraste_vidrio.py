@@ -1297,6 +1297,29 @@ try:
         assert controls[0].y() < voice.question.mapTo(voice, QPoint()).y()
         orb.wave = -1.0
         uniform = QImage(voice.size(), QImage.Format.Format_RGBA8888)
+        sample = end_panel.center().toPoint()
+        def chat_pixel():
+            return layer.grabFramebuffer().pixelColor(round(sample.x() * scale), round(sample.y() * scale))
+
+        for background in ('#121316', '#205fba', '#ffffff'):
+            wall = QColor(background)
+            uniform.fill(wall)
+            layer.set_frame(uniform)
+            pixel = chat_pixel()
+            blended = QColor(*(round(a * pixel.alphaF() + b * (1 - pixel.alphaF()))
+                               for a, b in zip(pixel.getRgb()[:3], wall.getRgb()[:3])))
+            assert contrast(QColor('#eef0f4'), blended) >= 4.5, (background, blended.name())
+            if background == '#205fba':
+                assert pixel.blue() - pixel.red() > 25, pixel.name()
+        painter = QPainter(uniform)
+        for y in range(0, uniform.height(), 4):
+            painter.fillRect(0, y, uniform.width(), 2, QColor('black'))
+        painter.end()
+        layer.set_frame(uniform)
+        blur = layer.grabFramebuffer()
+        levels = [blur.pixelColor(round(sample.x() * scale), round((sample.y() + dy) * scale)).red()
+                  for dy in range(-4, 5)]
+        assert 32 < min(levels) and max(levels) - min(levels) < 12, levels
         uniform.fill(QColor('#829fbb'))
         layer.set_frame(uniform)
         chat_frame = layer.grabFramebuffer()

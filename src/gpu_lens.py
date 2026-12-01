@@ -150,7 +150,6 @@ void main() {
         float coverage = glass_opacity * (1.0 - smoothstep(0.975 - 1.5 / diameter, 0.975, edge));
         float depth = (0.975 - edge) * diameter * 0.5;
         if (clear_mode > 8.5) {
-            // A Gaussian fill only. The caption has no optical lip.
             vec2 coord = sample_origin + local * sample_scale;
             float fade = 1.0;
             vec3 color;
@@ -173,6 +172,9 @@ void main() {
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
                 color *= 0.91 / (1.0 + 1.4 * luma);
             } else {
+                // Only bend the outer edge. Type sits over an undistorted,
+                // prefiltered desktop sample throughout the body of the chat.
+                coord -= normal * lip_inset(depth, panel_radius * 0.35) * sample_scale / extent;
                 vec2 d = 8.0 * sample_scale / extent;
                 color = vec3(0.0);
                 for (int j = -1; j <= 1; ++j) {
@@ -184,7 +186,11 @@ void main() {
                 }
                 color /= 16.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-                color = vec3(0.13 + 0.17 * luma) + 0.045 * (color - vec3(luma));
+                color = mix(vec3(luma), color, 0.62);
+                color = vec3(0.077, 0.082, 0.093) + color * (0.66 / (1.0 + 1.65 * luma));
+                float rim = (1.0 - smoothstep(0.5, 1.65, depth));
+                float light = 0.11 + 0.14 * max(dot(normal, vec2(-0.45, -0.89)), 0.0);
+                color = mix(color, vec3(0.92), rim * light);
             }
             float alpha = (strip ? glass_opacity * fade : coverage) * 0.97 * glass_mix;
             gl_FragColor = vec4(color * alpha, alpha);

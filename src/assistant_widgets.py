@@ -1,5 +1,5 @@
 """Controls for the assistant's compact subtitles and expanded conversation."""
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -239,6 +239,30 @@ class ComposerButton(QPushButton):
         self.setFixedSize(size, size)
         self.setAutoDefault(False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hover = QVariantAnimation(self)
+        self.hover.setDuration(125)
+        self.hover.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.hover.valueChanged.connect(lambda _: self.update())
+
+    def animate_hover(self, target):
+        self.hover.stop()
+        self.hover.setStartValue(self.hover.currentValue() or 0.0)
+        self.hover.setEndValue(target)
+        self.hover.start()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.animate_hover(1.0)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.animate_hover(0.0)
+
+    def hideEvent(self, event):
+        self.hover.stop()
+        self.hover.setStartValue(0.0)
+        self.hover.setEndValue(0.0)
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -247,13 +271,14 @@ class ComposerButton(QPushButton):
         painter.setPen(Qt.PenStyle.NoPen)
         primary = self.symbol == 'send'
         stop = self.symbol == 'stop'
-        fill = QColor('#e8eaf0') if primary else QColor(255, 255, 255, 21 if stop or self.symbol == 'add' else 0)
+        hover = self.hover.currentValue() or 0.0
+        fill = QColor.fromRgbF(.90 + .10 * hover, .91 + .09 * hover, .94 + .06 * hover) if primary else QColor(
+            255, 255, 255, (21 if stop or self.symbol == 'add' else 0) + round(30 * hover))
         if not self.isEnabled():
             painter.setOpacity(.45)
         if self.isDown():
-            fill = fill.darker(125)
-        elif self.underMouse():
-            fill = QColor('#dfdfdf') if primary else QColor(255, 255, 255, 44)
+            fill = fill.darker(125) if primary else QColor(255, 255, 255, 65)
+            painter.scale(.94, .94)
         if self.hasFocus() and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
             painter.setPen(QPen(QColor('#9ecaff'), 2))
         painter.setBrush(fill)
@@ -264,7 +289,6 @@ class ComposerButton(QPushButton):
             painter.setBrush(QColor('#ff6963'))
             painter.drawEllipse(QPointF(), 3.5, 3.5)
             return
-        painter.scale(1.0, 1.0)
         painter.translate(-8, -8)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor('#25262b' if primary else '#e4e6ed'), 1.4,
@@ -277,6 +301,7 @@ class ComposerButton(QPushButton):
 
 class ConversationView(QScrollArea):
     """Keep live voice and text in the same history and align each speaker."""
+    reading_history = Signal(bool)
 
     def __init__(self):
         super().__init__()
@@ -288,16 +313,35 @@ class ConversationView(QScrollArea):
         self.body = QWidget()
         self.body.setObjectName('assistantMessages')
         self.messages = QVBoxLayout(self.body)
-        self.messages.setContentsMargins(2, 1, 4, 6)
-        self.messages.setSpacing(9)
+        self.messages.setContentsMargins(2, 5, 6, 8)
+        self.messages.setSpacing(12)
         self.messages.addStretch()
         self.setWidget(self.body)
+        self.viewport().setAutoFillBackground(False)
+        self.body.setAutoFillBackground(False)
         self.bubbles = []
         self.live = None
+        self.follow_tail = True
+        bar = self.verticalScrollBar()
+        bar.valueChanged.connect(self.track_reading_position)
+        bar.rangeChanged.connect(self.follow_new_content)
+
+    def track_reading_position(self, value):
+        following = value >= self.verticalScrollBar().maximum() - 3
+        if self.follow_tail != following:
+            self.follow_tail = following
+            self.reading_history.emit(not following)
+
+    def follow_new_content(self, minimum, maximum):
+        if self.follow_tail:
+            self.verticalScrollBar().setValue(maximum)
+        elif self.verticalScrollBar().value() >= maximum:
+            self.track_reading_position(maximum)
 
     def scroll_to_end(self):
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
+        self.track_reading_position(bar.value())
 
     def size_message(self, label, from_user):
         fraction = .81 if from_user else .94
@@ -316,6 +360,7 @@ class ConversationView(QScrollArea):
         row.setContentsMargins(0, 0, 0, 0)
         label = QLabel(text)
         label.setObjectName('userBubble' if from_user else 'assistantReply')
+        label.setAccessibleDescription('Tu mensaje' if from_user else 'Respuesta de Cicerón')
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         label.setWordWrap(True)
@@ -331,35 +376,45 @@ class ConversationView(QScrollArea):
         return label
 
     def show_messages(self, entries):
-        while self.messages.count() > 1:
-            row = self.messages.takeAt(0).layout()
+        # Preserve the widgets a reader may have selected while a turn completes.
+        index = 0
+        for question, reply in entries:
+            for from_user, text in ((True, question), (False, reply)):
+                if not text:
+                    continue
+                if index == len(self.bubbles):
+                    self.add_message(text, from_user)
+                else:
+                    label = self.bubbles[index]
+                    if (label.objectName() == 'userBubble') != from_user:
+                        self.trim_messages(index)
+                        self.add_message(text, from_user)
+                    elif label.text() != text:
+                        label.setText(text)
+                        self.size_message(label, from_user)
+                index += 1
+        self.trim_messages(index)
+        self.live = None
+
+    def trim_messages(self, count):
+        while len(self.bubbles) > count:
+            row = self.messages.takeAt(len(self.bubbles) - 1).layout()
+            self.bubbles.pop()
             while row.count():
                 widget = row.takeAt(0).widget()
                 if widget is not None:
                     widget.hide()
                     widget.deleteLater()
             row.deleteLater()
-        self.bubbles.clear()
-        self.live = None
-        for question, reply in entries:
-            if question:
-                self.add_message(question, True)
-            if reply:
-                self.add_message(reply, False)
-        QTimer.singleShot(0, self, self.scroll_to_end)
 
     def set_live_message(self, text, from_user):
         if not text:
             return
-        bar = self.verticalScrollBar()
-        follow = bar.value() >= bar.maximum() - 4
         if self.live is None or self.live[0] != from_user:
             self.live = from_user, self.add_message(text, from_user)
         else:
             self.live[1].setText(text)
             self.size_message(self.live[1], from_user)
-        if follow:
-            QTimer.singleShot(0, self, self.scroll_to_end)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

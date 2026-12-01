@@ -136,6 +136,8 @@ def check_provider(quick):
             assert quick.answer.bubbles[-1].text() == 'En directo' and len(quick.session.turns) == 2
             clipboard = Mock()
             with patch.object(QApplication, 'clipboard', return_value=clipboard):
+                quick.copy_reply_action.trigger()
+                clipboard.setText.assert_called_once_with('En directo')
                 quick.copy_action.trigger()
             assert 'Respuesta del puente' in clipboard.setText.call_args.args[0]
 
@@ -323,7 +325,12 @@ def check_connection_setup(quick, directory):
         assert quick.speaking_orb.accessibleName() == 'Enviar dictado' and quick.stop_button.isEnabled()
         quick.stop_button.click()
         microphone.return_value.finish.assert_called_once_with(discard=True)
-        assert quick.send_button.isEnabled() and quick.voice.connection.reply is None
+        assert not quick.send_button.isEnabled() and quick.voice.connection.reply is None
+        quick.question.setPlainText('  ')
+        assert not quick.send_button.isEnabled()
+        quick.question.setPlainText('Otra pregunta')
+        assert quick.send_button.isEnabled()
+        quick.question.clear()
         quick.connections = AssistantSettings()
     dialog.deleteLater()
 
@@ -659,7 +666,7 @@ def check_daily_flow(quick, access, dock_button, directory):
     quick.expand_button.click()
     assert quick.expanded and quick.answer.height() > 180
     quick.expand_button.click()
-    assert not quick.expanded and quick.answer.height() == quick.HISTORY_HEIGHT
+    assert not quick.expanded and 44 <= quick.answer.height() <= quick.HISTORY_HEIGHT
 
     clipboard.text.reset_mock()
     with patch.object(quick.connection, 'send') as send, patch.object(QApplication, 'clipboard', return_value=clipboard):
@@ -871,7 +878,7 @@ def check_recovery(center, quick, directory):
         task = pool.return_value.start.call_args.args[0]
         assert quick.importing and quick.stop_button.isVisible()
         quick.import_timeout()
-        assert task.cancelled.is_set() and quick.send_button.isEnabled()
+        assert task.cancelled.is_set() and quick.attach_button.isEnabled()
         quick.add_files([path])
         pool.return_value.start.assert_called_once()
         quick.finish_import(task.generation, [ContextFile.read(path)], [])
@@ -922,7 +929,7 @@ def check_recovery(center, quick, directory):
         assert quick.voice.busy and not quick.send_button.isEnabled()
         assert not quick.voice.start('dictate')
         quick.voice.finish(0, QProcess.ExitStatus.NormalExit)
-        assert not quick.voice.busy and quick.send_button.isEnabled()
+        assert not quick.voice.busy and quick.attach_button.isEnabled()
 
 
 with TemporaryDirectory(dir=Path.cwd()) as temporary:
@@ -1029,15 +1036,30 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     editor.setPlainText('\n'.join('Una línea de borrador' for _ in range(120)))
     QTest.keyClick(editor, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
     QTest.qWait(30)
-    assert editor.height() > compact_height and editor.verticalScrollBar().maximum() == 0
-    scroll = quick.composer_clip.verticalScrollBar()
-    assert scroll.value() > 0, (scroll.maximum(), editor.hasFocus(), editor.cursorRect(), quick.height(),
-                                quick.composer.size(), quick.composer_clip.size(), quick.composer_clip.viewport().size(),
-                                quick.composer.layout().sizeHint(), editor.height())
+    assert compact_height < editor.height() <= editor.fontMetrics().lineSpacing() * 5 + 6
+    assert editor.verticalScrollBar().value() > 0 and editor.viewport().rect().contains(editor.cursorRect().center())
+    assert quick.composer_clip.verticalScrollBar().maximum() == 0
+    assert quick.fold_button.isVisible() and quick.send_button.isVisible()
     assert quick.geometry().bottom() <= quick.screen().availableGeometry().bottom()
     quick.question.setPlainText('¿Qué significa esto?')
     QTest.keyClick(quick.question, Qt.Key.Key_Return)
     assert 'Elige un proveedor' in quick.status.text()
+    history = [('Pregunta ' + str(i), 'Respuesta extensa para leer. ' * 14) for i in range(12)]
+    quick.answer.show()
+    quick.answer.show_messages(history)
+    QTest.qWait(35)
+    bar = quick.answer.verticalScrollBar()
+    assert bar.maximum() > 0 and bar.value() == bar.maximum()
+    bar.setValue(bar.maximum() // 3)
+    old_value, first_message = bar.value(), quick.answer.bubbles[0]
+    assert quick.latest_button.isVisible()
+    quick.answer.set_live_message('Respuesta en curso', False)
+    quick.answer.show_messages(history + [('', 'Respuesta terminada')])
+    QTest.qWait(35)
+    assert quick.answer.bubbles[0] is first_message and bar.value() == old_value
+    quick.latest_button.click()
+    assert bar.value() == bar.maximum() and not quick.latest_button.isVisible()
+    quick.render_conversation()
     check_provider(quick)
     center.open_assistant_notebook()
     panel = center.assistant_panel
@@ -1093,10 +1115,14 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert panel.entries.count() == 2 and 'ilegible' in panel.status.text()
         panel.entries.selectAll()
         selection = panel.selection()
+        assert all(entry.label in panel.preview.toPlainText() for entry in selection)
         assert [item.kind for item in selection] == ['consulta', 'nota']
         assert '````text\n' + quote in markdown(selection)
         output = Path(temporary) / 'cuaderno.md'
         with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(output), '')):
+            with patch('assistant_ui.write_markdown', side_effect=OSError('Disco lleno')):
+                panel.export_selection()
+            assert 'Disco lleno' in panel.status.text() and panel.selection() == selection
             panel.export_selection()
         assert output.read_text(encoding='utf-8') == markdown(selection)
         assert corrupt.read_text(encoding='utf-8') == '{'

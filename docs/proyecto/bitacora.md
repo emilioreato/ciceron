@@ -13,6 +13,10 @@ Aquí se puede registrar cómo evolucionó el proyecto y por qué se tomó cada 
 
 ## Decisiones de uso recientes
 
+### 1 de diciembre de 2026 · Vidrio y lectura del chat
+
+Se conserva la esfera de voz con su refracción y su onda. El chat toma el color desenfocado del escritorio y concentra el relieve en el borde para dejar el texto en una superficie tranquila. Los borradores largos se desplazan dentro del editor y terminar una respuesta respeta la posición de lectura del historial. [Uso del chat](asistente-ia.md) · [Pruebas del asistente](../../tests/asistente.py) · [Pruebas de contraste](../../tests/contraste_vidrio.py)
+
 ### 1 de diciembre de 2026 · Ritmo e interrupción de la voz
 
 Las pausas breves podían cerrar una frase mientras la persona todavía estaba pensando. El dictado rápido espera 1,2 segundos de silencio y la voz en directo baja a 0,9×. Repetir el atajo durante una respuesta la detiene. La próxima pulsación abre otro turno. Las órdenes de parada se reconocen en Windows con una lista local durante la respuesta. [Recorridos del asistente](asistente-ia.md)

@@ -36,7 +36,6 @@ class AssistantDialog(ExpandableDialog):
         self.tabs.addTab(self.build_notebook(), 'Cuaderno')
         self.tabs.currentChanged.connect(self.change_tab)
         self.change_kind()
-        self.status.setText('Cuaderno local. Las consultas se pueden copiar para continuarlas en otra aplicación.')
         self.resize(418, self.sizeHint().height())
 
     def build_draft(self):
@@ -250,7 +249,11 @@ class AssistantDialog(ExpandableDialog):
 
     def preview_selection(self):
         selected = self.selection()
-        self.preview.setPlainText(markdown(selected[:1]) if selected else '')
+        if len(selected) > 1:
+            self.preview.setPlainText(f'{len(selected)} entradas seleccionadas\n\n' +
+                                      '\n'.join(entry.label for entry in selected))
+        else:
+            self.preview.setPlainText(markdown(selected) if selected else '')
         self.copy_saved.setEnabled(bool(selected))
         self.export_saved.setEnabled(bool(selected))
 
@@ -269,7 +272,7 @@ class AssistantDialog(ExpandableDialog):
             return
         try:
             write_markdown(path, markdown(selected))
-        except OSError:
-            self.status.setText(f'No se pudo exportar. {output.errorString()}')
+        except OSError as error:
+            self.status.setText(f'No se pudo exportar. {error}')
             return
         self.status.setText('Cuaderno exportado.')
