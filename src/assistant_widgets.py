@@ -1,7 +1,12 @@
 """Controls for the assistant's compact subtitles and expanded conversation."""
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from html import escape
+from math import ceil
+import re
+
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSequentialAnimationGroup, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextOption
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea,
+                               QPushButton, QTextEdit, QSizePolicy, QVBoxLayout, QWidget)
 
 
 class CaptionStrip(QAbstractButton):
@@ -21,10 +26,14 @@ class CaptionStrip(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName('Abrir conversación')
 
-    def set_missing_provider(self, missing):
+    def set_detail(self, symbol, label):
+        self.detail.symbol = symbol
+        self.detail.setToolTip(label)
+        self.detail.setAccessibleName(label)
         self.detail.move(self.width() - self.DETAIL_INSET + 3,
                          (self.height() - self.detail.height()) // 2)
-        self.detail.setVisible(missing)
+        self.detail.setVisible(bool(label))
+        self.detail.update()
         self.detail.raise_()
 
     def set_live(self, live):
@@ -65,7 +74,7 @@ class CaptionStrip(QAbstractButton):
                     alpha = round(184 * (1 - bottom * bottom * (3 - 2 * bottom)))
                     feather = .18 * self.width() / (self.width() - 2 * margin)
                     for fraction, opacity in ((0, 0), (.25, .156), (.5, .5), (.75, .844), (1, 1)):
-                        color = QColor(22, 24, 28, round(alpha * opacity))
+                        color = QColor(27, 29, 33, round(alpha * opacity))
                         edge.setColorAt(feather * fraction, color)
                         edge.setColorAt(1 - feather * fraction, color)
                     brush.fillRect(QRectF(0, y, rect.width(), 1), edge)
@@ -78,36 +87,87 @@ class CaptionStrip(QAbstractButton):
 
 
 class CaptionText(QLabel):
-    INK = '#eceef2'
+    INK = '#f5f2eb'
     EDGE_MARGIN = 14
     FADE_WIDTH = 30
     TEXT_LIFT = 11
+    STREAM_WIDTH = 154
+    STREAM_WORDS = 3
+    LISTENING_DELAY = 90
 
     def __init__(self):
         super().__init__()
         self.keep_start = False
+        self.streaming = False
+        self.listening = False
+        self.motion = True
+        self.close_offset = 0
+        self.previous_words = None
+        self.glyph_images = {}
+        self.reveal = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=125,
+                                        easingCurve=QEasingCurve.Type.OutCubic)
+        self.reveal.valueChanged.connect(lambda _: self.update())
+        self.listening_intro = QSequentialAnimationGroup(self)
+        self.listening_intro.addPause(self.LISTENING_DELAY)
+        self.listening_fade = QVariantAnimation(startValue=0.0, endValue=1.0, duration=180,
+                                                easingCurve=QEasingCurve.Type.OutCubic)
+        self.listening_fade.valueChanged.connect(lambda _: self.update())
+        self.listening_intro.addAnimation(self.listening_fade)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setStyleSheet(f'color: {self.INK}; font-family: "Segoe UI Variable Text", "Segoe UI";'
-                           'font-size: 14px; font-weight: 450;')
+                           'font-size: 14px; font-weight: 600;')
 
-    def show_line(self, text, *, keep_start=False):
+    def show_line(self, text, *, keep_start=False, streaming=False, listening=False):
+        if (text, keep_start, streaming, listening) == (self.text(), self.keep_start, self.streaming, self.listening):
+            return
+        if listening != self.listening:
+            self.listening = listening
+            self.listening_intro.stop()
+            self.listening_intro.setCurrentTime(0)
+        metrics = QFontMetricsF(self.font())
+        width = min(self.STREAM_WIDTH, self.width() - 2 * self.EDGE_MARGIN)
+        previous = self.visible_words(metrics, width) if self.streaming else None
         self.keep_start = keep_start
+        self.streaming = streaming
         self.setText(text)
+        if streaming and previous is not None:
+            current = self.visible_words(metrics, width)
+            if previous != current:
+                self.previous_words = previous
+                self.reveal.stop()
+                if self.motion and self.isVisible():
+                    self.reveal.start()
+        else:
+            self.reveal.stop()
+            self.previous_words = None
         self.update()
 
+    def start_listening_intro(self):
+        if (self.listening and self.motion and self.isVisible()
+                and self.listening_intro.state() == QVariantAnimation.State.Stopped
+                and self.listening_intro.currentTime() == 0):
+            self.listening_intro.start()
+
     def visible_words(self, metrics, width):
-        words = self.text().split()
+        if width <= 0:
+            return '', False
+        words = self.text().rsplit(maxsplit=self.STREAM_WORDS) if self.streaming else self.text().split()
+        shortened = self.streaming and len(words) > self.STREAM_WORDS
+        if shortened:
+            words = words[-self.STREAM_WORDS:]
         ordered = words if self.keep_start else reversed(words)
         line = ''
         for word in ordered:
             candidate = (f'{line} {word}' if self.keep_start else f'{word} {line}').strip()
             if (len(candidate) > 512 or metrics.horizontalAdvance(candidate) > width
                     or metrics.tightBoundingRect(candidate).width() > width):
+                if self.streaming and not line:
+                    return metrics.elidedText(word[-512:], Qt.TextElideMode.ElideLeft, width), True
                 return line or '…', True
             line = candidate
-        return line, False
+        return line, shortened
 
     def paintEvent(self, event):
         area = QRectF(self.rect()).adjusted(self.EDGE_MARGIN, 3, -self.EDGE_MARGIN, -3)
@@ -117,38 +177,69 @@ class CaptionText(QLabel):
         if self.keep_start:
             font.setPixelSize(12)
         metrics = QFontMetricsF(font)
-        text, cropped = self.visible_words(metrics, area.width())
-        bounds = metrics.tightBoundingRect(text)
-        x = area.center().x() - bounds.center().x()
-        baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2 - self.TEXT_LIFT
+        width = min(area.width(), self.STREAM_WIDTH) if self.streaming else area.width()
+        current = self.visible_words(metrics, width)
         painter = QPainter(self)
         painter.setClipRect(area)
-        painter.setFont(font)
-        painter.setPen(QColor(self.INK))
-        if not cropped or text == '…':
-            painter.drawText(QPointF(x, baseline), text)
-            return
+        painter.translate(0, self.close_offset)
+        if self.listening and self.motion:
+            opacity = (0.0 if self.listening_intro.currentTime() < self.LISTENING_DELAY
+                       else self.listening_fade.currentValue())
+            painter.setOpacity(opacity)
+        images = {}
+        if self.reveal.state() != QVariantAnimation.State.Stopped and self.previous_words is not None:
+            progress = self.reveal.currentValue()
+            painter.setOpacity(1.0 - progress)
+            painter.drawPixmap(QPointF(-6 * progress, 0), self.glyph_image(self.previous_words, font, metrics, images))
+            painter.setOpacity(progress)
+            painter.drawPixmap(QPointF(6 * (1.0 - progress), 0), self.glyph_image(current, font, metrics, images))
+        else:
+            painter.drawPixmap(0, 0, self.glyph_image(current, font, metrics, images))
+        self.glyph_images = images
 
-        # Mask the rendered glyphs so the fade leaves the glass underneath intact.
+    def glyph_image(self, words, font, metrics, images):
+        text, cropped = words
         dpr = self.devicePixelRatioF()
+        key = (words, self.streaming, self.keep_start, font.toString(), self.width(), self.height(), dpr)
+        if key in self.glyph_images:
+            images[key] = self.glyph_images[key]
+            return images[key]
+        bounds = metrics.tightBoundingRect(text)
+        x = self.width() / 2 - bounds.center().x()
+        baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2 - self.TEXT_LIFT
         layer = QPixmap(self.size() * dpr)
         layer.setDevicePixelRatio(dpr)
         layer.fill(Qt.GlobalColor.transparent)
         ink = QPainter(layer)
-        ink.setClipRect(area)
         ink.setFont(font)
         ink.setPen(QColor(self.INK))
         ink.drawText(QPointF(x, baseline), text)
-        feather = min(self.FADE_WIDTH, bounds.width() / 2)
-        edge = QLinearGradient(x + bounds.left(), 0, x + bounds.right(), 0)
-        for progress, alpha in ((0, 0), (.25, 40), (.5, 128), (.75, 215), (1, 255)):
-            position = progress * feather / bounds.width()
-            edge.setColorAt(1 - position if self.keep_start else position, QColor(0, 0, 0, alpha))
-        edge.setColorAt(0 if self.keep_start else 1, Qt.GlobalColor.black)
-        ink.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        ink.fillRect(QRectF(self.rect()), edge)
+        if bounds.width() > 0 and text != '…' and (cropped or (self.streaming and ' ' in text)):
+            edge = QLinearGradient(x + bounds.left(), 0, x + bounds.right(), 0)
+            if self.streaming:
+                feather = min(12 / bounds.width(), .18)
+                edge.setColorAt(0, QColor(0, 0, 0, 145 if cropped else 195))
+                edge.setColorAt(feather, Qt.GlobalColor.black)
+                edge.setColorAt(1 - feather, Qt.GlobalColor.black)
+                edge.setColorAt(1, QColor(0, 0, 0, 180))
+            else:
+                feather = min(self.FADE_WIDTH / bounds.width(), .5)
+                edge.setColorAt(1 if self.keep_start else 0, Qt.GlobalColor.transparent)
+                edge.setColorAt(1 - feather if self.keep_start else feather, Qt.GlobalColor.black)
+                edge.setColorAt(0 if self.keep_start else 1, Qt.GlobalColor.black)
+            ink.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+            ink.fillRect(QRectF(self.rect()), edge)
         ink.end()
-        painter.drawPixmap(0, 0, layer)
+        images[key] = layer
+        return layer
+
+    def hideEvent(self, event):
+        self.reveal.stop()
+        self.listening_intro.stop()
+        self.listening_intro.setCurrentTime(0)
+        self.previous_words = None
+        self.glyph_images.clear()
+        super().hideEvent(event)
 
 
 def voice_symbol(name):
@@ -174,16 +265,6 @@ def voice_symbol(name):
             path.lineTo(13.5, y)
             path.moveTo(x, y - 2)
             path.lineTo(x, y + 2)
-    elif name == 'speaker':
-        path.moveTo(2.5, 6)
-        path.lineTo(5.5, 6)
-        path.lineTo(8.5, 3.5)
-        path.lineTo(8.5, 12.5)
-        path.lineTo(5.5, 10)
-        path.lineTo(2.5, 10)
-        path.closeSubpath()
-        path.arcMoveTo(QRectF(7, 4, 7, 8), 45)
-        path.arcTo(QRectF(7, 4, 7, 8), 45, -90)
     elif name == 'expand':
         path.moveTo(8.5, 3)
         path.lineTo(13, 3)
@@ -210,6 +291,11 @@ def voice_symbol(name):
         path.moveTo(4, 10)
         path.lineTo(8, 6)
         path.lineTo(12, 10)
+    elif name == 'close':
+        path.moveTo(4, 4)
+        path.lineTo(12, 12)
+        path.moveTo(12, 4)
+        path.lineTo(4, 12)
     elif name == 'send':
         path.moveTo(3.5, 7)
         path.lineTo(8, 2.5)
@@ -221,6 +307,15 @@ def voice_symbol(name):
             path.addEllipse(QPointF(x, 8), .82, .82)
     elif name == 'stop':
         path.addRoundedRect(QRectF(4, 4, 8, 8), 1.65, 1.65)
+    elif name == 'pause':
+        for x in (6, 10):
+            path.moveTo(x, 4)
+            path.lineTo(x, 12)
+    elif name == 'play':
+        path.moveTo(5, 3)
+        path.lineTo(12, 8)
+        path.lineTo(5, 13)
+        path.closeSubpath()
     else:
         path.moveTo(4, 8)
         path.lineTo(12, 8)
@@ -243,6 +338,19 @@ class ComposerButton(QPushButton):
         self.hover.setDuration(125)
         self.hover.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.hover.valueChanged.connect(lambda _: self.update())
+        self.processing = None
+
+    def set_processing(self, active):
+        if active and self.processing is None:
+            self.processing = QVariantAnimation(self, startValue=0.0, endValue=1.0,
+                                                duration=1000, loopCount=-1)
+            self.processing.valueChanged.connect(lambda _: self.update())
+        if self.processing is not None:
+            if active and self.isVisible():
+                self.processing.start()
+            else:
+                self.processing.stop()
+            self.update()
 
     def animate_hover(self, target):
         self.hover.stop()
@@ -259,6 +367,7 @@ class ComposerButton(QPushButton):
         self.animate_hover(0.0)
 
     def hideEvent(self, event):
+        self.set_processing(False)
         self.hover.stop()
         self.hover.setStartValue(0.0)
         self.hover.setEndValue(0.0)
@@ -284,6 +393,11 @@ class ComposerButton(QPushButton):
         painter.setBrush(fill)
         radius = 11 if primary or stop or self.symbol == 'add' else self.width() / 2 - 2
         painter.drawEllipse(QPointF(), radius, radius)
+        if self.processing is not None and self.processing.state() == QVariantAnimation.State.Running:
+            angle = round(-360 * 16 * self.processing.currentValue())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor('#b7d7fa'), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(QRectF(-11, -11, 22, 22), angle, 110 * 16)
         if self.symbol == 'connection':
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor('#ff6963'))
@@ -299,9 +413,68 @@ class ComposerButton(QPushButton):
             painter.drawPath(voice_symbol(self.symbol))
 
 
+def formatted_reply(text):
+    """Render a small Markdown subset using only locally generated tags."""
+    if not re.search(r'(?m)^#{1,6} |^[-*] |^\d+\. |^```|\*\*[^*\n]+\*\*', text):
+        return None
+    lines = []
+    code = False
+    for line in text.split('\n'):
+        if line.startswith('```'):
+            code = not code
+            continue
+        safe = escape(line)
+        if code:
+            lines.append('<code>' + safe.replace(' ', '&nbsp;') + '</code>')
+            continue
+        safe = re.sub(r'\*\*([^*\n]+)\*\*', r'<b>\1</b>', safe)
+        if match := re.match(r'^#{1,6} (.*)', safe):
+            safe = '<b>' + match[1] + '</b>'
+        elif safe.startswith(('- ', '* ')):
+            safe = '• ' + safe[2:]
+        lines.append(safe)
+    return '<div>' + '<br>'.join(lines) + '</div>'
+
+
+LONG_TOKEN = re.compile(r'\S{42}')
+
+
+class WrappedMessage(QTextEdit):
+    """Wrap unbroken URLs or identifiers without changing the text copied by Qt."""
+    def __init__(self):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.viewport().setAutoFillBackground(False)
+        self.document().setDocumentMargin(0)
+        self.source = None
+
+    def display(self, text, rich=None):
+        value = (text, rich)
+        if value != self.source:
+            self.source = value
+            if rich is None:
+                self.setPlainText(text)
+            else:
+                self.setHtml(rich)
+
+    def fit(self, width):
+        self.setFixedWidth(width)
+        margins = self.contentsMargins()
+        self.document().setTextWidth(max(1, width - margins.left() - margins.right()))
+        self.setFixedHeight(ceil(self.document().size().height()) + margins.top() + margins.bottom() + 2)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
 class ConversationView(QScrollArea):
     """Keep live voice and text in the same history and align each speaker."""
     reading_history = Signal(bool)
+    read_reply = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -320,7 +493,9 @@ class ConversationView(QScrollArea):
         self.viewport().setAutoFillBackground(False)
         self.body.setAutoFillBackground(False)
         self.bubbles = []
+        self.can_read = True
         self.live = None
+        self.rich_replies = True
         self.follow_tail = True
         bar = self.verticalScrollBar()
         bar.valueChanged.connect(self.track_reading_position)
@@ -346,7 +521,9 @@ class ConversationView(QScrollArea):
     def size_message(self, label, from_user):
         fraction = .81 if from_user else .94
         limit = max(120, int(self.viewport().width() * fraction))
-        if from_user:
+        if isinstance(label, WrappedMessage):
+            label.fit(limit)
+        elif from_user:
             label.ensurePolished()
             measure = label.fontMetrics().horizontalAdvance
             width = max((measure(line) for line in label.text().splitlines()), default=0) + 32
@@ -358,27 +535,59 @@ class ConversationView(QScrollArea):
     def add_message(self, text, from_user):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        label = QLabel(text)
+        if LONG_TOKEN.search(text):
+            label = WrappedMessage()
+            label.display(text)
+        else:
+            label = QLabel()
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setText(text)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                          Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            label.setWordWrap(True)
         label.setObjectName('userBubble' if from_user else 'assistantReply')
         label.setAccessibleDescription('Tu mensaje' if from_user else 'Respuesta de Cicerón')
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        label.setWordWrap(True)
         label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         if from_user:
             row.addStretch()
-            row.addWidget(label)
         else:
-            row.addWidget(label, 1, Qt.AlignmentFlag.AlignLeft)
+            label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            label.customContextMenuRequested.connect(lambda point: self.show_reply_menu(label, point))
+        row.addWidget(label)
+        if not from_user:
+            row.addStretch()
         self.messages.insertLayout(self.messages.count() - 1, row)
+        label.show()
         self.size_message(label, from_user)
         self.bubbles.append(label)
         return label
 
+    def show_reply_menu(self, label, point):
+        if isinstance(label, WrappedMessage):
+            menu = label.createStandardContextMenu()
+            position = label.viewport().mapToGlobal(point)
+        else:
+            menu = QMenu(label)
+            selected = label.selectedText()
+            if selected:
+                menu.addAction('Copiar', lambda: QApplication.clipboard().setText(selected))
+            position = label.mapToGlobal(point)
+        spoken = label.property('spokenReply')
+        if spoken:
+            if menu.actions():
+                menu.addSeparator()
+            action = menu.addAction('Leer en voz alta', lambda: self.read_reply.emit(spoken))
+            action.setEnabled(self.can_read)
+        if menu.actions():
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(position)
+        else:
+            menu.deleteLater()
+
     def show_messages(self, entries):
         # Preserve the widgets a reader may have selected while a turn completes.
         index = 0
-        for question, reply in entries:
+        for question, reply, spoken in entries:
             for from_user, text in ((True, question), (False, reply)):
                 if not text:
                     continue
@@ -386,14 +595,35 @@ class ConversationView(QScrollArea):
                     self.add_message(text, from_user)
                 else:
                     label = self.bubbles[index]
-                    if (label.objectName() == 'userBubble') != from_user:
+                    if ((label.objectName() == 'userBubble') != from_user or
+                            isinstance(label, WrappedMessage) != bool(LONG_TOKEN.search(text))):
                         self.trim_messages(index)
                         self.add_message(text, from_user)
-                    elif label.text() != text:
+                    elif from_user and isinstance(label, WrappedMessage):
+                        label.display(text)
+                        self.size_message(label, True)
+                    elif from_user and label.text() != text:
                         label.setText(text)
                         self.size_message(label, from_user)
+                if not from_user:
+                    label = self.bubbles[index]
+                    label.setProperty('spokenReply', spoken)
+                    rich = formatted_reply(text) if self.rich_replies else None
+                    if isinstance(label, WrappedMessage):
+                        label.display(text, rich)
+                        self.size_message(label, False)
+                        index += 1
+                        continue
+                    format_ = Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText
+                    if label.textFormat() != format_:
+                        # Changing format reparses the current label immediately.
+                        label.clear()
+                        label.setTextFormat(format_)
+                    if label.text() != (rich or text):
+                        label.setText(rich or text)
                 index += 1
         self.trim_messages(index)
+        self.fit_messages()
         self.live = None
 
     def trim_messages(self, count):
@@ -407,16 +637,33 @@ class ConversationView(QScrollArea):
                     widget.deleteLater()
             row.deleteLater()
 
+    def enable_reading(self, enabled):
+        self.can_read = enabled
+
+    def fit_messages(self):
+        self.messages.invalidate()
+        height = self.messages.heightForWidth(self.viewport().width())
+        self.body.setMinimumHeight(max(0, height))
+
     def set_live_message(self, text, from_user):
         if not text:
             return
+        if (self.live is not None and self.live[0] == from_user and
+                isinstance(self.live[1], WrappedMessage) != bool(LONG_TOKEN.search(text))):
+            self.trim_messages(len(self.bubbles) - 1)
+            self.live = None
         if self.live is None or self.live[0] != from_user:
             self.live = from_user, self.add_message(text, from_user)
         else:
-            self.live[1].setText(text)
+            if isinstance(self.live[1], WrappedMessage):
+                self.live[1].display(text)
+            else:
+                self.live[1].setText(text)
             self.size_message(self.live[1], from_user)
+        self.fit_messages()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         for label in self.bubbles:
             self.size_message(label, label.objectName() == 'userBubble')
+        self.fit_messages()

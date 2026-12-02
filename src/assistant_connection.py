@@ -45,6 +45,8 @@ def network_request(url, token='', anthropic=False):
 
 
 def connection_error(status, body=b''):
+    if status == 200:
+        return 'Se cortó la conexión antes de terminar. Puedes reintentar.'
     if status == 429:
         try:
             error = json.loads(body).get('error', {})
@@ -55,7 +57,7 @@ def connection_error(status, body=b''):
         return 'Límite de solicitudes. Prueba más tarde.'
     hints = {
         401: 'Revisa la clave API.', 403: 'Revisa los permisos de la clave y el acceso al servicio.',
-        404: 'Revisa la URL o el modelo.',
+        404: 'Revisa la URL o el modelo.', 500: 'El servicio falló. Puedes reintentar más tarde.',
     }
     if not status:
         return 'No se pudo conectar al proveedor.'
@@ -138,6 +140,9 @@ class AssistantConnection(QObject):
         self.received = 0
         self.answer = ''
         self.complete = False
+        self.limited = False
+        self.event_data = []
+        self.trailing_cr = False
         self.mode = provider.mode
         self.long_response = detailed and provider.mode != PROTOCOL
         payload = provider.payload(question, context, history, detailed=detailed, spoken=spoken)
@@ -172,37 +177,65 @@ class AssistantConnection(QObject):
         if self.received > MAX_REPLY:
             self.stop_with_error('La respuesta supera el tamaño admitido.')
             return
-        self.buffer.extend(data)
-        if not self.is_stream(reply):
+        if not self.is_stream(reply) or reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute) != 200:
+            self.buffer.extend(data)
             return
         try:
-            while b'\n' in self.buffer:
-                line, self.buffer = self.buffer.split(b'\n', 1)
-                if not line.startswith(b'data:'):
-                    continue
-                payload = line[5:].strip()
-                if payload == b'[DONE]':
-                    self.complete = True
-                    continue
-                if not payload:
-                    continue
-                event = json.loads(payload)
-                if event.get('type') == 'error' or event.get('error'):
-                    self.stop_with_error('El proveedor interrumpió la respuesta. Puedes reintentar.')
+            if not data:
+                return
+            if self.trailing_cr and data.startswith(b'\n'):
+                data = data[1:]
+            self.trailing_cr = data.endswith(b'\r')
+            lines = data.replace(b'\r\n', b'\n').replace(b'\r', b'\n').split(b'\n')
+            for line in lines[:-1]:
+                self.buffer.extend(line)
+                self.stream_line(bytes(self.buffer))
+                if reply is not self.reply:
                     return
-                if self.mode == ANTHROPIC:
-                    self.complete |= event.get('type') == 'message_stop'
-                    delta = event.get('delta', {})
-                    if event.get('type') == 'content_block_delta' and delta.get('type') == 'text_delta':
-                        self.add_text(delta['text'])
-                    continue
-                choices = event.get('choices', [])
-                if choices:
-                    choice = choices[0]
-                    self.complete |= bool(choice.get('finish_reason'))
-                    self.add_text(choice.get('delta', {}).get('content') or '')
-        except (AttributeError, KeyError, TypeError, ValueError):
+                self.buffer.clear()
+            self.buffer.extend(lines[-1])
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             self.stop_with_error('El proveedor devolvió un flujo de respuesta inválido.')
+
+    def stream_line(self, line):
+        if line.startswith(b'data:'):
+            self.event_data.append(line[5:].lstrip(b' '))
+        elif not line and self.event_data:
+            fields, self.event_data = self.event_data, []
+            payload = b'\n'.join(fields).strip()
+            if len(fields) > 1:
+                try:
+                    json.loads(payload)
+                except ValueError:
+                    # Some compatible endpoints omit blank lines between whole events.
+                    reply = self.reply
+                    for field in fields:
+                        if self.reply is not reply:
+                            return
+                        self.stream_payload(field.strip())
+                    return
+            self.stream_payload(payload)
+
+    def stream_payload(self, payload):
+        if payload == b'[DONE]':
+            self.complete = True
+            return
+        if not payload:
+            return
+        event = json.loads(payload)
+        if event.get('type') == 'error' or event.get('error'):
+            raise ValueError('Stream error')
+        if self.mode == ANTHROPIC:
+            delta = event.get('delta', {})
+            self.limited |= delta.get('stop_reason') == 'max_tokens'
+            self.complete |= event.get('type') == 'message_stop'
+            if event.get('type') == 'content_block_delta' and delta.get('type') == 'text_delta':
+                self.add_text(delta['text'])
+        elif event.get('choices'):
+            choice = event['choices'][0]
+            self.complete |= bool(choice.get('finish_reason'))
+            self.limited |= choice.get('finish_reason') in ('length', 'content_filter')
+            self.add_text(choice.get('delta', {}).get('content') or '')
 
     def is_stream(self, reply):
         return self.mode != PROTOCOL and b'text/event-stream' in bytes(reply.rawHeader('Content-Type')).lower()
@@ -222,7 +255,6 @@ class AssistantConnection(QObject):
         self.read(reply)
         if reply is not self.reply:
             return
-        self.reply = None
         self.deadline.stop()
         self.maximum.stop()
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
@@ -230,10 +262,16 @@ class AssistantConnection(QObject):
         streaming = self.is_stream(reply)
         reply.deleteLater()
         if error != QNetworkReply.NetworkError.NoError or status != 200:
+            self.reply = None
             self.failed.emit(connection_error(status, self.buffer))
             return
         try:
             if streaming:
+                if self.buffer:
+                    self.stream_line(bytes(self.buffer))
+                self.stream_line(b'')
+                if reply is not self.reply:
+                    return
                 if not self.complete:
                     raise ValueError('Incomplete stream')
             else:
@@ -243,12 +281,23 @@ class AssistantConnection(QObject):
                         raise ValueError('Protocol mismatch')
                     self.add_text(data['answer'])
                 elif self.mode == ANTHROPIC:
+                    self.limited = data.get('stop_reason') == 'max_tokens'
                     self.add_text(''.join(block['text'] for block in data['content'] if block['type'] == 'text'))
                 else:
+                    self.limited = data['choices'][0].get('finish_reason') in ('length', 'content_filter')
                     self.add_text(data['choices'][0]['message']['content'])
+            if reply is not self.reply:
+                return
             if not self.answer.strip():
                 raise ValueError('Empty answer')
         except (ValueError, AttributeError, KeyError, TypeError, IndexError):
+            self.reply = None
+            self.deadline.stop()
             self.failed.emit('El proveedor devolvió una respuesta incompleta o incompatible.')
             return
-        self.answered.emit(self.answer)
+        self.reply = None
+        self.deadline.stop()
+        if self.limited:
+            self.failed.emit('El proveedor interrumpió la respuesta al alcanzar un límite.')
+        else:
+            self.answered.emit(self.answer)

@@ -10,11 +10,17 @@ from assistant_session import AssistantSession
 
 for question in ('Resumí lo que copié', '¿Qué significa el texto que acabo de copiar?',
                  'Mirá mi portapapeles', 'Resumime esto que copié', 'Explicame lo del portapapeles',
-                 'Translate what I just copied', '¿Qué dice el portapapeles?'):
+                 'Translate what I just copied', '¿Qué dice el portapapeles?', 'Che, resumime lo que copié',
+                 'Could you summarize my clipboard please?', 'What does what I just copied mean?',
+                 '¿Podés resumir el texto que tengo en mi portapapeles?'):
     assert refers_to_copied_text(question), question
 for question in ('¿Cómo funciona el portapapeles?', 'Resumí esto', 'No leas lo que copié', 'No me leas lo que copié',
                  'Sin usar el portapapeles, ¿qué significa lo que copié?', 'Explicá la frase «mirá mi portapapeles»',
-                 '¿Cómo se dice lee el portapapeles en inglés?', "Don't print what I just copied."):
+                 '¿Cómo se dice lee el portapapeles en inglés?', "Don't print what I just copied.",
+                 "No quiero que leas lo que copié.", "No quiero que envíes lo que copié.",
+                 "Evita leer lo que copié.", "I do not want you to read what I just copied.",
+                 "Me dijeron que resumiera lo que copié", "Translate \'read my clipboard\'",
+                 "Lee mi portapapeles, aunque mejor no", "How do you say read my clipboard?"):
     assert not refers_to_copied_text(question), question
 
 with TemporaryDirectory() as temporary:

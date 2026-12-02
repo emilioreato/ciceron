@@ -139,6 +139,8 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.mouse_device_timer = QTimer(singleShot=True, interval=150)
         self.mouse_device_timer.timeout.connect(self.refresh_mouse_device)
         self.last_shortcut = QElapsedTimer()
+        self.pending_voice = True
+        self.last_voice = None
 
     def start(self):
         if self.active:
@@ -200,10 +202,12 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.mouse.configure(*self.mouse.bindings)
 
     def dispatch(self):
-        recent = self.last_shortcut.isValid() and self.last_shortcut.elapsed() < 250
+        voice = self.pending_voice
+        recent = self.last_voice == voice and self.last_shortcut.isValid() and self.last_shortcut.elapsed() < 250
         if self.active and not recent:
             self.last_shortcut.start()
-            self.open_assistant(shortcut=True)
+            self.last_voice = voice
+            self.open_assistant(shortcut=voice)
 
     def nativeEventFilter(self, event_type, address):
         if event_type in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
@@ -211,6 +215,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
             if self.active and self.receiver is not None and message.message == 0x0219:  # WM_DEVICECHANGE
                 self.mouse_device_timer.start()
             if self.active and self.registered and message.message == 0x0312 and message.wParam == self.SHORTCUT_ID:
+                self.pending_voice = True
                 if not self.hotkey_timer.isActive():
                     self.hotkey_timer.start()
                 return True, 0
@@ -218,6 +223,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
                     and self.receiver is not None and message.hWnd == int(self.receiver.winId())):
                 if message.message == self.mouse.MESSAGE and message.wParam in (1, 2):
                     if message.lParam == self.mouse.state[0] and self.mouse.bindings[message.wParam - 1] != 'off':
+                        self.pending_voice = message.wParam == 2  # Adelante: voz. Atrás: chat.
                         if not self.hotkey_timer.isActive():
                             self.hotkey_timer.start()
                     return True, 0

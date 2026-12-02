@@ -1,9 +1,11 @@
 """Configuration dialog for independent text, dictation and reading routes."""
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QTabWidget, QVBoxLayout, QWidget)
+from time import monotonic
 
-from assistant_audio import AudioConnection, SAMPLE_RATE, audio_token, pcm_wave
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+
+from assistant_audio import AudioConnection, CaptureWorker, Microphone, SAMPLE_RATE, audio_level, audio_token, pcm_wave
 from assistant_connection import ANTHROPIC, PROTOCOL, TEXT_PRESETS, AssistantConnection, Provider
 from assistant_settings import AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_VOICES, AssistantSettings, AudioRoute
 from assistant_voice import AssistantVoice
@@ -161,10 +163,17 @@ class ConnectionSetup(QDialog):
         self.text_setup = TextSetup(settings.text)
         self.dictate_setup = AudioSetup('dictate', settings.dictate)
         self.read_setup = AudioSetup('read', settings.read)
+        self.mic_probe = None
+        self.mic_timer = QTimer(self, interval=50)
+        self.mic_timer.timeout.connect(self.check_microphone)
+        self.mic_button = QPushButton('Probar micrófono en este equipo')
+        self.mic_button.setToolTip('Escucha durante tres segundos sin enviar ni guardar audio.')
+        self.mic_button.clicked.connect(self.test_microphone)
+        self.dictate_setup.layout().addRow(self.mic_button)
         self.realtime_option = QCheckBox('Conversación en directo con OpenAI')
         self.realtime_option.setChecked(settings.realtime)
         self.realtime_option.setToolTip(
-            'En el acceso rápido, una pausa termina la pregunta y la voz empieza a sonar en cuanto llega. '
+            'Muestra subtítulos en directo. La gota pausa y reanuda la escucha y la reproducción. '
             'Envía audio a OpenAI y consume saldo por el audio de entrada y salida.')
         self.dictate_setup.layout().addRow(self.realtime_option)
         self.realtime_voice = QComboBox()
@@ -277,6 +286,39 @@ class ConnectionSetup(QDialog):
         self.economical_button.setEnabled(not active)
         self.test_button.setText('Detener prueba' if active else 'Probar')
 
+    def test_microphone(self):
+        if self.testing:
+            return
+        try:
+            self.mic_probe = CaptureWorker(lambda: Microphone(max_seconds=3))
+        except (ValueError, RuntimeError) as error:
+            self.error.setText(str(error))
+            return
+        self.mic_frames = 0
+        self.mic_heard = False
+        self.set_testing(True)
+        self.test_button.show()
+        self.error.setText('Abriendo el micrófono…')
+        self.mic_timer.start()
+
+    def check_microphone(self):
+        probe = self.mic_probe
+        try:
+            probe.poll()
+            if not probe.ready.is_set():
+                return
+            data = probe.drain()
+            self.mic_frames += len(data) // 2
+            self.mic_heard |= audio_level(data) >= .09
+            self.error.setText('Se detecta sonido.' if self.mic_heard else 'Escuchando… Habla para comprobar el nivel.')
+            if self.mic_frames < 3 * SAMPLE_RATE and monotonic() - probe.started < 9:
+                return
+            message = 'Micrófono comprobado.' if self.mic_heard else 'No se detectó sonido. Revisa la entrada de Windows.'
+        except (ValueError, OSError, RuntimeError) as error:
+            message = str(error)
+        self.cancel_test()
+        self.error.setText(message)
+
     def test_connection(self):
         if self.testing:
             self.cancel_test()
@@ -312,6 +354,11 @@ class ConnectionSetup(QDialog):
     def cancel_test(self):
         if self.testing:
             self.set_testing(False)
+            if self.mic_probe is not None:
+                self.mic_timer.stop()
+                self.mic_probe.finish(discard=True)
+                self.mic_probe = None
+                self.refresh_test()
             self.text_check.cancel()
             self.dictate_check.cancel()
             self.voice_check.stop()

@@ -1,5 +1,5 @@
 """Conversation state shared by hosts. Each host owns its UI and transport."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, context_for
@@ -18,6 +18,9 @@ class TurnRequest:
     context: str
     history: tuple
     detailed: bool
+    provider: str = ''
+    sources: tuple = ()
+    copied: str = ''
 
     def messages(self):
         return [{'role': role, 'content': content} for role, content in self.history]
@@ -28,6 +31,15 @@ class Exchange:
     question: str
     answer: str
     context: str
+    id: str
+    provider: str
+    sources: tuple
+    copied: str
+    partial: bool
+
+    @property
+    def display_answer(self):
+        return ('Respuesta parcial\n' if self.partial else '') + self.answer
 
 
 class AssistantSession:
@@ -64,13 +76,20 @@ class AssistantSession:
     def history(self):
         start = max(self._history_start, len(self._turns) - HISTORY_TURNS)
         return tuple((role, text[:HISTORY_MESSAGE_LIMIT]) for turn in self._turns[start:]
-                     for role, text in (('user', turn.question), ('assistant', turn.answer)))
+                     if not turn.partial for role, text in (('user', turn.question), ('assistant', turn.answer)))
 
     def set_clipboard(self, text):
         text = text.strip()
         if len(text) > CONTEXT_LIMIT:
             raise ValueError('El texto copiado admite hasta 16.000 caracteres.')
         self._clipboard = text
+
+    @property
+    def files(self):
+        return tuple(self._files.values())
+
+    def replace_files(self, files):
+        self._files = {file.path: file for file in files}
 
     def add_files(self, files):
         added = {file.path: file for file in files}
@@ -84,7 +103,7 @@ class AssistantSession:
     def context_for(self, question):
         return context_for(question, self._clipboard, self._files.values())
 
-    def begin(self, question, *, detailed=False, copied_text=None):
+    def begin(self, question, *, detailed=False, copied_text=None, provider=''):
         question = question.strip()
         self.ensure_available()
         if not question:
@@ -95,15 +114,25 @@ class AssistantSession:
             raise ValueError('El texto copiado admite hasta 16.000 caracteres.')
         self._pending_clipboard = self._clipboard if copied_text is None else None
         source = self._clipboard if copied_text is None else copied_text
-        context = context_for(question, source, self._files.values())
-        self._pending = TurnRequest(uuid4().hex, question, context, self.history(), detailed)
+        included = []
+        context = context_for(question, source, self._files.values(), included=included)
+        used = set(included)
+        paths = tuple(path for index, path in enumerate(self._files, 1) if index in used)
+        self._pending = TurnRequest(uuid4().hex, question, context, self.history(), detailed, provider, paths, source)
         return self._pending
 
-    def complete(self, request_id, answer):
+    def update_voice(self, request_id, *, question=None, context=None):
+        request = self._pending
+        if request is not None and request.id == request_id:
+            self._pending = replace(request, question=question or request.question,
+                                    context=request.context if context is None else context,
+                                    copied=request.copied if context is None else context)
+
+    def complete(self, request_id, answer, *, partial=False):
         request = self._pending
         if request is None or request.id != request_id:
             return None
-        exchange = Exchange(request.question, answer, request.context)
+        exchange = Exchange(request.question, answer, request.context, request.id, request.provider, request.sources, request.copied, partial)
         self._turns.append(exchange)
         if self._clipboard == self._pending_clipboard:
             self._clipboard = ''

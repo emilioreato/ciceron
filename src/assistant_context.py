@@ -12,33 +12,25 @@ SOURCE_SUFFIXES = {'.txt', '.md', '.csv', '.tsv', '.json', '.log', '.rst'}
 PASSAGE_SIZE = 1500
 STOP_WORDS = set('para sobre como cuando quiero puedes cual cuales esto esta estos estas donde desde '
                  'with about from what when this these that please explain contame dime resumen archivos'.split())
-QUOTED_TEXT = re.compile(r'```[\s\S]*?```|`[^`]*`|"[^"]*"|“[^”]*”|«[^»]*»')
-COPIED_TEXT_REFERENCE = re.compile(
-    r"\b(?:"
-    r"(?:lo|esto|eso|texto|fragmento|mensaje|contenido|enlace) que "
-    r"(?:recien )?(?:copie|acabo de copiar|tengo copiado)"
-    r"|lo (?:de mi|del) portapapeles"
-    r"|(?:lo|texto|fragmento|contenido) que (?:hay|tengo|esta) en (?:mi |el )?portapapeles"
-    r"|(?:lee|mira|usa|revisa|analiza|traduce|traduci|resume|resumi|consulta|mostrame|dime)\s+"
-    r"(?:el texto (?:de|del) |el contenido (?:de|del) )?(?:(?:mi|el) )?portapapeles"
-    r"|(?:que (?:hay|tengo|dice)|que texto (?:hay|tengo)) en (?:mi |el )?portapapeles"
-    r"|que dice (?:mi|el) portapapeles"
-    r"|(?:what|the text|the link|the content) i (?:just )?copied"
-    r"|(?:what(?:'s| is)|the text) (?:on|in) (?:my |the )?clipboard"
-    r"|(?:read|use|check|summarize|translate|analyze) (?:my |the )?clipboard"
-    r")\b"
+# Authorization is a complete, direct request. Quoted examples, reported
+# speech and additional clauses cannot grant access by mentioning a clip.
+CLIP_TARGET = (
+    r"(?:(?:el |the )?(?:lo|esto|eso|texto|fragmento|mensaje|contenido|enlace) que "
+    r"(?:recien )?(?:copie|acabo de copiar|tengo copiado)|(?:lo|el texto) que (?:hay|tengo|esta) en (?:mi |el )?portapapeles|lo (?:de mi|del) portapapeles|"
+    r"(?:(?:el texto|el contenido) (?:de |del ))?(?:(?:mi|el) )?portapapeles|"
+    r"(?:what|the text|the link|the content) i (?:just )?copied|"
+    r"(?:(?:my|the) clipboard|(?:what is|what's|the text) (?:on|in) (?:my|the) clipboard))"
 )
-COPIED_TEXT_EXCLUSION = re.compile(
-    r"\b(?:no|sin|don't|do not|never)\s+(?:(?:me|lo)\s+)?"
-    r"(?:uses?|usar|leas?|leer|mires?|mirar|consultes?|consultar|revises?|revisar|tomes?|tomar|"
-    r"resumas|resumir|traduzcas|traducir|analices|analizar|envies|enviar|toques|tocar|"
-    r"repitas|muestres|copies|pegues|imprimas|digas|"
-    r"read|use|check|summarize|translate|analyze|send|access|print|repeat|show|echo|display)\b"
-    r"[^.!?\n]{0,80}\b(?:portapapeles|clipboard|copie|copiar|copied)\b"
-)
-METALINGUISTIC = re.compile(
-    r"\b(?:como se dice|que significa la frase|explica la frase|como funciona|"
-    r"how do you say|what does the phrase|what does the expression)\b"
+DIRECT_CLIP_REQUEST = re.compile(
+    r"(?:(?:oye |che |ciceron |por favor |please )*"
+    r"(?:(?:(?:puedes|podes|podrias) |(?:can|could) you )?"
+    r"(?:lee(?:me|r)?|mira(?:r)?|usa(?:r)?|revisa(?:r)?|analiza(?:r)?|traduc[ei]|traducir|"
+    r"resume|resumi(?:me|r)?|explica(?:me|r)?|consulta|mostrame|dime|"
+    r"read|use|check|summarize|summarise|translate|analyze|analyse|explain)|que (?:dice|significa)) "
+    + CLIP_TARGET + r"|que (?:hay|tengo) en (?:mi|el) portapapeles|"
+    r"(?:what is|what's) (?:on|in) (?:my|the) clipboard|what does " + CLIP_TARGET + r" mean|"
+    r"(?:cuanto|cual|que|cuando|donde) [\w ]{1,100} segun " + CLIP_TARGET +
+    r")(?: por favor| please)?"
 )
 WHOLE_DOCUMENT = re.compile(r'\b(?:resumi|resume|resumen|sintetiza|sintesis|summary|summarize|overview)\b')
 
@@ -49,10 +41,16 @@ def fold_text(text):
 
 
 def refers_to_copied_text(question):
-    plain = fold_text(QUOTED_TEXT.sub(' ', question)).replace('’', "'")
+    if len(question) > CONTEXT_LIMIT:
+        return False
+    plain = fold_text(question).replace('’', "'").strip().strip('¿?¡!.').strip()
+    plain = re.sub(r'^(oye|che|ciceron|por favor|please), +', r'\1 ', plain)
+    plain = re.sub(r', (por favor|please)$', r' \1', plain)
     plain = ' '.join(plain.split())
-    return bool(COPIED_TEXT_REFERENCE.search(plain) and not COPIED_TEXT_EXCLUSION.search(plain)
-                and not METALINGUISTIC.search(plain))
+    if re.search(r"\b(?:no|sin|evita|nunca|ni|not|never|avoid|frase|phrase|expresion|ejemplo)\b", plain):
+        return False
+    return DIRECT_CLIP_REQUEST.fullmatch(plain) is not None
+
 
 
 def terms(text):
@@ -118,7 +116,7 @@ class ContextFile:
         return cls(path, tuple(passages))
 
 
-def context_for(question, clipboard, files):
+def context_for(question, clipboard, files, *, included=None):
     files = tuple(files)
     if not files:
         return clipboard
@@ -139,6 +137,8 @@ def context_for(question, clipboard, files):
     if not overview:
         ranked = [item for item in ranked if item[0]]
     if sum(len(block) + 2 for _, _, _, block in ranked) <= budget:
+        if included is not None:
+            included.extend(number for _, _, number, _ in ranked)
         return '\n\n'.join([*blocks, *(block for _, _, _, block in ranked)])
     marker = '[Archivos recortados: se muestran los fragmentos seleccionados para esta pregunta.]'
     budget -= len(marker) + 2
@@ -152,6 +152,8 @@ def context_for(question, clipboard, files):
         size = len(block) + 2
         if size <= budget:
             selected.append((number, index, block))
+            if included is not None:
+                included.append(number)
             budget -= size
     blocks.extend(block for _, _, block in sorted(selected))
     blocks.append(marker)

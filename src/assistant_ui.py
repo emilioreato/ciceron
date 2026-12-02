@@ -12,14 +12,19 @@ from center_ui import ExpandableDialog, PreferenceBox, static_panel_title
 class AssistantDialog(ExpandableDialog):
     def __init__(self, parent, notebook):
         super().__init__(parent)
-        self.setWindowFlag(Qt.WindowType.Tool)
-        self.setWindowTitle('Asistente de Cicerón')
+        self.glass = False
+        self.setWindowTitle('Cuaderno de Cicerón')
         self.notebook = notebook
         self.context = ''
         self.saved = None
 
         layout = self.primary_layout(8)
-        layout.addWidget(static_panel_title('Asistente'))
+        header = QHBoxLayout()
+        header.addWidget(static_panel_title('Cuaderno'), 1)
+        back = QPushButton('Volver')
+        back.clicked.connect(self.reject)
+        header.addWidget(back)
+        layout.addLayout(header)
         self.tabs = QTabWidget()
         self.tabs.setObjectName('assistantTabs')
         self.tabs.setDocumentMode(True)
@@ -37,6 +42,12 @@ class AssistantDialog(ExpandableDialog):
         self.tabs.currentChanged.connect(self.change_tab)
         self.change_kind()
         self.resize(418, self.sizeHint().height())
+
+    def open_entries(self):
+        if self.tabs.currentIndex() == 1:
+            self.change_tab(1)
+        else:
+            self.tabs.setCurrentIndex(1)
 
     def build_draft(self):
         page = QWidget()

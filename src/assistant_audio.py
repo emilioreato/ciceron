@@ -1,6 +1,9 @@
 """Bounded Windows microphone capture and asynchronous audio requests."""
 import ctypes
 from collections import deque
+from concurrent.futures import Future
+from threading import Event, Lock, Thread
+from time import monotonic
 from ctypes import wintypes
 from io import BytesIO
 import json
@@ -43,11 +46,21 @@ class SpeechEnd:
         self.start_frames = (start_ms + frame_ms - 1) // frame_ms
         self.pause_frames = (pause_ms + frame_ms - 1) // frame_ms
         self.lead = deque(maxlen=max(1, 320 // frame_ms))
+        self.voiced_frames = 0
+        self.long_phrase_frames = (3000 + frame_ms - 1) // frame_ms
+        self.extra_pause_frames = (400 + frame_ms - 1) // frame_ms
 
     def feed(self, frame, level):
         if self.started:
-            self.quiet = self.quiet + 1 if level < .09 else 0
-            return frame, self.quiet >= self.pause_frames
+            if level < .09:
+                self.quiet += 1
+            else:
+                self.quiet = 0
+                self.voiced_frames += 1
+            pause_frames = self.pause_frames
+            if self.voiced_frames >= self.long_phrase_frames:
+                pause_frames += self.extra_pause_frames
+            return frame, self.quiet >= pause_frames
         self.lead.append(frame)
         self.loud = self.loud + 1 if level >= .13 else 0
         if self.loud < self.start_frames:
@@ -89,7 +102,13 @@ def usable_wav(data):
 
 
 class Microphone:
-    def __init__(self, rate=SAMPLE_RATE, *, frame_ms=80):
+    # Preserve native buffers if a driver rejects cleanup. The next explicit
+    # open retries the close on the audio thread before touching a new device.
+    retiring = None
+
+    def __init__(self, rate=SAMPLE_RATE, *, frame_ms=80, max_seconds=RECORD_SECONDS):
+        if Microphone.retiring is not None:
+            Microphone.retiring.finish(discard=True)
         if os.name != 'nt':
             raise ValueError('La captura del micrófono requiere Windows.')
         self.api = ctypes.WinDLL('winmm')
@@ -98,10 +117,11 @@ class Microphone:
                                       ctypes.c_size_t, wintypes.DWORD)
         for name in ('waveInPrepareHeader', 'waveInAddBuffer', 'waveInUnprepareHeader'):
             getattr(self.api, name).argtypes = (ctypes.c_void_p, ctypes.POINTER(WaveHeader), wintypes.UINT)
-        for name in ('waveInStart', 'waveInReset', 'waveInClose'):
+        for name in ('waveInStart', 'waveInStop', 'waveInReset', 'waveInClose'):
             getattr(self.api, name).argtypes = (ctypes.c_void_p,)
         self.device = ctypes.c_void_p()
         self.rate = rate
+        self.max_bytes = rate * 2 * max_seconds
         self.block_bytes = rate * 2 * frame_ms // 1000
         self.read_offset = 0
         self.samples = bytearray()
@@ -131,7 +151,7 @@ class Microphone:
 
     def collect(self, *, recording):
         latest = b''
-        remaining = self.rate * 2 * RECORD_SECONDS - len(self.samples)
+        remaining = self.max_bytes - len(self.samples)
         # The driver owns queued blocks until WHDR_DONE. Keep their order
         # when collecting both full blocks and the final partial one.
         while self.queued and self.queued[0][0].flags & WAVE_HEADER_DONE:
@@ -159,15 +179,27 @@ class Microphone:
         self.read_offset = len(self.samples)
         return data
 
+    def set_paused(self, paused):
+        action = self.api.waveInStop if paused else self.api.waveInStart
+        if action(self.device):
+            raise ValueError('Windows no pudo cambiar la pausa del micrófono.')
+
     def finish(self, *, discard=False, pcm=False):
         if not self.device:
             return b''
-        self.api.waveInReset(self.device)
+        Microphone.retiring = self
+        if self.api.waveInReset(self.device):
+            raise ValueError('Windows no pudo detener el micrófono. Revisa el dispositivo.')
         if not discard:
             self.collect(recording=False)
-        for header, _ in self.buffers:
-            self.api.waveInUnprepareHeader(self.device, ctypes.byref(header), ctypes.sizeof(header))
-        self.api.waveInClose(self.device)
+        while self.buffers:
+            header, _ = self.buffers[-1]
+            if self.api.waveInUnprepareHeader(self.device, ctypes.byref(header), ctypes.sizeof(header)):
+                raise ValueError('Windows sigue usando un búfer del micrófono. Vuelve a probar.')
+            self.buffers.pop()
+        if self.api.waveInClose(self.device):
+            raise ValueError('Windows no pudo cerrar el micrófono. Vuelve a probar.')
+        Microphone.retiring = None
         self.device = None
         self.buffers.clear()
         self.queued.clear()
@@ -177,6 +209,75 @@ class Microphone:
             return b''
         finally:
             self.samples.clear()
+
+
+
+class CaptureWorker:
+    """One native owner from open through reset and close, including after cancellation."""
+    owner = Lock()
+
+    def __init__(self, factory):
+        if not self.owner.acquire(blocking=False):
+            raise ValueError('El micrófono sigue ocupado. Espera un momento y vuelve a probar.')
+        self.ready = Event()
+        self.stopping = Event()
+        self.paused = Event()
+        self.result = Future()
+        self.started = monotonic()
+        self.frames = deque()
+        self.discard = False
+        try:
+            Thread(target=self.run, args=(factory,), daemon=True, name='Captura-Ciceron').start()
+        except RuntimeError:
+            self.owner.release()
+            raise
+
+    def run(self, factory):
+        try:
+            mic = factory()
+            try:
+                paused = self.paused.is_set()
+                if paused:
+                    mic.set_paused(True)
+                self.ready.set()
+                while not self.stopping.wait(.015):
+                    requested = self.paused.is_set()
+                    if requested != paused:
+                        mic.set_paused(requested)
+                        paused = requested
+                    data = mic.read_pcm()
+                    if data:
+                        self.frames.append(data)
+            finally:
+                tail = mic.finish(discard=self.discard, pcm=True)
+        except Exception as error:
+            self.owner.release()
+            self.result.set_exception(error)
+        else:
+            self.owner.release()
+            self.result.set_result(tail)
+
+    def drain(self):
+        chunks = []
+        while self.frames:
+            chunks.append(self.frames.popleft())
+        return b''.join(chunks)
+
+    def set_paused(self, paused):
+        (self.paused.set if paused else self.paused.clear)()
+
+    def poll(self):
+        if self.result.done():
+            self.result.result()
+        if not self.ready.is_set() and monotonic() - self.started > 6:
+            raise ValueError('El micrófono tardó demasiado en abrirse. Revisa el dispositivo y vuelve a probar.')
+        if self.stopping.is_set() and not self.result.done() and monotonic() - self.started > 6:
+            raise ValueError('El dispositivo tardó demasiado en cerrar la captura.')
+
+    def finish(self, *, discard=False):
+        self.discard = discard
+        self.started = monotonic()
+        self.stopping.set()
 
 
 def audio_token(settings, route, changes=None):

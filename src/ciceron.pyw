@@ -36,8 +36,9 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                time_enabled=False,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
-               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False,
-               assistant_back='ctrl', assistant_forward='ctrl', assistant_hotkey='ctrl-shift-space')
+               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False, assistant_current_design=True,
+               assistant_orb_sends=True, assistant_back='ctrl', assistant_forward='ctrl',
+               assistant_hotkey='ctrl-shift-space')
 ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
 ASSISTANT_HOTKEYS = {
     'ctrl-shift-space': ('Ctrl+Shift+Espacio', 0x06, 0x20),
@@ -886,7 +887,7 @@ class App:
         self.assistant_keyboard_detail = keyboard_detail
         self.assistant_mouse_controls = []
         for key, title, action in (
-            ('assistant_back', 'Botón Atrás', 'Abrir la voz al pulsarlo con la tecla elegida.'),
+            ('assistant_back', 'Botón Atrás', 'Abrir el chat al pulsarlo con la tecla elegida.'),
             ('assistant_forward', 'Botón Adelante', 'Abrir la voz al pulsarlo con la tecla elegida.'),
         ):
             control = PreferenceBox()
@@ -1373,11 +1374,9 @@ class App:
     def open_assistant_voice(self):
         assistant = self.quick_assistant
         if (assistant is not None and assistant.isVisible()
+                and not assistant.closing_fade.running
                 and QApplication.activeModalWidget() is None):
-            if assistant.voice_response_in_progress:
-                assistant.stop()
-            else:
-                assistant.dismiss()
+            assistant.dismiss()
             return
         self.activate_assistant_voice()
 
@@ -1394,8 +1393,25 @@ class App:
             from assistant_data import APP_ID
             from assistant_quick import QuickAssistant
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
-            self.quick_assistant = QuickAssistant(self.window, path)
+            self.quick_assistant = QuickAssistant(
+                self.window, path, current_design=self.cfg['assistant_current_design'],
+                save_design=lambda value: self.save_assistant_preference('assistant_current_design', value),
+                orb_sends=self.cfg['assistant_orb_sends'],
+                save_orb_sends=lambda value: self.save_assistant_preference('assistant_orb_sends', value))
+            self.quick_assistant.visibility_changed.connect(self.track_assistant_window)
         return self.quick_assistant
+
+    def track_assistant_window(self, shown):
+        if self.dock is not None:
+            self.dock.track_assistant(self.quick_assistant if shown else None)
+
+    def save_assistant_preference(self, key, value):
+        previous = self.cfg[key]
+        self.cfg[key] = value
+        if self.save():
+            return True
+        self.cfg[key] = previous
+        return False
 
     def prepare_assistant(self):
         if self.cfg['assistant_enabled'] and self.assistant_access is not None:
@@ -1403,7 +1419,11 @@ class App:
 
     def configure_assistant(self):
         if self.cfg['assistant_enabled']:
-            self.assistant_window().configure(parent=self.window.window())
+            self.assistant_window().configure(parent=self.window.window(), panel=self.assistant_settings_panel())
+
+    def assistant_settings_panel(self):
+        panel = self.dock.panel if self.dock is not None else None
+        return panel if panel is not None and panel.content is self.window and not panel.closing else None
 
     def open_assistant_notebook(self):
         if self.quick_assistant is not None:
@@ -1413,6 +1433,11 @@ class App:
             from assistant_ui import AssistantDialog
 
             self.assistant_panel = AssistantDialog(self.window, Notebook(DATA / 'datos-apps' / APP_ID / 'cuaderno'))
+        self.assistant_panel.open_entries()
+        panel = self.assistant_settings_panel()
+        if panel is not None:
+            panel.open_subpanel(self.assistant_panel, persistent=True)
+            return
         self.assistant_panel.show()
         self.assistant_panel.raise_()
         self.assistant_panel.activateWindow()

@@ -158,19 +158,20 @@ void main() {
                 fade = smoothstep(0.0, 0.18, side) * (1.0 - smoothstep(0.50, 1.0, local.y));
                 if (fade <= 0.0) { gl_FragColor = vec4(0.0); return; }
                 // A binomial Gaussian kernel on the existing desktop mip chain.
-                vec2 step_uv = sample_scale / extent * 7.5;
+                vec2 step_uv = sample_scale / extent * 8.75;
                 color = vec3(0.0);
                 for (int j = -2; j <= 2; ++j) {
                     for (int i = -2; i <= 2; ++i) {
                         vec2 n = abs(vec2(float(i), float(j)));
                         float weight = (n.x < 0.5 ? 6.0 : (n.x < 1.5 ? 4.0 : 1.0))
                                      * (n.y < 0.5 ? 6.0 : (n.y < 1.5 ? 4.0 : 1.0));
-                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * step_uv, 3.1).rgb;
+                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * step_uv, 3.3).rgb;
                     }
                 }
                 color /= 256.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
                 color *= 0.91 / (1.0 + 1.4 * luma);
+                color += vec3(0.028, 0.025, 0.021) - vec3(0.006 * luma);
             } else {
                 // Only bend the outer edge. Type sits over an undistorted,
                 // prefiltered desktop sample throughout the body of the chat.

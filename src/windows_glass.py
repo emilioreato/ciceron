@@ -258,6 +258,22 @@ def align_to_work_area_right(hwnd, tolerance):
         set_window_pos(hwnd, None, x + gap, y, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
 
 
+def restore_dock_edge(hwnd, screen_x, screen_y, top_offset, scale):
+    """Repair a visible dock whose HWND no longer matches the selected screen."""
+    monitor = monitor_at(W.POINT(screen_x, screen_y), 0)
+    bounds = client_bounds(hwnd)
+    info = MonitorWorkArea(size=C.sizeof(MonitorWorkArea))
+    if not monitor or bounds is None or not get_monitor_info(monitor, C.byref(info)):
+        return
+    x, y, width, _ = bounds
+    target_x = info.work.right - width
+    target_y = info.work.top + round(top_offset * scale)
+    if (abs(x - target_x) > 1 or abs(y - target_y) > 1 or
+            not visible(hwnd) or not get_style(hwnd, -20) & 0x00000008):  # WS_EX_TOPMOST
+        # HWND_TOPMOST, NOSIZE | NOACTIVATE | SHOWWINDOW.
+        set_window_pos(hwnd, -1, target_x, target_y, 0, 0, 0x0051)
+
+
 def restore_above_taskbar(hwnd):
     bounds = client_bounds(hwnd)
     if not bounds:
@@ -316,7 +332,7 @@ get_tick_count = bind(kernel, 'GetTickCount', W.DWORD)
 
 
 class PanelMousePress:
-    """Observe button presses asynchronously while an attached panel exists."""
+    """Observe button presses asynchronously for Cicerón's floating views."""
     MESSAGE = 0x00FF  # WM_INPUT
 
     def __init__(self):

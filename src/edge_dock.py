@@ -25,7 +25,7 @@ from lens_capture import DockBackdropCapture, WindowBackdropCapture
 from panel_motion import FOLD_CLOSE_MS, FOLD_OPEN_MS, PanelFold
 from windows_glass import (GLASS_OPENING_SECONDS, PanelMousePress, align_to_work_area_right, apply_capture_affinity, backdrop_is_light,
                            capture_mode, client_bounds, energy_saver_active, foreground_window, forward_wheel,
-                           root_window, window_belongs_to)
+                           restore_dock_edge, root_window, window_belongs_to)
 
 
 def tool_icon(name, *, light_background=False):
@@ -911,18 +911,21 @@ class AttachedPanel(QWidget):
         widget.setAutoFillBackground(False)
         self.stack.addWidget(widget)
 
-    def open_subpanel(self, dialog):
+    def open_subpanel(self, dialog, *, persistent=False):
         if dialog is None or not qobject_is_valid(dialog):
             return
         if dialog is self.content or dialog is self.subpanel:
             return
         if self.closing or self.content is None:
-            dialog.deleteLater()
+            if not persistent:
+                dialog.deleteLater()
             return
         previous = self.subpanel
         self.subpanel_generation += 1
         generation = self.subpanel_generation
+        original = (dialog.parentWidget(), dialog.windowFlags(), dialog.objectName()) if persistent else None
         self.subpanel = dialog
+        self.subpanel_callbacks[id(dialog)] = (dialog, None, None, original)
         self.embed(dialog)
         if self.closing or self.subpanel is not dialog or not qobject_is_valid(dialog):
             self.retire_subpanel(dialog)
@@ -956,7 +959,7 @@ class AttachedPanel(QWidget):
                         qobject_is_valid(panel.content) and panel.stack.indexOf(panel.content) >= 0):
                     panel.stack.setCurrentWidget(panel.content)
 
-        self.subpanel_callbacks[id(dialog)] = (dialog, restore, destroyed)
+        self.subpanel_callbacks[id(dialog)] = (dialog, restore, destroyed, original)
         dialog.finished.connect(restore)
         dialog.destroyed.connect(destroyed)
         dialog.show()
@@ -977,13 +980,23 @@ class AttachedPanel(QWidget):
         if dialog is None or not qobject_is_valid(dialog):
             return
         if callbacks is not None and callbacks[0] is dialog:
-            dialog.finished.disconnect(callbacks[1])
-            dialog.destroyed.disconnect(callbacks[2])
-        elif self.stack.indexOf(dialog) < 0 and dialog.parentWidget() is None:
+            _, restore, destroyed, original = callbacks
+            if restore is not None:
+                dialog.finished.disconnect(restore)
+                dialog.destroyed.disconnect(destroyed)
+        elif self.stack.indexOf(dialog) < 0 and dialog.parentWidget() is not self.stack:
             return
+        else:
+            original = None
         if self.stack.indexOf(dialog) >= 0:
             self.stack.removeWidget(dialog)
         dialog.hide()
+        if original is not None:
+            parent, flags, name = original
+            dialog.setParent(parent, flags)
+            dialog.setObjectName(name)
+            dialog.setProperty('dockEmbedded', False)
+            return
         dialog.setParent(None)
         dialog.deleteLater()
 
@@ -1142,6 +1155,7 @@ class EdgeDock(QWidget):
     HOVER_DELAY_MS = 16
     HOVER_PROBE_MS = 40
     HOVER_IDLE_PROBE_MS = 120
+    EDGE_CHECK_MS = 2000
     CAPTURE_IDLE_MS = 350
     APPS_LEAVE_DELAY = .165
     APPS_GESTURE_HEIGHT = 11
@@ -1169,6 +1183,8 @@ class EdgeDock(QWidget):
         self.fold_for_panel = None
         self.panel_mouse_press = PanelMousePress()
         self.panel_session = 0
+        self.assistant_view = None
+        self.assistant_session = 0
         self.tray_geometry = tray_geometry
         self.pending_panel = None
         self.pending_panel_generation = None
@@ -1252,6 +1268,9 @@ class EdgeDock(QWidget):
         self.hover_probe.setInterval(self.HOVER_IDLE_PROBE_MS)
         self.hover_probe.timeout.connect(self.probe_hover)
         self.hover_blocked = False
+        self.edge_check = QTimer(self, interval=self.EDGE_CHECK_MS)
+        self.edge_check.timeout.connect(self.recover_edge)
+        self.edge_work_area = QRect()
         self.capture_timer = QTimer(self)
         self.capture_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.capture_timer.timeout.connect(self.refresh_capture)
@@ -1450,6 +1469,7 @@ class EdgeDock(QWidget):
         if area.isEmpty():
             self.apps_animation.stop()
             return
+        self.edge_work_area = QRect(area)
         handle_height = DockHandle.height_for_work_area(area.height())
         width = min(self.WIDTH, area.width())
         capsule_width = min(self.CAPSULE_WIDTH, width - self.EDGE_INSET)
@@ -1523,6 +1543,28 @@ class EdgeDock(QWidget):
     def align_native_edge(self):
         if self.isVisible() and QApplication.platformName() == 'windows':
             align_to_work_area_right(int(self.winId()), math.ceil(self.devicePixelRatioF()))
+
+    def recover_edge(self):
+        if self._shutting_down or not self.isVisible():
+            return
+        screen = self.rightmost_screen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        if area.isEmpty():
+            return
+        if self.set_screen(screen) or area != self.edge_work_area:
+            self.position_on_edge()
+        if self.panel is None and self.pending_panel is None and not self.animation.isActive():
+            stalled = self.progress != 0 or self.transition_to != 0
+            if stalled or self.handle.isHidden() or self.mask().isEmpty():
+                self.reset_to_handle()
+            elif not self.hover_probe.isActive():
+                self.hover_probe.start()
+        if QApplication.platformName() == 'windows':
+            origin = screen.geometry().topLeft()
+            restore_dock_edge(int(self.winId()), origin.x(), origin.y(),
+                              self.apps_viewport.top() - area.top(), screen.devicePixelRatio())
 
     def event(self, event):
         result = super().event(event)
@@ -1739,6 +1781,7 @@ class EdgeDock(QWidget):
         # The window plugin can still apply its initial DPI-rounded geometry after showEvent.
         QTimer.singleShot(0, self, self.align_native_edge)
         apply_capture_affinity(self)
+        self.edge_check.start()
         if self.progress == 0:
             self.hover_probe.start()
 
@@ -1746,9 +1789,10 @@ class EdgeDock(QWidget):
         self.cancel_panel_fold()
         self.glass_timer.stop()
         self.hover_probe.stop()
+        self.edge_check.stop()
         if self.panel is not None:
             self.panel.close()
-        self.panel_mouse_press.stop()
+        self.sync_mouse_press()
         self.stop_capture()
         self.reset_to_handle()
         super().hideEvent(event)
@@ -1760,7 +1804,7 @@ class EdgeDock(QWidget):
             timer.stop()
         if self.panel is not None:
             self.panel.close()
-        self.panel_mouse_press.stop()
+        self.sync_mouse_press()
         self.cancel_pending_panel()
         self.stop_capture()
         self.leave_at = 0.0
@@ -1779,6 +1823,7 @@ class EdgeDock(QWidget):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self.edge_check.stop()
         self.apps_hover_timer.stop()
         self.apps_animation.stop()
         self.navigation_generation += 1
@@ -2500,12 +2545,41 @@ class EdgeDock(QWidget):
             press = self.panel_mouse_press.button_press(msg)
             if press is not None:
                 session, target = press
+                assistant_session = self.assistant_session
+                if self.assistant_view is not None and not self.hits_assistant_button(target):
+                    QTimer.singleShot(0, self, lambda: self.dismiss_assistant_outside(assistant_session, target))
                 QTimer.singleShot(0, self, lambda: self.dismiss_outside_click(session, target))
             # Keep Qt's default WM_INPUT path for Windows message cleanup.
             return False, 0
         if msg.message == 0x0218 and msg.wParam in (0x000A, 0x0012):
             QTimer.singleShot(0, self.prepare_layer)
+        if msg.message == 0x007E or (msg.message == 0x0218 and msg.wParam in (0x0006, 0x0007, 0x0012)):
+            QTimer.singleShot(0, self, self.recover_edge)
         return super().nativeEvent(event_type, message)
+
+    def track_assistant(self, assistant):
+        self.assistant_view = assistant
+        self.assistant_session += 1
+        self.sync_mouse_press()
+
+    def sync_mouse_press(self):
+        # Windows allows only one raw mouse receiver per process.
+        if (not self._shutting_down and QApplication.platformName() == 'windows'
+                and (self.panel is not None or self.assistant_view is not None)):
+            self.panel_mouse_press.start(int(self.winId()), self.panel_session)
+        else:
+            self.panel_mouse_press.stop()
+
+    def hits_assistant_button(self, target):
+        button = self.assistant_button
+        return (button is not None and button.isVisible() and window_belongs_to(target, int(self.winId()))
+                and button.hitButton(button.mapFromGlobal(QCursor.pos())))
+
+    def dismiss_assistant_outside(self, session, target):
+        assistant = self.assistant_view
+        if (assistant is not None and session == self.assistant_session and assistant.isVisible()
+                and QApplication.activeModalWidget() is None and not self.is_panel_window(assistant, target)):
+            assistant.dismiss()
 
     def application_state_changed(self, state):
         if state != Qt.ApplicationState.ApplicationActive and self.panel is not None:
@@ -2688,8 +2762,7 @@ class EdgeDock(QWidget):
                 panel.close()
             return
         self.panel_session += 1
-        if QApplication.platformName() == 'windows':
-            self.panel_mouse_press.start(int(self.winId()), self.panel_session)
+        self.sync_mouse_press()
         opening = self.opening_glass
         if panel.capture_enabled and opening is not None and opening.owner is panel:
             if opening.ready:
@@ -2760,5 +2833,5 @@ class EdgeDock(QWidget):
                 self.opening_glass = None
             self.panel = None
             self.panel_session += 1
-            self.panel_mouse_press.stop()
+            self.sync_mouse_press()
             self.leave_at = time.monotonic() + self.HIDE_DELAY

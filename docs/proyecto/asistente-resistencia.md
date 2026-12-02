@@ -4,6 +4,37 @@
 
 Las pruebas de concurrencia viven en `tests/asistente.py` y `tests/asistente_nucleo.py`. Las recuperaciones conservan el borrador, aíslan las respuestas por solicitud y liberan el compositor aunque un archivo siga esperando al sistema. El lector cancelado deja de tomar más archivos cuando Windows devuelve el control.
 
+## Validación local del 2 de diciembre de 2026
+
+La referencia local y la rama remota coincidían en `4e3b488` al comenzar. Las pruebas usaron un perfil temporal, texto y PCM sintéticos, Qt offscreen y HTTP de loopback.
+
+| Recorrido | Evidencia |
+| --- | --- |
+| Captura continua | A 24 kHz se comparó cada byte enviado con la entrada simulada a los 10, 20, 30 y 45 s. Una segunda orden de terminar produjo un solo commit de audio por toma. También se comprobó el último bloque parcial del dictado. |
+| Apertura, pausa y cierre | Una apertura artificialmente lenta permitió cancelar desde Qt. Un segundo intento durante la liberación quedó bloqueado. Se probó el plazo de apertura y la liberación al devolver el control el dispositivo. El dictado descartó silencio y clips breves antes de llamar al proveedor. Una frase larga pudo continuar tras 1,3 s de pausa. |
+| Privacidad | Peticiones directas en español e inglés, negaciones, ejemplos citados, estilo indirecto y contradicciones. La vista de revisión pudo autorizar un recorte para una cuenta nueva sin leerlo hasta enviar. |
+| Borradores y turnos | Fallo mientras se escribe otra pregunta, recuperación del recorte, cambio de proveedor y de cuenta, cancelación seguida de otra consulta. Una interrupción de Realtime conservó el ID asignado al inicio, el recorte de la herramienta y el texto parcial presentado. |
+| Transporte | Paquetes de 1, 2, 5, 23 y 4096 bytes, UTF-8 y CRLF partidos, eventos multilínea y terminador sin salto final. Se comprobaron JSON inválido, fin prematuro, respuestas limitadas y errores 401, 403, 429 y 500. La nueva consulta pudo completarse después de un fallo simulado. |
+| Interfaz | Diagnóstico local de entrada con micrófono simulado, lectura de mensajes largos, selección, posición al llegar texto y apertura repetida. El formateo del chat escapa HTML y solo genera etiquetas de texto locales. |
+
+### Medición reproducible
+
+`tests/rendimiento_asistente.py` acepta como argumento opcional la carpeta `src` de la revisión a medir. Cada ejecución abre y oculta el editor 100 veces, entrega 1500 fragmentos a un chat visible y recorre 15 turnos de voz simulados. La tabla recoge la mediana de tres ejecuciones alternas por revisión, en procesos nuevos. La memoria es la variación del conjunto de trabajo del proceso después del calentamiento. Las muestras de CPU duran unos dos segundos cada una y tienen poca resolución.
+
+| Métrica | 4e3b488 | Copia revisada |
+| --- | ---: | ---: |
+| Gesto hasta mostrar y procesar el editor en Qt | 4,67 ms | 3,33 ms |
+| Gesto hasta invocar el dispositivo simulado | 0,088 ms | 0,110 ms |
+| Final manual hasta el subtítulo con transcripción inyectada | 1,97 ms | 1,55 ms |
+| Final manual hasta entregar el primer bloque a la salida simulada | 2,67 ms | 2,06 ms |
+| Retorno de cancelar un turno de voz simulado | 0,99 ms | 1,01 ms |
+| CPU del proceso con el panel oculto, porcentaje de un núcleo | 0,74 % | 1,50 % |
+| Memoria tras 100 ciclos | +1,95 MiB | +1,82 MiB |
+| 1500 fragmentos y presentación del resultado | 1471 ms | 66 ms |
+| Intervalo p95 entre bloques simulados, objetivo de 20 ms | 20,91 ms | 20,88 ms |
+
+La reducción más clara corresponde al chat, que agrupa los cambios de texto en ventanas de 40 ms. Cien ciclos no establecen el comportamiento después de horas de uso. La latencia percibida con Liquid Glass, el primer sonido audible, la sincronía con altavoces, las pausas de hablantes reales, Bluetooth y la recuperación tras una caída real de Internet requieren una sesión de escritorio con hardware y proveedor. Si un controlador queda bloqueado dentro de WinMM, Qt puede cancelar su operación y seguir respondiendo. El siguiente acceso al dispositivo depende de que el controlador libere al propietario anterior.
+
 ## Revisión con el acceso directo por voz
 
 La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el icono de la barra empiezan un turno de voz. **Escribir** conserva la vía de texto. Los cambios afectan los casos 10, 13–14, 19, 21–28, 31–40, 44–50, 51–56, 71–78, 81–90, 101–110 y 121–130. Se comprueban el primer disparo del atajo, el texto debajo de la esfera y el envío y lectura automáticos. El caso 37 protege también las fuentes preparadas para otra pregunta. Las comprobaciones físicas, permisos, voz bidireccional continua y aplicaciones externas mantienen su estado pendiente.
@@ -20,15 +51,15 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 | 6 | Cambiar dispositivo predeterminado durante la captura | Aplicar el cambio a la siguiente apertura | D |
 | 7 | Moverse entre salida Bluetooth y altavoces durante la lectura | Verificar que se pueda detener el audio | D |
 | 8 | Formato de entrada incompatible | Mostrar el fallo y probar una conversión con el dispositivo físico | D |
-| 9 | Controlador lento en waveInOpen o waveInReset | Medir en hardware y aislar las llamadas si bloquean la interfaz | P |
+| 9 | Controlador lento en waveInOpen o waveInReset | Apertura y cierre fuera de Qt, plazo y exclusión verificados con entrada simulada. Medir en hardware | D |
 | 10 | Cerrar con el micrófono abierto | Descartar el clip y liberar la captura | A |
 
 ## Dictado y transcripción
 
 | Caso | Situación | Comportamiento esperado | Estado |
 | --- | --- | --- | --- |
-| 11 | Terminar una captura demasiado corta | No enviar y mostrar cómo reintentar | E |
-| 12 | Silencio prolongado en un clip remoto | Detectar silencio localmente antes de gastar una consulta | P |
+| 11 | Terminar una captura demasiado corta | No enviar y mostrar cómo reintentar | A |
+| 12 | Silencio prolongado en un clip remoto | Detectar silencio localmente antes de gastar una consulta | A |
 | 13 | Llegar a 20 segundos de captura remota | Cerrar el clip y procesar lo grabado | E |
 | 14 | Límite y pulsación Terminar llegan juntos | Un solo cierre consume la captura | E |
 | 15 | Motor local en español ausente | Mostrar error y dejar disponible el teclado | E |
@@ -126,7 +157,7 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 | 77 | Texto llega gota a gota durante minutos | Respetar la duración total de la consulta detallada | E |
 | 78 | Texto tardío tras pasar al proveedor de otra cuenta | Nunca incorporarlo al historial nuevo | A |
 | 79 | Recibir HTML en lugar de JSON | Rechazar formato no compatible | E |
-| 80 | Guardar la parte ya escrita tras una desconexión | Diseñar recuperación de respuestas parciales marcadas | P |
+| 80 | Guardar la parte ya escrita tras una desconexión | Conservar el texto recibido con la etiqueta de respuesta parcial | A |
 
 ## Lectura en voz alta
 
@@ -216,7 +247,7 @@ La revisión mantiene los 150 casos y sus estados de evidencia. El atajo y el ic
 | 137 | MCP recibe una exportación elegida | Limitar el recurso al archivo autorizado | E |
 | 138 | Conectar selección del navegador | Crear gesto explícito y acceso limitado a pestaña activa | P |
 | 139 | Leer selección en una app nativa | Probar capacidades accesibles por aplicación | P |
-| 140 | Modo voz en tiempo real pierde conexión | Diseñar cierre de audio, borrador recuperable y reconexión explícita | P |
+| 140 | Modo voz en tiempo real pierde conexión | Recuperar el turno y requerir otra invocación. Probar desconexión física durante voz | D |
 
 ## Rendimiento y operación prolongada
 

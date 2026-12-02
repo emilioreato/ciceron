@@ -137,7 +137,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                      round(clip.width()*viewport[2]/width), round(clip.height()*viewport[3]/height))
 
     def draw(area, corner, mode, motion=QPointF(), elapsed=0.0, appearance=1.0, *,
-             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0)):
+             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0), surface_alpha=1.0):
         l, t = area.x(), area.y()
         w, h = area.width(), area.height()
         x, y = 2*l/width-1, 1-2*t/height
@@ -149,27 +149,27 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                     ((x,bottom),(right,bottom),(right,y),(x,y)), body_height=h*sy, appearance=appearance,
                     interaction=interaction, lens_shape=lens_shape,
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
-                    clear_mode=mode, glass_tone=float(light), glass_opacity=opacity, glass_mix=glass_mix,
+                    clear_mode=mode, glass_tone=float(light), glass_opacity=opacity * surface_alpha, glass_mix=glass_mix,
                     provisional=provisional)
     if voice_overlay:
-        sphere, caption = owner.voice_material_regions()
+        sphere, strip, chat = owner.voice_material_regions()
         orb = owner.speaking_orb
-        caption_mode = CLEAR_MODE_ASSISTANT_STRIP if owner.compact_voice else CLEAR_MODE_ASSISTANT_CAPTION
-        caption_radius = owner.COMPOSER_RADIUS
-        wave_over_caption = orb.wave >= 0.0 and not caption.isEmpty() and not sphere.isEmpty()
-        if wave_over_caption:
-            draw(caption, caption_radius, caption_mode)
+        overlaps = sphere.intersects(strip) or sphere.intersects(chat) or strip.intersects(chat)
+        if overlaps:
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-        if not sphere.isEmpty():
-            try:
-                draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(), orb.reveal,
-                     interaction=(orb.wave, 0.0), lens_shape=(orb.SIZE / sphere.width(), 1.0, 0.0))
-            finally:
-                if wave_over_caption:
-                    GL.glDisable(GL.GL_BLEND)
-        if not caption.isEmpty() and not wave_over_caption:
-            draw(caption, caption_radius, caption_mode)
+        try:
+            if not chat.isEmpty():
+                draw(chat, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_CAPTION, surface_alpha=owner.composer_progress)
+            if not strip.isEmpty():
+                draw(strip, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_STRIP,
+                     surface_alpha=1.0 - owner.composer_progress)
+            if not sphere.isEmpty():
+                draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(),
+                     interaction=(orb.wave, 0.0), lens_shape=(orb.width() / sphere.width(), 1.0, 0.0))
+        finally:
+            if overlaps:
+                GL.glDisable(GL.GL_BLEND)
         return
     window_mode = CLEAR_MODE_GAUSSIAN_BACKGROUND if v4_window else CLEAR_MODE_LIQUID_GLASS
     draw(rect, radius, window_mode)
@@ -262,7 +262,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.opening_timer = QTimer(self, singleShot=True, interval=round(GLASS_OPENING_SECONDS * 1000),
                                     timerType=Qt.TimerType.PreciseTimer)
         self.opening_timer.timeout.connect(self.finish_opening)
-        self.deferred_start = QTimer(self, singleShot=True, interval=20, timerType=Qt.TimerType.PreciseTimer)
+        self.deferred_start = QTimer(self, singleShot=True, interval=0)
         self.deferred_start.timeout.connect(lambda: self.start_capture(opening=True))
         self.opening_opacity = None
         self.opening_bounds = None
@@ -312,12 +312,12 @@ class GlassBackdrop(QOpenGLWidget):
             owner = self.window()
             self.opening_opacity = getattr(owner, 'material_opening_opacity', owner.windowOpacity())
         self.capture_hwnd = hwnd
-        if opening and self.window().property('voiceOverlay') and self.window().compact_voice:
-            # Paint the native voice controls before initializing the first OpenGL context.
-            self.deferred_start.start()
-            return
         if opening:
             self.window().setWindowOpacity(0.0)
+            if self.window().property('voiceOverlay') and self.window().compact_voice:
+                # Let Qt settle the native window geometry before requesting the first crop.
+                self.deferred_start.start()
+                return
         self.start_capture(opening=opening)
 
     def start_capture(self, *, opening):
@@ -326,10 +326,6 @@ class GlassBackdrop(QOpenGLWidget):
             return
         self.setGeometry(self.window().rect())
         self.lower()
-        self.show()
-        if self.error or not self.isValid():
-            self.stop()
-            return
         try:
             self.capture_source = WindowBackdropCapture()
         except (OSError, RuntimeError):
@@ -338,6 +334,13 @@ class GlassBackdrop(QOpenGLWidget):
         if opening:
             self.opening_deadline = monotonic() + self.opening_timer.interval() / 1000
             self.opening_timer.start()
+            if self.window().property('voiceOverlay') and self.window().compact_voice:
+                # The worker can confirm the desktop while Qt prepares the shader.
+                self.opening_frame(self.capture_source, client_bounds(self.capture_hwnd))
+        self.show()
+        if self.error or not self.isValid():
+            self.stop()
+            return
         self.ready = False
         self.timer.start(self.capture_interval())
         self.refresh()
@@ -355,7 +358,11 @@ class GlassBackdrop(QOpenGLWidget):
     def finish_opening(self):
         self.refresh()
         if self.opening_opacity is not None:
-            self.present_window()
+            if self.window().property('voiceOverlay') and self.window().compact_voice:
+                # Use the outlined control if this opening never confirmed a frame.
+                self.stop()
+            else:
+                self.present_window()
 
     def present_window(self):
         self.opening_timer.stop()

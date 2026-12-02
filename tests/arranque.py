@@ -82,6 +82,29 @@ with TemporaryDirectory() as temporary:
         windows_glass.restore_above_taskbar(10)
         raise_count.assert_called_once_with(10, -1, 0, 0, 0, 0, 0x0013)
 
+    def work_area(_monitor, info):
+        info._obj.work.right = 2400
+        info._obj.work.top = -100
+        return True
+
+    with (patch.object(windows_glass, 'monitor_at', return_value=22) as monitor,
+          patch.object(windows_glass, 'get_monitor_info', side_effect=work_area),
+          patch.object(windows_glass, 'client_bounds', return_value=(2320, 50, 80, 190)) as bounds,
+          patch.object(windows_glass, 'visible', return_value=True) as visible,
+          patch.object(windows_glass, 'get_style', return_value=0x8),
+          patch.object(windows_glass, 'set_window_pos') as position):
+        windows_glass.restore_dock_edge(10, 1600, -100, 100, 1.5)
+        assert (monitor.call_args.args[0].x, monitor.call_args.args[0].y) == (1600, -100)
+        position.assert_not_called()
+        bounds.return_value = (-2000, -900, 80, 190)
+        windows_glass.restore_dock_edge(10, 1600, -100, 100, 1.5)
+        position.assert_called_once_with(10, -1, 2320, 50, 0, 0, 0x0051)
+        position.reset_mock()
+        bounds.return_value = (2320, 50, 80, 190)
+        visible.return_value = False
+        windows_glass.restore_dock_edge(10, 1600, -100, 100, 1.5)
+        position.assert_called_once_with(10, -1, 2320, 50, 0, 0, 0x0051)
+
     with patch.object(module.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
         controller = module.App()
     app.processEvents()
@@ -93,6 +116,24 @@ with TemporaryDirectory() as temporary:
     assert controller.dock.pending_panel is None
     assert controller.dock.progress == 0.0
     assert not controller.window.isVisible()
+    dock = controller.dock
+    assert dock.edge_check.isActive()
+    dock.hover_probe.stop()
+    dock.progress = dock.transition_to = 1.0
+    dock.layout_icons()
+    assert dock.handle.isHidden() and not dock.animation.isActive()
+    dock.edge_check.timeout.emit()
+    assert dock.progress == 0.0 and dock.handle.isVisible() and dock.hover_probe.isActive()
+    with patch.object(dock, 'pointer_over_dock', return_value=False):
+        dock.handle.pressed.emit()
+        assert dock.transition_to == 1.0
+    dock.reset_to_handle()
+    dock.hide()
+    assert not dock.edge_check.isActive()
+    dock.recover_edge()
+    assert not dock.isVisible()
+    controller.show_edge_dock()
+    assert dock.isVisible() and dock.edge_check.isActive() and dock.handle.isVisible()
 
     with patch.object(module, 'restore_above_taskbar') as restore_stacking:
         controller.count.show()
