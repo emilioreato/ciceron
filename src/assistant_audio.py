@@ -20,6 +20,7 @@ from assistant_settings import KEY_PROVIDERS
 
 
 RECORD_SECONDS = 20
+NO_PHRASE = 'No se detectó una frase.'
 TURN_PAUSE_MS = 1200
 SAMPLE_RATE = 16_000
 MAX_AUDIO = 12_000_000
@@ -374,7 +375,10 @@ class AudioConnection(QObject):
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.failed.emit('El proveedor devolvió una transcripción incompatible.')
                 return
-            if (not text and not self.allow_empty_transcript) or len(text) > MAX_TRANSCRIPT:
+            if not text and not self.allow_empty_transcript:
+                self.failed.emit(NO_PHRASE)
+                return
+            if len(text) > MAX_TRANSCRIPT:
                 self.failed.emit('No se recibió un dictado utilizable. Puedes reintentar o escribir.')
                 return
             self.transcript.emit(text)

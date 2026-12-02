@@ -1459,6 +1459,26 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     assert not quick.orb_action.isChecked() and quick.send_button.isVisible()
     assert module.read(module.CONFIG, {})[0]['assistant_orb_sends'] is False
     assert abs(quick.speaking_orb.geometry().center().y() - quick.composer_clip.geometry().center().y()) <= 1
+    from assistant_audio import NO_PHRASE
+    quick.set_voice_view(True)
+    quick.realtime.failed.emit(NO_PHRASE)
+    assert quick.voice_caption.text() == 'Abrir conversación'
+    assert not quick.status.isVisible() and not quick.status.text()
+    quick.close()
+    quick.question.setPlainText('Borrador para el chat escrito')
+    with patch.object(quick, 'start_voice_turn') as start_voice, patch.object(quick, 'dictate') as dictate:
+        center.assistant_access.open_assistant(shortcut=False)
+        QApplication.processEvents()
+        assert quick.isVisible() and not quick.compact_voice and quick.question.hasFocus()
+        start_voice.assert_not_called()
+        dictate.assert_not_called()
+    assert quick.question.toPlainText() == 'Borrador para el chat escrito'
+    assert not quick.status.isVisible() and not quick.status.text()
+    quick.realtime.failed.emit(NO_PHRASE)
+    assert not quick.status.isVisible() and not quick.status.text()
+    quick.voice.failed.emit(NO_PHRASE)
+    assert not quick.status.isVisible() and not quick.status.text()
+    quick.question.clear()
     with patch.object(quick, 'configure') as configure:
         center.configure_assistant()
         configure.assert_called_once_with(parent=center.window.window(), panel=None)
@@ -1479,6 +1499,8 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
 
     caption.show_line('¿Ya está?')
     glyphs = caption_pixels()
+    caption.show_line('¿Ya está?', keep_start=True)
+    assert caption_pixels() == glyphs
     lit = [(x, y) for y in range(glyphs.height()) for x in range(glyphs.width())
            if glyphs.pixelColor(x, y).alpha() > 80]
     xs, ys = zip(*lit)
@@ -1489,8 +1511,6 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert caption.text() == phrase
         from PySide6.QtGui import QFontMetricsF
         font = caption.font()
-        if keep_start:
-            font.setPixelSize(12)
         line, cropped = caption.visible_words(QFontMetricsF(font), caption.width() - 2 * caption.EDGE_MARGIN)
         words = line.split()
         expected = phrase.split()

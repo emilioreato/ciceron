@@ -11,7 +11,7 @@ import wave
 from PySide6.QtCore import QElapsedTimer, QObject, QProcess, QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 
-from assistant_audio import (AudioConnection, CaptureWorker, Microphone, RECORD_SECONDS,
+from assistant_audio import (AudioConnection, CaptureWorker, Microphone, NO_PHRASE, RECORD_SECONDS,
                              SAMPLE_RATE, SpeechEnd, audio_level, audio_token, pcm_wave)
 from assistant_pcm import PlaybackWorker
 import assistant_realtime
@@ -360,13 +360,13 @@ class AssistantVoice(QObject):
     def submit_dictation(self, audio):
         self.capture_speech = None
         if len(audio) < 44 + self.capture_rate * 2 // 5:
-            self.cloud_error('El dictado fue demasiado corto. Puedes reintentar.')
+            self.cloud_error(NO_PHRASE)
             return
         # Our native recorder writes mono PCM16 with a 44-byte WAV header.
         pcm = memoryview(audio)[44:]
         block_bytes = self.capture_rate * 2 * 80 // 1000
         if not any(audio_level(pcm[i:i + block_bytes]) >= .09 for i in range(0, len(pcm), block_bytes)):
-            self.cloud_error('No se oyó voz. Comprueba el micrófono y vuelve a dictar.')
+            self.cloud_error(NO_PHRASE)
             return
         if self.live_transcriber is not None:
             self.transcription_audio = audio
@@ -411,6 +411,9 @@ class AssistantVoice(QObject):
 
     def cloud_transcript(self, text):
         if self.mode != 'dictate' or self.microphone is not None:
+            return
+        if not text.strip():
+            self.cloud_error(NO_PHRASE)
             return
         self.mode = None
         self.transcript.emit(text)
@@ -550,7 +553,7 @@ class AssistantVoice(QObject):
             self.finish_dictation()
             return
         if not self.capture_speech.started and self.capture_clock.elapsed() >= 6000:
-            self.cloud_error('No se detectó una frase. Toca la gota para volver a hablar.')
+            self.cloud_error(NO_PHRASE)
 
     def stop_meter(self):
         if self.meter.isActive() or self.mode == 'dictate':
@@ -582,7 +585,7 @@ class AssistantVoice(QObject):
         if self.dictation_text:
             self.transcript.emit(self.dictation_text)
         else:
-            self.failed.emit('Windows no reconoció la frase. Toca la gota para volver a hablar.')
+            self.failed.emit(NO_PHRASE)
         self.ended.emit()
 
     def finish_reading_section(self):

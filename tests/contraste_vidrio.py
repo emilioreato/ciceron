@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPalette, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QStyleOptionButton, QVBoxLayout, QWidget)
@@ -1247,7 +1247,7 @@ try:
             layer.set_frame(tint_sample)
             voice.voice_caption.ensurePolished()
             caption_ink = QColor(voice.voice_caption.INK)
-            assert voice.voice_caption.font().weight() == 600
+            assert voice.voice_caption.font().variableAxisValue(QFont.Tag.fromString('wght')) == 525
             glass = layer.grabFramebuffer()
             pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.center().y() * scale))
             rgb = pixel.getRgb()[:3]

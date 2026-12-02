@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialog
                                QPushButton, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
 from animation_timing import DisplayAnimation
-from assistant_audio import CaptureWorker
+from assistant_audio import NO_PHRASE, CaptureWorker
 from assistant_connection import AssistantConnection
 from assistant_context import FILE_LIMIT, ContextFile, context_for, refers_to_copied_text
 from assistant_data import Entry, Notebook, literal, write_markdown
@@ -1381,7 +1381,7 @@ class QuickAssistant(GlassDialog):
         self.finish_interrupted_voice()
         if transcript and not self.live_reply:
             self.voice_review = True
-        self.show_error(message, retry=bool(transcript))
+        self.show_voice_error(message, retry=bool(transcript))
         self.render_conversation()
         self.update_controls()
 
@@ -1573,7 +1573,13 @@ class QuickAssistant(GlassDialog):
         self.direct_voice = False
         self.dictation_draft = None
         self.clear_speech()
-        self.show_error(message)
+        self.show_voice_error(message)
+
+    def show_voice_error(self, message, *, retry=False):
+        if message == NO_PHRASE:
+            self.set_status('')
+        else:
+            self.show_error(message, retry=retry)
 
     def reading_finished(self):
         if not self.stream_speech and not self.speech_queue:

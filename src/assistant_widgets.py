@@ -4,7 +4,7 @@ from math import ceil
 import re
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSequentialAnimationGroup, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea,
                                QPushButton, QTextEdit, QSizePolicy, QVBoxLayout, QWidget)
 
@@ -116,8 +116,14 @@ class CaptionText(QLabel):
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setStyleSheet(f'color: {self.INK}; font-family: "Segoe UI Variable Text", "Segoe UI";'
-                           'font-size: 14px; font-weight: 600;')
+        font = self.font()
+        font.setFamilies(['Segoe UI Variable', 'Segoe UI'])
+        font.setPixelSize(14)
+        font.setWeight(QFont.Weight.Medium)
+        font.setVariableAxis(QFont.Tag.fromString('wght'), 525)
+        font.setVariableAxis(QFont.Tag.fromString('opsz'), 14)
+        self.setFont(font)
+        self.setStyleSheet(f'color: {self.INK};')
 
     def show_line(self, text, *, keep_start=False, streaming=False, listening=False):
         if (text, keep_start, streaming, listening) == (self.text(), self.keep_start, self.streaming, self.listening):
@@ -174,8 +180,6 @@ class CaptionText(QLabel):
         if not self.text() or area.isEmpty():
             return
         font = self.font()
-        if self.keep_start:
-            font.setPixelSize(12)
         metrics = QFontMetricsF(font)
         width = min(area.width(), self.STREAM_WIDTH) if self.streaming else area.width()
         current = self.visible_words(metrics, width)

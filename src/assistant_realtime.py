@@ -17,7 +17,7 @@ try:
 except ImportError:
     connect = None
 
-from assistant_audio import CaptureWorker, Microphone, SpeechEnd, audio_level
+from assistant_audio import NO_PHRASE, CaptureWorker, Microphone, SpeechEnd, audio_level
 from assistant_connection import connection_error
 from assistant_pcm import PcmSpeaker, PlaybackWorker
 from assistant_tools import AssistantTools
@@ -394,7 +394,7 @@ class RealtimeVoice(QObject):
             return
         elapsed = monotonic() - self.capture_started
         if not self.gate.started and elapsed >= INITIAL_SILENCE_SECONDS:
-            self.fail('No se detectó una frase. Toca la gota para volver a hablar.')
+            self.fail(NO_PHRASE)
         elif elapsed >= TURN_SECONDS:
             self.finish_recording()
 
@@ -441,7 +441,7 @@ class RealtimeVoice(QObject):
         if not self.gate.started:
             tail = b''.join(self.gate.lead) + tail
             if len(tail) < RATE * 2 // 5 or audio_level(tail) < .09:
-                self.fail('No se detectó una frase. Toca la gota para volver a hablar.')
+                self.fail(NO_PHRASE)
                 return
         if tail:
             self.worker.commands.put(('audio', tail))
