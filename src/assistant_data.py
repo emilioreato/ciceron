@@ -13,6 +13,7 @@ KINDS = ('consulta', 'nota')
 TEXT_LIMIT = 60_000
 FIELDS = {'text': TEXT_LIMIT, 'context': TEXT_LIMIT, 'topic': 160, 'source': 400}
 ENTRY_ID = re.compile(r'[a-f0-9]{32}')
+RECENT_CHAT_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,52 @@ class Notebook:
                 raise ValueError('Ya existe una entrada distinta con ese identificador.')
             return
         atomic_json(path, {'schema': 1, 'entry': asdict(entry)})
+
+
+@dataclass(frozen=True)
+class RecentChat:
+    id: str
+    messages: tuple[tuple[str, str], ...]
+
+    @property
+    def label(self):
+        text = ' '.join(self.messages[0][0].split())
+        return text if len(text) <= 56 else text[:55] + '…'
+
+
+class RecentChats:
+    def __init__(self, path):
+        self.path = path
+
+    def check_path(self):
+        for path in (self.path.parent.parent, self.path.parent, self.path):
+            if path.is_symlink() or path.is_junction():
+                raise ValueError('El historial apunta fuera de su ubicación.')
+
+    def read(self):
+        self.check_path()
+        try:
+            document = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return ()
+        if (not isinstance(document, dict) or document.get('schema') != 1
+                or not isinstance(document.get('chats'), list)):
+            raise ValueError('Formato de historial desconocido.')
+        chats = []
+        for entry in document['chats'][:RECENT_CHAT_LIMIT]:
+            if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not ENTRY_ID.fullmatch(entry['id']):
+                raise ValueError('Identificador de conversación inválido.')
+            messages = entry.get('messages')
+            if not isinstance(messages, list) or not messages or any(
+                    not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(text, str) for text in pair)
+                    for pair in messages):
+                raise ValueError('Conversación incompleta en el historial.')
+            chats.append(RecentChat(entry['id'], tuple(tuple(pair) for pair in messages)))
+        return tuple(chats)
+
+    def write(self, chats):
+        self.check_path()
+        atomic_json(self.path, {'schema': 1, 'chats': [asdict(chat) for chat in chats[:RECENT_CHAT_LIMIT]]})
 
 
 def literal(text):

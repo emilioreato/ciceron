@@ -1107,6 +1107,7 @@ try:
         staged.prepare_voice_opening()
         material = staged.material
         assert not staged.isVisible() and material.capture_source is None and not material.timer.isActive()
+        assert material.isValid() and material.clear_program is not None
         with patch('window_glass.capture_mode', return_value=False), \
                 patch('window_glass.apply_capture_affinity', return_value=True), \
                 patch('window_glass.get_style', return_value=0x00080000):
@@ -1125,7 +1126,7 @@ try:
                 patch('window_glass.WindowBackdropCapture') as capture:
             worker = capture.return_value
             worker.error = worker.latest = worker.opening_latest = None
-            for dark, color in ((False, '#ffffff'), (True, '#121316')):
+            for index, (dark, color) in enumerate(((False, '#ffffff'), (False, '#ffffff'), (True, '#121316'))):
                 staged.open_at_cursor(shortcut=True)
                 assert staged.awaiting_reveal and staged.windowOpacity() == 0
                 wait_for_opening(lambda: material.opening_token is not None)
@@ -1138,7 +1139,9 @@ try:
                 material.refresh()
                 assert staged.windowOpacity() == 0 and material.frame is None
                 worker.opening_latest = material.opening_token, (hwnd, bounds, sample)
-                material.refresh()
+                with patch.object(staged, 'setStyleSheet', wraps=staged.setStyleSheet) as style:
+                    material.refresh()
+                    assert style.call_count == (0 if index == 1 else 1)
                 assert staged.windowOpacity() > 0 and staged.live and staged.speaking_orb.backdrop
                 assert material.frame is sample and material.light is not dark
                 image = material.grabFramebuffer()
@@ -1169,7 +1172,7 @@ try:
         wait_for_opening(lambda: not staged.isVisible())
         assert not staged.voice_idle_timer.isActive()
 
-        voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json', orb_sends=False)
+        voice = VoiceOpening(SimpleNamespace(dark=True, glass=False), Path(temporary) / 'config.json')
         voice.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         voice.open_at_cursor(shortcut=True)
         wait_for_opening(lambda: voice.windowOpacity() > .98 and not voice.fade.running)
@@ -1348,14 +1351,14 @@ try:
         assert voice.y() == geometry.y() and abs(voice.geometry().center().x() - geometry.center().x()) <= 1
         wait_for_opening(lambda: not voice.view_transition.running)
         docked_orb, strip, end_panel = voice.voice_material_regions()
-        assert strip.isEmpty() and end_panel.right() < docked_orb.left()
-        assert end_panel.top() == voice.CHAT_TOP and abs(docked_orb.center().y() - end_panel.center().y()) <= 1
+        assert strip.isEmpty() and end_panel.contains(docked_orb)
+        assert end_panel.top() == voice.CHAT_TOP
         for current, control_size in ((False, 30), (True, 34)):
             voice.set_chat_design(current)
             app.processEvents()
             end_panel = voice.voice_material_regions()[2]
-            for button in (voice.attach_button, voice.send_button):
-                assert button.width() == button.height() == control_size, (current, button.symbol, button.size())
+            for button, size in ((voice.attach_button, 36), (voice.dictate_button, control_size)):
+                assert button.width() == button.height() == size, (current, button.symbol, button.size())
                 origin = button.mapTo(voice, QPoint())
                 assert end_panel.contains(QRectF(origin.x(), origin.y(), button.width(), button.height()))
             controls = [button.mapTo(voice, QPoint()) for button in
@@ -1363,6 +1366,20 @@ try:
             assert len({point.y() for point in controls}) == 1
             assert controls[0].x() < controls[1].x() < controls[2].x() < controls[3].x()
             assert controls[0].y() < voice.question.mapTo(voice, QPoint()).y()
+            center = end_panel.center().toPoint()
+            split_background = QImage(voice.size(), QImage.Format.Format_RGBA8888)
+            split_background.fill(QColor('black'))
+            painter = QPainter(split_background)
+            painter.fillRect(center.x(), 0, split_background.width() - center.x(),
+                             split_background.height(), QColor('white'))
+            painter.end()
+            layer.set_frame(split_background)
+            glass = layer.grabFramebuffer()
+            assert sample_rgba(glass, center, scale)[3] >= 254, current
+            # A wide black-to-white edge must soften in both chat designs.
+            dark, left, right, light = [sample_rgba(glass, center + QPoint(dx, 0), scale)[0]
+                                        for dx in (-54, -14, 14, 54)]
+            assert 0 < right - left < .65 * (light - dark), (current, dark, left, right, light)
         orb.wave = -1.0
         uniform = QImage(voice.size(), QImage.Format.Format_RGBA8888)
         sample = end_panel.center().toPoint()
@@ -1378,17 +1395,17 @@ try:
                                for a, b in zip(pixel.getRgb()[:3], wall.getRgb()[:3])))
             assert contrast(QColor('#eef0f4'), blended) >= 4.5, (background, blended.name())
             if background == '#205fba':
-                assert pixel.blue() - pixel.red() > 25, pixel.name()
+                assert pixel.blue() - pixel.red() > 40, pixel.name()
         painter = QPainter(uniform)
-        for y in range(0, uniform.height(), 4):
-            painter.fillRect(0, y, uniform.width(), 2, QColor('black'))
+        for y in range(0, uniform.height(), 20):
+            painter.fillRect(0, y, uniform.width(), 10, QColor('black'))
         painter.end()
         layer.set_frame(uniform)
         blur = layer.grabFramebuffer()
         levels = [blur.pixelColor(round(sample.x() * scale), round((sample.y() + dy) * scale)).red()
-                  for dy in range(-4, 5)]
-        assert 32 < min(levels) and max(levels) - min(levels) < 12, levels
-        voice.orb_action.trigger()
+                  for dy in range(-10, 10)]
+        assert 32 < min(levels) and max(levels) - min(levels) < 8, levels
+        assert voice.input_group.height() <= 56
         integrated, _, panel = voice.voice_material_regions()
         anchor = voice.send_slot.mapTo(voice, QPoint()) + voice.send_slot.rect().center()
         centers = [widget.mapTo(voice, widget.rect().center()).y()
@@ -1396,7 +1413,7 @@ try:
         assert max(centers) - min(centers) <= 1, centers
         assert panel.contains(integrated) and (integrated.center().toPoint() - anchor).manhattanLength() <= 2
         assert not voice.composer_clip.mask().contains(voice.composer_clip.mapFrom(voice, anchor))
-        assert voice.mask().contains(anchor) and voice.send_button.isHidden()
+        assert voice.mask().contains(anchor)
         closing_y = voice.composer_clip.y()
         with patch.object(voice, 'animate_views', return_value=True):
             QTest.keyClick(voice.question, Qt.Key.Key_Escape)

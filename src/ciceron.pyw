@@ -37,9 +37,10 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
                dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False, assistant_current_design=True,
-               assistant_orb_sends=True, assistant_back='ctrl', assistant_forward='ctrl',
-               assistant_hotkey='ctrl-shift-space')
+               assistant_back='ctrl', assistant_forward='ctrl',
+               assistant_hotkey='ctrl-shift-space', assistant_top_edge='off')
 ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
+ASSISTANT_TOP_EDGE = {'off': 'Desactivado', 'chat': 'Abrir chat', 'voice': 'Abrir voz'}
 ASSISTANT_HOTKEYS = {
     'ctrl-shift-space': ('Ctrl+Shift+Espacio', 0x06, 0x20),
     'ctrl-alt-space': ('Ctrl+Alt+Espacio', 0x03, 0x20),
@@ -403,6 +404,8 @@ class App:
         for key in ('assistant_back', 'assistant_forward'):
             if self.cfg[key] not in ASSISTANT_MOUSE:
                 self.cfg[key] = DEFAULT[key]
+        if self.cfg['assistant_top_edge'] not in ASSISTANT_TOP_EDGE:
+            self.cfg['assistant_top_edge'] = DEFAULT['assistant_top_edge']
         hotkey = self.cfg['assistant_hotkey']
         if not isinstance(hotkey, str) or hotkey not in ASSISTANT_HOTKEYS:
             self.cfg['assistant_hotkey'] = DEFAULT['assistant_hotkey']
@@ -885,6 +888,15 @@ class App:
                               control=keyboard)
         self.assistant_keyboard_row = keyboard
         self.assistant_keyboard_detail = keyboard_detail
+        edge = self.assistant_edge_control = PreferenceBox()
+        edge.setAccessibleName('Gesto en el borde superior')
+        for value, label in ASSISTANT_TOP_EDGE.items():
+            edge.addItem(label, value)
+        edge.setCurrentIndex(edge.findData(self.cfg['assistant_top_edge']))
+        edge.currentIndexChanged.connect(lambda index: self.change_preference(
+            'assistant_top_edge', edge.itemData(index), edge))
+        row('Gesto en el borde superior', 'Deja el puntero arriba durante 3,5 s sin pulsar ningún botón.',
+            control=edge)
         self.assistant_mouse_controls = []
         for key, title, action in (
             ('assistant_back', 'Botón Atrás', 'Abrir el chat al pulsarlo con la tecla elegida.'),
@@ -1045,7 +1057,7 @@ class App:
             self.dock_expand_control.setEnabled(self.cfg['dock_group_apps'])
             self.refresh_dock()
             return
-        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward', 'assistant_hotkey'):
+        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward', 'assistant_hotkey', 'assistant_top_edge'):
             self.update_assistant_access()
             if key == 'assistant_enabled':
                 self.refresh_dock()
@@ -1311,6 +1323,7 @@ class App:
 
     def update_assistant_access(self):
         self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
+        self.assistant_edge_control.setEnabled(self.cfg['assistant_enabled'])
         for control in self.assistant_mouse_controls:
             control.setEnabled(self.cfg['assistant_enabled'])
         if not self.cfg['assistant_enabled']:
@@ -1320,11 +1333,13 @@ class App:
         if self.assistant_access is None:
             from assistant_access import AssistantAccess
             self.assistant_access = AssistantAccess(self.open_quick_assistant,
+                                                   open_from_edge=self.open_assistant_from_edge,
                                                    status_changed=self.update_assistant_shortcut_detail)
         access = self.assistant_access
         _, modifiers, key = ASSISTANT_HOTKEYS[self.cfg['assistant_hotkey']]
         access.configure_keyboard(modifiers, key)
         access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
+        access.configure_edge(self.cfg['assistant_top_edge'])
         if not access.active:
             access.start()
             QTimer.singleShot(800, self.window, self.prepare_assistant)
@@ -1383,6 +1398,12 @@ class App:
     def activate_assistant_voice(self):
         self.open_quick_assistant(shortcut=True)
 
+    def open_assistant_from_edge(self, *, shortcut):
+        if QApplication.activeModalWidget() is not None:
+            return
+        if self.quick_assistant is None or not self.quick_assistant.isVisible():
+            self.open_quick_assistant(shortcut=shortcut)
+
     def open_quick_assistant(self, *, dictate=False, shortcut=False):
         if not self.cfg['assistant_enabled']:
             return
@@ -1395,9 +1416,7 @@ class App:
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
             self.quick_assistant = QuickAssistant(
                 self.window, path, current_design=self.cfg['assistant_current_design'],
-                save_design=lambda value: self.save_assistant_preference('assistant_current_design', value),
-                orb_sends=self.cfg['assistant_orb_sends'],
-                save_orb_sends=lambda value: self.save_assistant_preference('assistant_orb_sends', value))
+                save_design=lambda value: self.save_assistant_preference('assistant_current_design', value))
             self.quick_assistant.visibility_changed.connect(self.track_assistant_window)
         return self.quick_assistant
 

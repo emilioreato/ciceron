@@ -117,10 +117,67 @@ with patch('lens_capture.client_bounds', return_value=None), \
     worker.thread.join(1)
     assert not worker.thread.is_alive()
 
+# The first live read can match the confirmed opening without needing another upload.
+confirmed = QImage(4, 3, QImage.Format.Format_RGBA8888)
+confirmed.fill(QColor('black'))
+changed = QImage(confirmed.size(), confirmed.format())
+changed.fill(QColor('blue'))
+source = Mock()
+source.capture_region.side_effect = [confirmed.copy(), confirmed, confirmed.copy(), changed]
+with (patch('lens_capture.client_bounds', return_value=captured_bounds),
+      patch('lens_capture.BackdropCapture', return_value=source), patch('lens_capture.dwm_flush', return_value=0)):
+    worker = WindowBackdropCapture(reuse_identical=True)
+    try:
+        token = object()
+        worker.submit(123, opening=token, deadline=time.monotonic() + 1)
+        deadline = time.monotonic() + 1
+        while worker.opening_latest is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.opening_latest == (token, (123, captured_bounds, confirmed))
+        worker.submit(123)
+        deadline = time.monotonic() + 1
+        while worker.latest is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.latest[2] is confirmed
+        worker.submit(123)
+        deadline = time.monotonic() + 1
+        while worker.latest[2] is confirmed and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert worker.latest[2] is changed
+    finally:
+        worker.close()
+        worker.thread.join(1)
+
 with patch('lens_capture.BackdropCapture', side_effect=OSError('Captura no disponible')):
     for worker in (WindowBackdropCapture(), DockBackdropCapture()):
         worker.thread.join(1)
         assert not worker.thread.is_alive() and worker.error == 'Captura no disponible'
+
+# A slow read should still publish and leave the compositor a break before retrying.
+times = []
+second_read = threading.Event()
+
+
+def slow_read(bounds):
+    start = time.monotonic()
+    time.sleep(.065)
+    times.append((start, time.monotonic()))
+    if len(times) == 2:
+        second_read.set()
+    return confirmed.copy()
+
+
+with (patch('lens_capture.client_bounds', return_value=captured_bounds),
+      patch('lens_capture.BackdropCapture', return_value=Mock(capture_region=slow_read))):
+    worker = WindowBackdropCapture(reuse_identical=True)
+    try:
+        worker.submit(123, interval=.040)
+        assert second_read.wait(2)
+        assert worker.latest is not None and worker.latest[:2] == (123, captured_bounds)
+        assert times[1][0] - times[0][1] >= .035, times
+    finally:
+        worker.close()
+        worker.thread.join(1)
 
 first_capture = Mock()
 with patch('lens_capture.BackdropCapture', side_effect=[first_capture, OSError('Falla parcial')]):
@@ -287,6 +344,15 @@ with (
     assert window.windowOpacity() == 0
     layer.stop()
     assert window.windowOpacity() == 1 and not layer.opening_timer.isActive()
+
+    window.setProperty('voiceOverlay', True)
+    source.submit.reset_mock()
+    layer.start()
+    for _ in range(3):
+        layer.refresh()
+    source.submit.assert_called_once_with(int(window.winId()), interval=.040)
+    layer.stop()
+    assert not layer.capture_following
 window.close()
 
 # The first displayed frame must ignore both the old texture and its tone,

@@ -176,24 +176,24 @@ void main() {
                 // Only bend the outer edge. Type sits over an undistorted,
                 // prefiltered desktop sample throughout the body of the chat.
                 coord -= normal * lip_inset(depth, panel_radius * 0.35) * sample_scale / extent;
-                vec2 d = 8.0 * sample_scale / extent;
+                vec2 d = (36.0 + 16.0 * glass_blur) * sample_scale / extent;
                 color = vec3(0.0);
                 for (int j = -1; j <= 1; ++j) {
                     for (int i = -1; i <= 1; ++i) {
                         vec2 n = abs(vec2(float(i), float(j)));
                         float weight = (2.0 - n.x) * (2.0 - n.y);
-                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * d, 2.5).rgb;
+                        color += weight * texture2D(backdrop, coord + vec2(float(i), float(j)) * d, 5.75 + glass_blur).rgb;
                     }
                 }
                 color /= 16.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-                color = mix(vec3(luma), color, 0.62);
+                color = mix(vec3(luma), color, 0.90);
                 color = vec3(0.077, 0.082, 0.093) + color * (0.66 / (1.0 + 1.65 * luma));
                 float rim = (1.0 - smoothstep(0.5, 1.65, depth));
                 float light = 0.11 + 0.14 * max(dot(normal, vec2(-0.45, -0.89)), 0.0);
                 color = mix(color, vec3(0.92), rim * light);
             }
-            float alpha = (strip ? glass_opacity * fade : coverage) * 0.97 * glass_mix;
+            float alpha = (strip ? glass_opacity * fade * 0.97 : coverage) * glass_mix;
             gl_FragColor = vec4(color * alpha, alpha);
             return;
         }

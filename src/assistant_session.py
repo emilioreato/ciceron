@@ -103,7 +103,7 @@ class AssistantSession:
     def context_for(self, question):
         return context_for(question, self._clipboard, self._files.values())
 
-    def begin(self, question, *, detailed=False, copied_text=None, provider=''):
+    def begin(self, question, *, detailed=False, copied_text=None, provider='', include_files=True):
         question = question.strip()
         self.ensure_available()
         if not question:
@@ -115,7 +115,8 @@ class AssistantSession:
         self._pending_clipboard = self._clipboard if copied_text is None else None
         source = self._clipboard if copied_text is None else copied_text
         included = []
-        context = context_for(question, source, self._files.values(), included=included)
+        files = self._files.values() if include_files else ()
+        context = context_for(question, source, files, included=included)
         used = set(included)
         paths = tuple(path for index, path in enumerate(self._files, 1) if index in used)
         self._pending = TurnRequest(uuid4().hex, question, context, self.history(), detailed, provider, paths, source)
@@ -125,8 +126,7 @@ class AssistantSession:
         request = self._pending
         if request is not None and request.id == request_id:
             self._pending = replace(request, question=question or request.question,
-                                    context=request.context if context is None else context,
-                                    copied=request.copied if context is None else context)
+                                    context=request.context if context is None else context)
 
     def complete(self, request_id, answer, *, partial=False):
         request = self._pending

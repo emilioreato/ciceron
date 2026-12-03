@@ -137,7 +137,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                      round(clip.width()*viewport[2]/width), round(clip.height()*viewport[3]/height))
 
     def draw(area, corner, mode, motion=QPointF(), elapsed=0.0, appearance=1.0, *,
-             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0), surface_alpha=1.0):
+             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0), surface_alpha=1.0, blur=0.0):
         l, t = area.x(), area.y()
         w, h = area.width(), area.height()
         x, y = 2*l/width-1, 1-2*t/height
@@ -150,7 +150,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                     interaction=interaction, lens_shape=lens_shape,
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
                     clear_mode=mode, glass_tone=float(light), glass_opacity=opacity * surface_alpha, glass_mix=glass_mix,
-                    provisional=provisional)
+                    provisional=provisional, glass_blur=blur)
     if voice_overlay:
         sphere, strip, chat = owner.voice_material_regions()
         orb = owner.speaking_orb
@@ -160,7 +160,8 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
             GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         try:
             if not chat.isEmpty():
-                draw(chat, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_CAPTION, surface_alpha=owner.composer_progress)
+                draw(chat, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_CAPTION,
+                     surface_alpha=owner.composer_progress, blur=owner.expansion_progress * 0.25)
             if not strip.isEmpty():
                 draw(strip, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_STRIP,
                      surface_alpha=1.0 - owner.composer_progress)
@@ -234,6 +235,8 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
 class GlassBackdrop(QOpenGLWidget):
     """A background OpenGL layer. The Qt controls keep their native input."""
 
+    ASSISTANT_CAPTURE_MS = 40
+
     def __init__(self, window, on_ready):
         super().__init__(window)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -251,6 +254,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.uniform = {}
         self.error = None
         self.capture_source = None
+        self.capture_following = False
         self.dark = False
         self.light = None
         self.pending_tone_since = None
@@ -327,7 +331,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.setGeometry(self.window().rect())
         self.lower()
         try:
-            self.capture_source = WindowBackdropCapture()
+            self.capture_source = WindowBackdropCapture(reuse_identical=bool(self.window().property('voiceOverlay')))
         except (OSError, RuntimeError):
             self.stop()
             return
@@ -351,7 +355,7 @@ class GlassBackdrop(QOpenGLWidget):
             return 8
         # The drop and its ripple can animate over the last uploaded texture.
         if self.window().property('voiceOverlay'):
-            return 40
+            return self.ASSISTANT_CAPTURE_MS
         screen = screen_for_widget(self.window())
         return glass_capture_interval(screen.refreshRate() if screen is not None else 60.0)
 
@@ -388,6 +392,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.light = None
         self.pending_tone_since = None
         source, self.capture_source = self.capture_source, None
+        self.capture_following = False
         if source is not None:
             source.close()
         self.ready = False
@@ -413,7 +418,14 @@ class GlassBackdrop(QOpenGLWidget):
         if self.opening_opacity is not None:
             latest = self.opening_frame(source, bounds)
         else:
-            source.submit(self.capture_hwnd)
+            if owner.property('voiceOverlay'):
+                # The worker owns the live cadence. Polling its result must
+                # never supersede a slow read with another identical request.
+                if not self.capture_following:
+                    source.submit(self.capture_hwnd, interval=self.ASSISTANT_CAPTURE_MS / 1000)
+                    self.capture_following = True
+            else:
+                source.submit(self.capture_hwnd)
             latest = source.latest
         if latest is None:
             return

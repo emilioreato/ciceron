@@ -21,6 +21,7 @@ class SpeakingOrb(QAbstractButton):
         self.setProperty('plainMaterial', True)
         self.level = self.target = self.phase = 0.0
         self.active = self.backdrop = False
+        self.compact_controls = False
         self.glyph = 'mic'
         self.clock = QElapsedTimer()
         self.wave_clock = QElapsedTimer()
@@ -33,12 +34,13 @@ class SpeakingOrb(QAbstractButton):
         self.target = max(0.0, min(1.0, level)) if self.active else 0.0
         self.wake_animation()
 
-    def set_action(self, glyph, action):
-        if glyph == self.glyph and action == self.accessibleName():
+    def set_action(self, glyph, action, *, compact=False):
+        if (glyph, action, compact) == (self.glyph, self.accessibleName(), self.compact_controls):
             return
         if glyph == 'wait' and self.glyph != 'wait':
             self.wait_clock.start()
         self.glyph = glyph
+        self.compact_controls = compact
         self.setAccessibleName(action)
         self.setToolTip(action)
         self.wake_animation()
@@ -113,7 +115,8 @@ class SpeakingOrb(QAbstractButton):
 
     def hitButton(self, point):
         relative = QPointF(point) - QRectF(self.rect()).center()
-        return relative.x() ** 2 + relative.y() ** 2 <= (self.width() * .37) ** 2
+        radius = self.width() * (.44 if self.compact_controls else .37)
+        return relative.x() ** 2 + relative.y() ** 2 <= radius ** 2
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -132,11 +135,16 @@ class SpeakingOrb(QAbstractButton):
             painter.drawEllipse(rim.adjusted(-3, -3, 3, 3))
         if self.isDown():
             painter.scale(.88, .88)
-        if self.glyph == 'send':
+        if self.compact_controls:
+            painter.scale(2.15, 2.15)
+        elif self.glyph == 'send':
             painter.scale(1.7, 1.7)
         if not self.isEnabled():
             painter.setOpacity(.52)
-        for ink, width in ((QColor(12, 12, 13, 210), 4.1), (QColor(255, 255, 255, 247), 2.3)):
+        foreground = QColor('#b9e2ff') if self.glyph == 'listening' else QColor(255, 255, 255, 247)
+        for ink, width in ((QColor(12, 12, 13, 210), 4.1), (foreground, 2.3)):
+            if self.compact_controls and self.glyph == 'send':
+                width += .55
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(ink, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                                 Qt.PenJoinStyle.RoundJoin))
@@ -146,6 +154,9 @@ class SpeakingOrb(QAbstractButton):
                 painter.drawLine(QPointF(0, -7), QPointF(5.5, -1.5))
             elif self.glyph == 'stop':
                 painter.drawRoundedRect(QRectF(-5, -5, 10, 10), 2, 2)
+            elif self.glyph == 'listening':
+                for x, height in ((-6.5, 2.5), (-3.25, 4.5), (0, 7), (3.25, 4.5), (6.5, 2.5)):
+                    painter.drawLine(QPointF(x, -height), QPointF(x, height))
             elif self.glyph == 'pause':
                 for x in (-3.5, 3.5):
                     painter.drawLine(QPointF(x, -6), QPointF(x, 6))

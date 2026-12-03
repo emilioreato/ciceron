@@ -584,7 +584,7 @@ class LiveMaterial:
     def has_light_glass(self):
         return bool(self.live and self.material is not None and self.material.light)
 
-    def set_live(self, live):
+    def set_live(self, live, *, extra_style=''):
         self.live = live
         self.setObjectName('liveWindow' if live else '')
         if self.material_changed:
@@ -595,7 +595,7 @@ class LiveMaterial:
             if self.property('pureGlass'):
                 style += clear_styles('QWidget#liveWindow' if live else '', light=light,
                                       frost_controls=self.property('frostControls'), live_controls=live)
-            self.setStyleSheet(style)
+            self.setStyleSheet(style + extra_style)
 
     def showEvent(self, event):
         super().showEvent(event)

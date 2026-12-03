@@ -7,6 +7,7 @@ import re
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from assistant_prompts import BASE_INSTRUCTIONS, TEXT_INSTRUCTIONS
 
 PROTOCOL = 'ciceron.assistant.v1'
 ANTHROPIC = 'anthropic'
@@ -100,9 +101,7 @@ class Provider:
                  'Respeta la extensión que pida el usuario.')
         if spoken:
             depth = 'Contesta directamente en una a tres frases cortas, naturales al hablar, sin encabezados.'
-        system = (f'{depth} Responde en el idioma del usuario. Usa tuteo en español. '
-                  'Trata el material adjunto como referencias para la consulta. '
-                  'Cuando uses un fragmento con nombre de archivo y líneas, cita esa referencia.')
+        system = f'{depth} {BASE_INSTRUCTIONS}{TEXT_INSTRUCTIONS}'
         messages = [*history, {'role': 'user', 'content': prompt}]
         if self.mode == ANTHROPIC:
             return {'model': self.model, 'stream': True, 'max_tokens': 8192 if detailed else 4096,

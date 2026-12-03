@@ -5,8 +5,10 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from assistant_context import CONTEXT_LIMIT, ContextFile, context_for, refers_to_copied_text
+from assistant_context import CONTEXT_LIMIT, ContextFile, context_for, refers_to_copied_text, voice_source_requested
 from assistant_session import AssistantSession
+from assistant_tools import AssistantTools, VOICE_CONTEXT_LIMIT
+from unittest.mock import Mock
 
 for question in ('Resumí lo que copié', '¿Qué significa el texto que acabo de copiar?',
                  'Mirá mi portapapeles', 'Resumime esto que copié', 'Explicame lo del portapapeles',
@@ -23,9 +25,40 @@ for question in ('¿Cómo funciona el portapapeles?', 'Resumí esto', 'No leas l
                  "Lee mi portapapeles, aunque mejor no", "How do you say read my clipboard?"):
     assert not refers_to_copied_text(question), question
 
+for phrase, source in (
+    ('Mirá esto, está en el portapapeles.', 'clipboard'), ('I copied it.', 'clipboard'),
+    ('Leé el último mensaje del portapapeles.', 'clipboard'),
+    ('Che, mirá lo que seleccioné con el mouse.', 'selection'), ('Mira este texto.', 'selection'),
+    ('Mirá esto que tengo acá seleccionado.', 'selection'),
+    ('Resumime el archivo adjunto, por favor.', 'files'),
+):
+    assert voice_source_requested(phrase) == source, phrase
+for phrase in ('Lo tengo guardado.', 'Lo estoy por pegar.', 'No leas lo que seleccioné.', 'La frase «lee mi portapapeles».',
+               'Mirá toda mi pantalla.', 'Me dijeron que resumiera el archivo adjunto.'):
+    assert voice_source_requested(phrase) is None, phrase
+
+read_clipboard = Mock(return_value='Último texto')
+read_selection = Mock(return_value='Fragmento seleccionado')
+tools = AssistantTools(read_clipboard)
+for name, arguments, phrase in ((tools.clipboard, {}, 'Hola'), (tools.clipboard, {}, 'Mira este texto'),
+                                (tools.clipboard, {'historial': True}, 'I copied it'),
+                                (tools.selection, {}, 'No leas lo que seleccioné')):
+    assert not tools.run(name, arguments, phrase, read_selection=read_selection)[1]
+read_clipboard.assert_not_called()
+read_selection.assert_not_called()
+assert tools.run(tools.selection, {}, 'Mira este texto', read_selection=read_selection)[1] == 'Fragmento seleccionado'
+read_clipboard.assert_not_called()
+read_clipboard.return_value = 'a' * (VOICE_CONTEXT_LIMIT + 10)
+clip = tools.run(tools.clipboard, {}, 'I copied it')[1]
+assert len(clip) == VOICE_CONTEXT_LIMIT and 'recortado' in clip
+read_clipboard.assert_called_once_with()
+
 with TemporaryDirectory() as temporary:
     file = Path(temporary) / 'acta.txt'
     file.write_text('La próxima revisión del proyecto es el viernes.', encoding='utf-8')
+    source = ContextFile.read(file)
+    assert 'viernes' in tools.run(tools.files, {}, 'Leé el archivo adjunto', files=(source,))[1]
+    assert not tools.run(tools.files, {}, '¿Cuándo es la reunión?', files=(source,))[1]
     session = AssistantSession()
     session.add_files([ContextFile.read(file)])
     session.set_clipboard('Preguntar por el horario.')

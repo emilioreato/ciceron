@@ -289,23 +289,31 @@ def restore_above_taskbar(hwnd):
         set_window_pos(hwnd, -1, 0, 0, 0, 0, 0x0013)  # TOPMOST, NOSIZE | NOMOVE | NOACTIVATE
 
 
-def run_mouse_hook(cancelled, notify, installed=None):
-    """Keep the Windows hook pump independent of Qt and desktop rendering."""
+def run_mouse_hook(cancelled, notify, needed, installed=None):
+    """Arm the synchronous input hook only while a shortcut is possible."""
     msg = W.MSG()
     peek_mouse_message(C.byref(msg), None, 0, 0, 0)
-    if cancelled.is_set():
-        return
-    hook = install_mouse_hook(14, notify, module_handle(None), 0)
+    hook = None
+    reported = False
     try:
-        if installed is not None:
-            installed(bool(hook))
-        if not hook:
-            return
         while not cancelled.is_set():
+            if not needed():
+                if hook:
+                    uninstall_mouse_hook(hook)
+                    hook = None
+                cancelled.wait(.008)
+                continue
+            if not hook:
+                hook = install_mouse_hook(14, notify, module_handle(None), 0)
+                if installed is not None and (not reported or not hook):
+                    installed(bool(hook))
+                if not hook:
+                    return
+                reported = True
             while peek_mouse_message(C.byref(msg), None, 0, 0, 1):
                 if cancelled.is_set():
                     return
-            wait_for_mouse_message(0, None, False, 20, 0x04FF)  # QS_ALLINPUT
+            wait_for_mouse_message(0, None, False, 8, 0x04FF)  # QS_ALLINPUT
     finally:
         if hook:
             uninstall_mouse_hook(hook)

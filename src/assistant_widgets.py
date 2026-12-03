@@ -306,9 +306,6 @@ def voice_symbol(name):
         path.lineTo(12.5, 7)
         path.moveTo(8, 2.5)
         path.lineTo(8, 13.5)
-    elif name == 'more':
-        for x in (4, 8, 12):
-            path.addEllipse(QPointF(x, 8), .82, .82)
     elif name == 'stop':
         path.addRoundedRect(QRectF(4, 4, 8, 8), 1.65, 1.65)
     elif name == 'pause':
@@ -342,19 +339,6 @@ class ComposerButton(QPushButton):
         self.hover.setDuration(125)
         self.hover.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.hover.valueChanged.connect(lambda _: self.update())
-        self.processing = None
-
-    def set_processing(self, active):
-        if active and self.processing is None:
-            self.processing = QVariantAnimation(self, startValue=0.0, endValue=1.0,
-                                                duration=1000, loopCount=-1)
-            self.processing.valueChanged.connect(lambda _: self.update())
-        if self.processing is not None:
-            if active and self.isVisible():
-                self.processing.start()
-            else:
-                self.processing.stop()
-            self.update()
 
     def animate_hover(self, target):
         self.hover.stop()
@@ -371,7 +355,6 @@ class ComposerButton(QPushButton):
         self.animate_hover(0.0)
 
     def hideEvent(self, event):
-        self.set_processing(False)
         self.hover.stop()
         self.hover.setStartValue(0.0)
         self.hover.setEndValue(0.0)
@@ -380,7 +363,15 @@ class ComposerButton(QPushButton):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(QRectF(self.rect()).center())
+        bounds = QRectF(self.rect())
+        painter.translate(bounds.center())
+        if self.symbol == 'more':
+            # Centre the rim and the three dots on the same physical pixel grid.
+            dpr = self.devicePixelRatioF()
+            transform = painter.deviceTransform()
+            pixel_bounds = transform.mapRect(bounds.translated(-bounds.center())).toAlignedRect()
+            offset = QRectF(pixel_bounds).center() - transform.map(QPointF())
+            painter.translate(offset / dpr)
         painter.setPen(Qt.PenStyle.NoPen)
         primary = self.symbol == 'send'
         stop = self.symbol == 'stop'
@@ -397,21 +388,25 @@ class ComposerButton(QPushButton):
         painter.setBrush(fill)
         radius = 11 if primary or stop or self.symbol == 'add' else self.width() / 2 - 2
         painter.drawEllipse(QPointF(), radius, radius)
-        if self.processing is not None and self.processing.state() == QVariantAnimation.State.Running:
-            angle = round(-360 * 16 * self.processing.currentValue())
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor('#b7d7fa'), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawArc(QRectF(-11, -11, 22, 22), angle, 110 * 16)
+        if self.symbol == 'more':
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#e4e6ed'))
+            spacing = round(5 * dpr) / dpr
+            for x in (-spacing, 0, spacing):
+                painter.drawEllipse(QPointF(x, 0), 1.5, 1.5)
+            return
         if self.symbol == 'connection':
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor('#ff6963'))
             painter.drawEllipse(QPointF(), 3.5, 3.5)
             return
+        if self.symbol in ('expand', 'restore'):
+            painter.scale(.78, .78)
         painter.translate(-8, -8)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor('#25262b' if primary else '#e4e6ed'), 1.4,
                             Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        if self.symbol == 'more' or stop:
+        if stop:
             painter.fillPath(voice_symbol(self.symbol), QColor('#e4e6ed'))
         else:
             painter.drawPath(voice_symbol(self.symbol))
@@ -448,6 +443,8 @@ class WrappedMessage(QTextEdit):
     def __init__(self):
         super().__init__()
         self.setReadOnly(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -486,6 +483,7 @@ class ConversationView(QScrollArea):
         self.setAccessibleName('Conversación')
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWidgetResizable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body = QWidget()
         self.body.setObjectName('assistantMessages')
@@ -546,8 +544,8 @@ class ConversationView(QScrollArea):
             label = QLabel()
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setText(text)
-            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
-                                          Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             label.setWordWrap(True)
         label.setObjectName('userBubble' if from_user else 'assistantReply')
         label.setAccessibleDescription('Tu mensaje' if from_user else 'Respuesta de Cicerón')

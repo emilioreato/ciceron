@@ -33,6 +33,23 @@ DIRECT_CLIP_REQUEST = re.compile(
     r")(?: por favor| please)?"
 )
 WHOLE_DOCUMENT = re.compile(r'\b(?:resumi|resume|resumen|sintetiza|sintesis|summary|summarize|overview)\b')
+VOICE_CLIP_REFERENCE = re.compile(
+    r'(?:(?:lo|el texto|esto|eso) )?(?:esta|lo tengo) en (?:mi |el )?portapapeles|'
+    r'lo (?:acabo de copiar|tengo copiado)|i (?:just )?copied (?:it|this|that)|'
+    r"(?:it's|it is) (?:in|on) (?:my|the) clipboard|"
+    r'(?:lee|leeme|revisa|mira) el ultimo (?:mensaje|texto) (?:copiado|que copie|del portapapeles)'
+)
+VOICE_SELECTION_REQUEST = re.compile(
+    r'(?:lee|mira(?:me)?|revisa|usa|resume|resumime|explicame|explica|analiza|read|look at|use|'
+    r'summarize|explain) (?:este texto|el texto seleccionado|lo que (?:tengo (?:aca |aqui )?seleccionado|seleccione)|'
+    r'mi seleccion|this selected text|the selected text|my selection|what i selected|'
+    r'(?:esto|el texto|este texto) que (?:tengo (?:aca |aqui )?seleccionado|seleccione))(?: con el (?:mouse|raton))?'
+)
+VOICE_FILES_REQUEST = re.compile(
+    r'(?:lee|mira|revisa|usa|resume|resumime|explica|explicame|analiza|read|use|summarize|explain) '
+    r'(?:(?:el|los|mi|mis|the|my) )?(?:archivo adjunto|archivos adjuntos|adjunto|adjuntos|'
+    r'archivo que adjunte|archivos que adjunte|attached file|attached files|attachments)'
+)
 
 
 def fold_text(text):
@@ -40,17 +57,39 @@ def fold_text(text):
     return ''.join(character for character in folded if not unicodedata.combining(character))
 
 
-def refers_to_copied_text(question):
+def direct_request(question):
     if len(question) > CONTEXT_LIMIT:
-        return False
+        return ''
     plain = fold_text(question).replace('’', "'").strip().strip('¿?¡!.').strip()
     plain = re.sub(r'^(oye|che|ciceron|por favor|please), +', r'\1 ', plain)
     plain = re.sub(r', (por favor|please)$', r' \1', plain)
     plain = ' '.join(plain.split())
     if re.search(r"\b(?:no|sin|evita|nunca|ni|not|never|avoid|frase|phrase|expresion|ejemplo)\b", plain):
-        return False
-    return DIRECT_CLIP_REQUEST.fullmatch(plain) is not None
+        return ''
+    return plain
 
+
+def refers_to_copied_text(question):
+    return DIRECT_CLIP_REQUEST.fullmatch(direct_request(question)) is not None
+
+
+def voice_source_requested(question):
+    plain = direct_request(question)
+    if DIRECT_CLIP_REQUEST.fullmatch(plain):
+        return 'clipboard'
+    plain = re.sub(r'^(?:(?:oye|che|ciceron|por favor|please) )+|(?: por favor| please)$', '', plain)
+    if VOICE_CLIP_REFERENCE.fullmatch(plain):
+        return 'clipboard'
+    # Accept a direct instruction followed by a clear reference to the source.
+    reference = re.fullmatch(r'(?:lee|revisa|analiza|mira|resume|resumime|explica|read|check|summarize) '
+                             r'(?:esto|eso|this|it)[,.] (.+)', plain)
+    if reference and VOICE_CLIP_REFERENCE.fullmatch(reference[1]):
+        return 'clipboard'
+    if VOICE_SELECTION_REQUEST.fullmatch(plain):
+        return 'selection'
+    if VOICE_FILES_REQUEST.fullmatch(plain):
+        return 'files'
+    return None
 
 
 def terms(text):
@@ -116,12 +155,12 @@ class ContextFile:
         return cls(path, tuple(passages))
 
 
-def context_for(question, clipboard, files, *, included=None):
+def context_for(question, clipboard, files, *, included=None, limit=CONTEXT_LIMIT):
     files = tuple(files)
     if not files:
         return clipboard
     blocks = [f'[Portapapeles]\n{clipboard}'] if clipboard else []
-    budget = CONTEXT_LIMIT - sum(len(block) + 2 for block in blocks)
+    budget = limit - sum(len(block) + 2 for block in blocks)
     if budget < 100:
         return clipboard
     query = terms(question)

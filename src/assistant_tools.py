@@ -1,36 +1,60 @@
 """Local capabilities available to the assistant for the current turn."""
 import json
 
-from assistant_context import CONTEXT_LIMIT, refers_to_copied_text
+from assistant_context import CONTEXT_LIMIT, context_for, voice_source_requested
+
+VOICE_CONTEXT_LIMIT = 3000
 
 
-def bounded_copied_text(read_clipboard):
+def bounded_copied_text(read_clipboard, limit=CONTEXT_LIMIT):
     text = read_clipboard().strip()
     if not text:
         raise ValueError('No hay texto copiado.')
-    if len(text) > CONTEXT_LIMIT:
+    if len(text) > limit:
         marker = '\n[Texto copiado recortado]'
-        text = text[:CONTEXT_LIMIT - len(marker)] + marker
+        text = text[:limit - len(marker)] + marker
     return text
 
 
 class AssistantTools:
     clipboard = 'leer_portapapeles'
-    definitions = ({
-        'type': 'function',
-        'name': clipboard,
-        'description': 'Lee el texto copiado cuando el usuario pide trabajar con su portapapeles en este turno.',
+    selection = 'leer_seleccion'
+    files = 'leer_adjuntos'
+    sources = {clipboard: 'clipboard', selection: 'selection', files: 'files'}
+    definitions = tuple({
+        'type': 'function', 'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
-    },)
+    } for name, description in (
+        (clipboard, 'Lee solo el texto copiado actualmente si el usuario se refiere a él en este turno.'),
+        (selection, 'Lee solo el texto seleccionado en la aplicación activa si el usuario lo pide en este turno.'),
+        (files, 'Recupera fragmentos de los archivos que el usuario adjuntó si pide consultarlos en este turno.'),
+    ))
 
     def __init__(self, read_clipboard):
         self.read_clipboard = read_clipboard
 
-    def run(self, name, arguments, question):
-        if name != self.clipboard or arguments != {} or not refers_to_copied_text(question):
-            return json.dumps({'error': 'La petición actual no autoriza leer el portapapeles.'}), ''
+    def run(self, name, arguments, question, *, read_clipboard=None, read_selection=None, files=()):
+        source = self.sources.get(name) if isinstance(name, str) else None
+        if source is None or arguments != {} or source != voice_source_requested(question):
+            return self.error('La petición actual no autoriza leer esa fuente.'), ''
         try:
-            text = bounded_copied_text(self.read_clipboard)
-        except ValueError as error:
-            return json.dumps({'error': str(error)}, ensure_ascii=False), ''
-        return json.dumps({'texto_copiado': text}, ensure_ascii=False), text
+            if source == 'clipboard':
+                key = 'texto_copiado'
+                text = bounded_copied_text(read_clipboard or self.read_clipboard, VOICE_CONTEXT_LIMIT)
+            elif source == 'selection':
+                key = 'texto_seleccionado'
+                text = read_selection() if read_selection is not None else ''
+                if not text:
+                    raise ValueError('No hay una selección de texto disponible en la aplicación activa.')
+            else:
+                key = 'fragmentos_adjuntos'
+                text = context_for(question, '', files, limit=VOICE_CONTEXT_LIMIT)
+                if not text:
+                    raise ValueError('No hay archivos adjuntos disponibles para este turno.')
+        except (OSError, ValueError) as error:
+            return self.error(str(error)), ''
+        return json.dumps({key: text[:VOICE_CONTEXT_LIMIT]}, ensure_ascii=False), text[:VOICE_CONTEXT_LIMIT]
+
+    @staticmethod
+    def error(message):
+        return json.dumps({'error': message}, ensure_ascii=False)

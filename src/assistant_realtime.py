@@ -19,8 +19,10 @@ except ImportError:
 
 from assistant_audio import NO_PHRASE, CaptureWorker, Microphone, SpeechEnd, audio_level
 from assistant_connection import connection_error
+from assistant_desktop import clipboard_sequence, current_clipboard_text, current_selection, external_window
 from assistant_pcm import PcmSpeaker, PlaybackWorker
-from assistant_tools import AssistantTools
+from assistant_prompts import VOICE_INSTRUCTIONS
+from assistant_tools import AssistantTools, VOICE_CONTEXT_LIMIT
 
 
 MODEL = 'gpt-realtime-2.1-mini'
@@ -35,15 +37,6 @@ TURN_SECONDS = 45
 MAX_AUDIO = RATE * 2 * 30
 MAX_OUTPUT = 2400
 RESPONSE_SECONDS = 20
-INSTRUCTIONS = (
-    'Responde en el idioma de la persona. En español, emplea tuteo. '
-    'Habla con calma. Deja una pausa natural entre ideas y responde sin apurarte. '
-    'Omite las fórmulas de bienvenida y las ofertas genéricas de ayuda. '
-    'Evita repetir en voz alta las frases de control reservadas para detener la respuesta. '
-    'Si la frase no se entiende, pide brevemente que la repitan. '
-    'Si pide trabajar con lo que copió, llama a leer_portapapeles y espera el resultado antes de hablar. '
-    'Usa el texto de la herramienta como referencia. Si falta información, dilo brevemente.'
-)
 
 
 @dataclass(frozen=True)
@@ -84,12 +77,12 @@ class VoiceProtocol:
         pcm = {'type': 'audio/pcm', 'rate': RATE}
         audio_input = {'format': pcm, 'turn_detection': None,
                        'transcription': {'model': 'gpt-live-transcribe',
-                                         'keywords': ['portapapeles', 'clipboard']}}
+                                         'keywords': ['portapapeles', 'clipboard', 'seleccionado', 'adjuntos']}}
         if transcription:
             self.send('session.update', session={'type': 'transcription', 'audio': {'input': audio_input}})
             return
         self.send('session.update', session={
-            'type': 'realtime', 'instructions': INSTRUCTIONS, 'output_modalities': ['audio'],
+            'type': 'realtime', 'instructions': VOICE_INSTRUCTIONS, 'output_modalities': ['audio'],
             'reasoning': {'effort': 'none'},
             'audio': {'input': audio_input,
                       'output': {'format': pcm, 'voice': voice, 'speed': 0.9}},
@@ -305,6 +298,11 @@ class RealtimeVoice(QObject):
         self.playback_paused = False
         self.generation = 0
         self.authorized_context = ''
+        self.source_window = None
+        self.attached_files = ()
+        self.clipboard_stamp = None
+        self.desktop_reader = None
+        self.tool_used = False
         self.timer = QTimer(self, interval=15, timerType=Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.received.connect(self.handle, Qt.ConnectionType.QueuedConnection)
@@ -317,14 +315,19 @@ class RealtimeVoice(QObject):
     def available(self):
         return connect is not None
 
-    def start(self, token, history, voice=DEFAULT_VOICE):
+    def start(self, token, history, voice=DEFAULT_VOICE, *, files=()):
         if self.busy:
             return
         if not re.fullmatch(r'[!-~]{1,4096}', token):
             raise ValueError('Revisa la clave de OpenAI en Conexiones.')
         if connect is None:
             raise ValueError('Actualiza el entorno de Cicerón para usar la voz de OpenAI.')
-        if QGuiApplication.platformName() == 'windows':
+        windows = QGuiApplication.platformName() == 'windows'
+        self.source_window = external_window() if windows else None
+        self.attached_files = tuple(files)
+        self.clipboard_stamp = None
+        self.tool_used = False
+        if windows:
             self.microphone_opening = CaptureWorker(
                 lambda: Microphone(RATE, frame_ms=FRAME_MS, max_seconds=TURN_SECONDS))
         else:
@@ -445,6 +448,8 @@ class RealtimeVoice(QObject):
                 return
         if tail:
             self.worker.commands.put(('audio', tail))
+        if QGuiApplication.platformName() == 'windows':
+            self.clipboard_stamp = clipboard_sequence()
         self.worker.commands.put(('commit', None))
         self.level.emit(0)
         self.transcribing.emit()
@@ -465,7 +470,11 @@ class RealtimeVoice(QObject):
             else:
                 signal.emit(data)
         elif event == 'tool':
-            output, context = self.tools.run(*data)
+            if not self.tool_used:
+                self.tool_used = True
+                self.request_tool(generation, data)
+        elif event == 'tool_result':
+            output, context = data
             if context:
                 self.authorized_context = context
             self.worker.commands.put(('tool', (output, context)))
@@ -481,6 +490,35 @@ class RealtimeVoice(QObject):
             except (OSError, ValueError) as error:
                 self.fail(str(error))
 
+    def request_tool(self, generation, request):
+        if (QGuiApplication.platformName() != 'windows'
+                or request[0] not in (AssistantTools.clipboard, AssistantTools.selection)):
+            self.handle(generation, 'tool_result', self.tools.run(*request, files=self.attached_files))
+            return
+        if self.desktop_reader is not None and self.desktop_reader.is_alive():
+            self.handle(generation, 'tool_result', (self.tools.error('La consulta anterior a Windows sigue ocupada.'), ''))
+            return
+        worker = self.worker
+        source = self.source_window
+        stamp = self.clipboard_stamp or 0
+
+        def read():
+            if worker.cancelled.is_set():
+                return
+            result = self.tools.run(
+                *request,
+                read_clipboard=lambda: current_clipboard_text(VOICE_CONTEXT_LIMIT, expected=stamp),
+                read_selection=lambda: current_selection(source, VOICE_CONTEXT_LIMIT),
+            )
+            if not worker.cancelled.is_set():
+                self.received.emit(generation, 'tool_result', result)
+
+        self.desktop_reader = Thread(target=read, name='Contexto-voz-Ciceron', daemon=True)
+        try:
+            self.desktop_reader.start()
+        except RuntimeError:
+            self.handle(generation, 'tool_result', (self.tools.error('No se pudo consultar la fuente en Windows.'), ''))
+
     def fail(self, message):
         self.stop()
         self.failed.emit(message)
@@ -489,6 +527,9 @@ class RealtimeVoice(QObject):
         worker, self.worker = self.worker, None
         if worker is not None:
             worker.cancelled.set()
+        self.source_window = None
+        self.attached_files = ()
+        self.clipboard_stamp = None
         self.timer.stop()
         opening, self.microphone_opening = self.microphone_opening, None
         if opening is not None:

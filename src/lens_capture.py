@@ -324,7 +324,7 @@ class WindowBackdropCapture:
     """Capture a live glass window away from Qt's UI thread."""
     MOTION_DIVISOR = 4
 
-    def __init__(self, *, reduced=False, frame_filter=None, motion_filter=None):
+    def __init__(self, *, reduced=False, frame_filter=None, motion_filter=None, reuse_identical=False):
         self.request = None
         self.latest = None
         self.opening_latest = None
@@ -332,6 +332,7 @@ class WindowBackdropCapture:
         self.reduced = reduced
         self.frame_filter = frame_filter
         self.motion_filter = motion_filter
+        self.reuse_identical = reuse_identical
         self.wake = threading.Event()
         self.closed = threading.Event()
         self.thread = threading.Thread(target=self.run, name='Ciceron-Ventana', daemon=True)
@@ -386,8 +387,22 @@ class WindowBackdropCapture:
                 if transform is not None:
                     frame = transform(frame)
                 if not self.closed.is_set() and self.request is request:
-                    self.latest = hwnd, bounds, frame
-            if not interval or self.wake.wait(max(0.0, interval - (time.monotonic() - start))):
+                    previous = self.latest
+                    if previous is None and self.opening_latest is not None:
+                        previous = self.opening_latest[1]
+                    # Preserve the texture identity on a static desktop. The
+                    # capture and comparison stay on the worker thread.
+                    if self.reuse_identical and previous is not None and previous[:2] == (hwnd, bounds) and frame == previous[2]:
+                        self.latest = previous
+                    else:
+                        self.latest = hwnd, bounds, frame
+            if not interval:
+                return
+            elapsed = time.monotonic() - start
+            # A slow native read can stall the compositor. Allow a full
+            # interval after an overrun instead of immediately reading again.
+            pause = interval - elapsed if elapsed < interval else interval
+            if self.wake.wait(pause):
                 return
 
     def run(self):

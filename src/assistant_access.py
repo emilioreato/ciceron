@@ -1,10 +1,10 @@
-"""Global Windows keyboard and auxiliary mouse shortcuts for the assistant."""
+"""Global Windows shortcuts for the assistant."""
 import ctypes
 from ctypes import wintypes
 from threading import Event, Thread
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QElapsedTimer, QTimer
-from PySide6.QtGui import QWindow
+from PySide6.QtGui import QCursor, QWindow
 from PySide6.QtWidgets import QApplication
 
 from windows_glass import bind, mouse_hook_proc, next_mouse_hook, post_message, run_mouse_hook, user
@@ -56,10 +56,12 @@ def has_auxiliary_buttons():
 
 
 def pressed_modifier():
+    control, shift = (bool(key_state(key) & 0x8000) for key in (0x11, 0x10))
+    if control == shift:
+        return None
     if any(key_state(key) & 0x8000 for key in (0x12, 0x5B, 0x5C)):  # Alt and Windows keys
         return None
-    control, shift = (bool(key_state(key) & 0x8000) for key in (0x11, 0x10))
-    return ('ctrl' if control else 'shift') if control != shift else None
+    return 'ctrl' if control else 'shift'
 
 
 class AssistantMouse:
@@ -110,6 +112,11 @@ class AssistantMouse:
         def dispatch(button, generation):
             return post_message(hwnd, self.MESSAGE, button, generation)
 
+        def needed():
+            # Keep both halves of a consumed click together if the user
+            # releases the modifier before releasing the side button.
+            return bool(held) or pressed_modifier() in self.bindings
+
         @mouse_hook_proc
         def notify(code, message, data):
             if code == 0 and message in (XBUTTON_DOWN, XBUTTON_UP) and not self.cancelled.is_set():
@@ -118,15 +125,18 @@ class AssistantMouse:
                     return 1
             return next_mouse_hook(None, code, message, data)
 
-        run_mouse_hook(self.cancelled, notify, lambda ready: post_message(hwnd, self.STATUS, int(ready), id(self)))
+        run_mouse_hook(self.cancelled, notify, needed,
+                       lambda ready: post_message(hwnd, self.STATUS, int(ready), id(self)))
 
 
 class AssistantAccess(QAbstractNativeEventFilter):
     SHORTCUT_ID = 0x5042
+    EDGE_HOLD_MS = 3500
 
-    def __init__(self, open_assistant, *, status_changed=None):
+    def __init__(self, open_assistant, *, open_from_edge, status_changed=None):
         super().__init__()
         self.open_assistant = open_assistant
+        self.open_from_edge = open_from_edge
         self.status_changed = status_changed
         self.active = False
         self.registered = False
@@ -138,6 +148,12 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.hotkey_timer.timeout.connect(self.dispatch)
         self.mouse_device_timer = QTimer(singleShot=True, interval=150)
         self.mouse_device_timer.timeout.connect(self.refresh_mouse_device)
+        self.edge_mode = 'off'
+        self.edge_timer = QTimer(interval=100)
+        self.edge_timer.timeout.connect(self.check_top_edge)
+        self.edge_hold = QElapsedTimer()
+        self.edge_origin = None
+        self.edge_latched = True
         self.last_shortcut = QElapsedTimer()
         self.pending_voice = True
         self.last_voice = None
@@ -152,6 +168,36 @@ class AssistantAccess(QAbstractNativeEventFilter):
             self.receiver = QWindow()
             self.configure_keyboard(*self.keyboard_binding)
             self.configure_mouse(*self.mouse.bindings)
+            self.configure_edge(self.edge_mode)
+
+    def configure_edge(self, mode):
+        if mode != self.edge_mode:
+            self.edge_latched = True
+            self.edge_mode = mode
+        if self.receiver is None or mode == 'off':
+            self.edge_timer.stop()
+        elif not self.edge_timer.isActive():
+            self.edge_timer.start()
+
+    def check_top_edge(self):
+        point = QCursor.pos()
+        screen = QApplication.screenAt(point)
+        if screen is None or point.y() - screen.geometry().top() >= 2:
+            self.edge_latched = False
+            self.edge_origin = None
+            return
+        if self.edge_latched:
+            return
+        # A drag to snap or move a window must not arm the gesture on release.
+        if any(key_state(button) & 0x8000 for button in (1, 2, 4, 5, 6)):
+            self.edge_latched = True
+            return
+        if self.edge_origin is None or abs(point.x() - self.edge_origin) > 12:
+            self.edge_origin = point.x()
+            self.edge_hold.start()
+        elif self.edge_hold.elapsed() >= self.EDGE_HOLD_MS:
+            self.edge_latched = True
+            self.open_from_edge(shortcut=self.edge_mode == 'voice')
 
     def configure_keyboard(self, modifiers, key):
         binding = (modifiers, key)
@@ -186,6 +232,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.active = False
         self.cancel_pending()
         self.mouse_device_timer.stop()
+        self.edge_timer.stop()
         self.last_shortcut.invalidate()
         app = QApplication.instance()
         app.removeNativeEventFilter(self)
@@ -200,6 +247,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
     def cancel_pending(self):
         self.hotkey_timer.stop()
         self.mouse.configure(*self.mouse.bindings)
+        self.edge_latched = True
 
     def dispatch(self):
         voice = self.pending_voice
