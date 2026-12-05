@@ -1189,9 +1189,10 @@ try:
         assert voice.caption_pending and voice.voice_caption.text() == 'Respuesta breve.'
         wait_for_opening(lambda: not voice.caption_pending)
         assert voice.voice_caption.text() == 'Respuesta breve. Por aquí.'
-        assert voice.voice_caption.previous_words == ('Respuesta breve.', False)
         assert voice.voice_caption.reveal.state() == voice.voice_caption.reveal.State.Running
+        assert 0 < voice.voice_caption.stream_offset() <= voice.voice_caption.STREAM_OFFSET_LIMIT
         wait_for_opening(lambda: voice.voice_caption.reveal.state() == voice.voice_caption.reveal.State.Stopped)
+        assert voice.voice_caption.stream_offset() == 0
         app.processEvents()
         assert voice.geometry() == geometry and voice.shows == 1 and voice.hides == 0
 

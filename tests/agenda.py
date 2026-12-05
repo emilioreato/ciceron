@@ -79,6 +79,13 @@ with TemporaryDirectory() as directory:
                    title='Hacer una pausa', in_minutes=10)
     remaining = (store.find(store.load(), relative['id']).alarm - asked_at).total_seconds()
     assert 599 < remaining <= 661
+    before = path.read_bytes()
+    result, proposal = tool.propose({'action': 'delete', 'target': 'Hacer una pausa'},
+                                    'Borra el recordatorio de hacer una pausa')
+    assert 'Hacer una pausa' in json.loads(result)['confirmar'] and path.read_bytes() == before
+    store.save('Pausa corregida', store.find(store.load(), relative['id']).when, uid=relative['id'])
+    changed = path.read_bytes()
+    assert 'error' in json.loads(tool.confirm(proposal)) and path.read_bytes() == changed
 
     path.write_text('{dañado', encoding='utf-8')
     assert 'error' in run('Crea un recordatorio', action='create', title='No sobrescribir', when='2099-01-04T09:00')

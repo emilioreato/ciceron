@@ -353,7 +353,9 @@ with TemporaryDirectory() as temporary:
         opening = OpeningGlass(dock, module.time.monotonic() - 1, module.time.monotonic(), hover=True)
         dock.opening_glass = opening
         dock.watch_opening_deadline(opening)
-        QTest.qWait(30)
+        deadline = module.time.monotonic() + .75
+        while not capture.called and module.time.monotonic() < deadline:
+            QTest.qWait(10)
         capture.assert_called_once()
         assert dock.opening_glass is None and not dock.late_opening_frame
         assert not dock.capture_timer.isActive()

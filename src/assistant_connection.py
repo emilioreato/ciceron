@@ -174,7 +174,8 @@ class AssistantConnection(QObject):
         self.maximum = QTimer(self, interval=240_000, singleShot=True)
         self.maximum.timeout.connect(self.timeout)
 
-    def send(self, provider, question, context, history, token='', *, detailed=False, spoken=False, web=False):
+    def send(self, provider, question, context, history, token='', *, detailed=False, spoken=False, web=False,
+             voice_lookup=False):
         url = provider.validate()
         responses = bool(provider.reasoning_levels) and not spoken
         if web:
@@ -217,6 +218,12 @@ class AssistantConnection(QObject):
                 payload['instructions'] = (
                     'Usa la búsqueda para datos actuales o verificaciones cuando ayude. '
                     'Respeta si el usuario pide evitarla y no incluyas datos privados en consultas web.')
+                if web and voice_lookup:
+                    payload['max_tool_calls'] = 3
+                    payload['instructions'] += (
+                        ' La voz puede deformar nombres. Busca pistas distintivas y variantes fonéticas, '
+                        'sin exigir coincidencias literales. Si hay dos entidades, verifica el vínculo en una '
+                        'obra o fuente fiable. Da el hallazgo, la grafía correcta y la fuente, sin preámbulo.')
             if effort:
                 payload['reasoning'] = {'effort': effort}
         reply = self.network.post(request, json.dumps(payload).encode())

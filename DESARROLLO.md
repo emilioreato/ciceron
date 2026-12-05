@@ -20,6 +20,12 @@ El instalador conserva el vínculo al volver a ejecutarlo desde el repositorio. 
 
 Las verificaciones normales se hacen desde el código. Si el usuario pide un paquete autocontenido de una revisión concreta, prepara una copia aislada y ejecuta allí `scripts\Crear EXE.bat`. Los resultados son `internos\Ciceron\Ciceron.exe`, `internos\Ciceron\_internal\` y `internos\CiceronHost.exe`. Cuando se autorice instalar ese paquete, ejecuta `Instalar.bat -Empaquetado`.
 
+### Verificar una entrega
+
+1. Identifica el commit de la entrega y comprueba el entorno con `scripts\preparar.bat --comprobar`. Ejecuta `scripts\Probar.ps1 -Graficos -Instalacion` en Windows. Para probar con otro entorno usa `-Interpreter` y verifica que sus versiones coincidan con `requirements-runtime.txt`. Registra la versión de Python, los fallos y los resultados de las repeticiones. Mantén las pruebas de instalación en sus perfiles temporales.
+2. Prueba la distribución elegida en un perfil Windows de destino sin datos previos. Comprueba arranque desde Inicio, actualización con datos, recuperación y desinstalación. Si incluye el navegador, carga la extensión en un perfil de prueba y verifica que se comunica con el puente nativo. Si incluye el asistente, verifica una conversación con micrófono real y un aviso de Agenda tras reanudar Windows.
+3. Antes de compartir, revisa el contenido de la distribución y calcula su SHA-256. Entrega la huella junto con la revisión de origen y las instrucciones de instalación. Excluye perfiles, credenciales, respaldos personales y entornos de desarrollo.
+
 ## Mover la carpeta y reparar la integración
 
 1. Cierra Cicerón y las miniapps. Mueve la carpeta `Aplicacion\` completa y ejecuta `Reparar integracion.bat` desde la nueva ubicación, o usa **Estado → Reparar integración** en la versión instalada.

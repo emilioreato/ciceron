@@ -308,6 +308,7 @@ class QuickAssistant(GlassDialog):
         self.realtime.listening.connect(self.started_listening)
         self.realtime.speech_started.connect(self.new_spoken_turn)
         self.realtime.turn_cancelled.connect(self.realtime_cancelled_turn)
+        self.realtime.turn_notice.connect(self.set_status)
         self.realtime.conversation_idle.connect(self.dismiss_idle_voice)
         self.voice.listening.connect(self.started_listening)
         self.realtime.transcribing.connect(self.waiting_for_voice)
@@ -945,7 +946,7 @@ class QuickAssistant(GlassDialog):
             if self.operation is Operation.CAPTURE_PAUSED or self.playback_paused:
                 line = 'En pausa'
             elif listening:
-                line = 'Escuchando…'
+                line = self.status.text() or 'Escuchando…'
             elif self.operation is Operation.OPENING:
                 # Leave the strip quiet until the microphone confirms the first audio.
                 line = ''
@@ -1035,7 +1036,8 @@ class QuickAssistant(GlassDialog):
                                              copied_text='', include_files=False)
                 self.voice_request_id = request.id
                 self.realtime.start(token, request.history, self.connections.realtime_voice, files=self.session.files,
-                                    conversation=self.continuous_voice, reasoning=self.connections.realtime_reasoning)
+                                    conversation=self.continuous_voice, reasoning=self.connections.realtime_reasoning,
+                                    model=self.connections.realtime_model)
             except (OSError, ValueError) as error:
                 self.session.cancel(self.voice_request_id)
                 self.voice_request_id = None

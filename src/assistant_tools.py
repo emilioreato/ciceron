@@ -2,7 +2,7 @@
 import json
 import re
 
-from assistant_context import CONTEXT_LIMIT, context_for, direct_request, voice_source_requested
+from assistant_context import CONTEXT_LIMIT, context_for, direct_request, fold_text, voice_source_requested
 
 VOICE_CONTEXT_LIMIT = 3000
 
@@ -11,6 +11,34 @@ def asks_for_web(question):
     return bool(re.match(r'(?:(?:por favor|che) )?(?:(?:podes|puedes|podrias) )?'
                          r'(?:busca(?:r|me)?|investiga|verifica|consulta) en (?:internet|la web|linea|google)\b|'
                          r'(?:please )?(?:search|look it up) (?:the web|online)\b', direct_request(question)))
+
+
+def rejects_web(question):
+    return bool(re.search(
+        r'\b(?:sin (?:usar |buscar en )?|no (?:uses|busques en|consultes) )(?:internet|la web|google)\b'
+        r'|\b(?:do not|don.t) (?:use|search|browse) (?:the web|online|the internet)\b',
+        fold_text(question)))
+
+
+def contextual_web_question(question, names, previous_questions):
+    """Include only public names the user actually said, never prior replies."""
+    if not isinstance(names, list) or len(names) > 2:
+        return question
+    heard = [tuple(re.findall(r"[^\W\d_]+", fold_text(text))) for text in previous_questions
+             if not voice_source_requested(text) and not rejects_web(text)]
+    current = fold_text(question)
+    extra = []
+    for name in names:
+        if not isinstance(name, str) or len(name) > 60 or not re.fullmatch(r"[^\W\d_]+(?:[ '\-][^\W\d_]+){1,6}", name):
+            continue
+        words = tuple(re.findall(r"[^\W\d_]+", fold_text(name)))
+        if fold_text(name) in current:
+            continue
+        if any(words == turn[i:i + len(words)] for turn in heard for i in range(len(turn) - len(words) + 1)):
+            extra.append(name)
+    if extra:
+        return question + '\nNombres mencionados por el usuario: ' + ', '.join(dict.fromkeys(extra))
+    return question
 
 
 def bounded_copied_text(read_clipboard, limit=CONTEXT_LIMIT):

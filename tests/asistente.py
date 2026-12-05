@@ -331,6 +331,7 @@ def check_connection_setup(quick, directory):
     dialog = ConnectionSetup(quick, settings_path, legacy)
     dialog.economical_button.click()
     assert dialog.text_setup.route() == Provider.preset('openai')
+    dialog.realtime_model.setCurrentIndex(dialog.realtime_model.findData('gpt-realtime-2.1-mini'))
     reasoning = dialog.text_setup.reasoning
     reasoning.setCurrentIndex(reasoning.findData('low'))
     assert dialog.text_setup.route() == Provider.preset('openai', reasoning='low')
@@ -345,6 +346,7 @@ def check_connection_setup(quick, directory):
     assert dialog.changed_keys == {'anthropic', 'openai', 'xai'}, dialog.error.text()
     assert 'clave-de-prueba' not in settings_path.read_text(encoding='utf-8')
     saved = AssistantSettings.load(settings_path)
+    assert saved.realtime_model == 'gpt-realtime-2.1-mini'
     assert saved.text == Provider.preset('anthropic')
     assert saved.dictate == AudioRoute('openai') and saved.read == AudioRoute('xai')
     assert saved.token('openai') == 'clave-de-prueba-openai'
@@ -654,7 +656,7 @@ def check_realtime(quick, center):
     from assistant_realtime import ConversationProtocol, FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
     from assistant_realtime import CONVERSATION_IDLE_SECONDS, ConversationNoiseGate
     from assistant_realtime import PLAYOUT_BLOCK_BYTES, PLAYOUT_BYTES_PER_MS, visible_transcript_for
-    from assistant_realtime import MAX_PENDING_AUDIO_PACKETS
+    from assistant_realtime import MAX_PENDING_AUDIO_PACKETS, TRANSCRIPT_SECONDS, WEB_TOOL
     from assistant_settings import AssistantSettings
     from assistant_tools import AssistantTools
     from agenda_tool import NAME as REMINDER_TOOL
@@ -696,6 +698,48 @@ def check_realtime(quick, center):
     phrase_onset = soft * 3 + silence + soft * 3
     assert ConversationNoiseGate().feed(phrase_onset, playing=False)[0] == phrase_onset
 
+    duplex = RealtimeVoice(quick, lambda: '')
+    duplex.worker = Mock(commands=SimpleQueue(), cancelled=Event())
+    duplex.microphone = Mock()
+    duplex.speaker = Mock(buffers=True, played_bytes=0, advance=Mock(return_value=0))
+    duplex.conversation = duplex.output_started = True
+    duplex.noise_gate = ConversationNoiseGate()
+    duplex.response_audio_start = 0
+    output = duplex.speaker
+    with patch('assistant_realtime.monotonic', return_value=100) as clock:
+        duplex.microphone.read_pcm.return_value = loud + silence * 2
+        duplex.tick()
+        output.set_paused.assert_not_called()
+        quiet_voice = b'\xb4\x00' * (FRAME_BYTES // 2)
+        duplex.microphone.read_pcm.return_value = quiet_voice * 9
+        duplex.tick()
+        output.set_paused.assert_called_once_with(True)
+        assert duplex.overlap_muted_until == 100.5 and not duplex.playback_paused
+        assert [duplex.worker.commands.get_nowait() for _ in range(2)] == [
+            ('audio', silence * 3), ('audio', quiet_voice * 9)]
+        clock.return_value = 100.51
+        duplex.microphone.read_pcm.return_value = silence * 30
+        duplex.tick()
+        output.set_paused.assert_called_with(False)
+        assert duplex.output_started and not output.close.called
+        clock.return_value = 101
+        duplex.microphone.read_pcm.return_value = soft * 9
+        duplex.tick()
+        output.set_paused.assert_called_with(True)
+        clock.return_value = 101.18
+        duplex.microphone.read_pcm.return_value = soft * 9
+        duplex.tick()
+        assert duplex.overlap_muted_until > 106
+        clock.return_value = 101.6
+        duplex.microphone.read_pcm.return_value = b''
+        duplex.tick()
+        output.set_paused.assert_called_with(True)
+        duplex.handle(duplex.generation, 'speech_started', ('repregunta', ('audio-anterior', 0)))
+        output.close.assert_called_once()
+        assert duplex.speaker is None and duplex.microphone is not None
+        assert duplex.overlap_muted_until is None and not duplex.playback_paused
+    duplex.stop()
+
     read_clipboard = Mock(return_value='El código es Lima.')
     tools = AssistantTools(read_clipboard)
     phone = Mock()
@@ -703,8 +747,10 @@ def check_realtime(quick, center):
     protocol = VoiceProtocol(phone, (), lambda name, data: events.append((name, data)))
     config = json.loads(phone.send.call_args.args[0])['session']
     assert config['audio']['output']['speed'] == 1.0 and config['max_output_tokens'] == 1536
-    assert config['reasoning']['effort'] == 'low' and 'asistente general' in config['instructions']
-    assert 'Traduce solo' in config['instructions'] and 'No inventes' in config['instructions']
+    assert config['truncation'] == {
+        'type': 'retention_ratio', 'retention_ratio': .8, 'token_limits': {'post_instructions': 8000}}
+    assert config['reasoning']['effort'] == 'medium' and 'asistente de Cicerón' in config['instructions']
+    assert 'Traduce solo' in config['instructions'] and 'déjame pensar' in config['instructions']
     assert config['audio']['input']['transcription']['languages'] == ['es', 'en']
     assert config['audio']['input']['turn_detection'] is None
     protocol.append(b'\x11\x00' * 4800)
@@ -715,17 +761,19 @@ def check_realtime(quick, center):
     protocol.commit()
 
     def receive(kind, **fields):
+        if kind == 'response.created':
+            fields['response'].setdefault('metadata', {'ciceron_turn': protocol.response_tag})
         return protocol.read(json.dumps({'type': kind, **fields}))
 
     receive('input_audio_buffer.committed', item_id='input')
-    receive('response.done', response={'status': 'completed', 'output': [
-        {'type': 'function_call', 'call_id': 'call', 'name': tools.clipboard, 'arguments': ''},
-    ]})
     assert not events
     receive('conversation.item.input_audio_transcription.completed', item_id='otro', transcript='Lee el portapapeles')
     assert not events
     phrase = 'No leas el portapapeles.'
     receive('conversation.item.input_audio_transcription.completed', item_id='input', transcript=phrase)
+    receive('response.done', response={'status': 'completed', 'output': [
+        {'type': 'function_call', 'call_id': 'call', 'name': tools.clipboard, 'arguments': ''},
+    ]})
     assert events == [('question', phrase), ('tool', (tools.clipboard, {}, phrase))]
     result, context = tools.run(*events[-1][1])
     assert 'error' in json.loads(result) and not context
@@ -734,7 +782,7 @@ def check_realtime(quick, center):
     assert json.loads(result)['texto_copiado'] == context == 'El código es Lima.'
     protocol.tool_output(result, context)
     second_request = json.loads(phone.send.call_args.args[0])
-    assert second_request == {'type': 'response.create', 'response': {'tool_choice': 'none'}}
+    assert second_request['type'] == 'response.create' and second_request['response']['tool_choice'] == 'none'
     audio = b'\x10\x00' * 80
     receive('response.output_audio.delta', delta=b64encode(audio).decode('ascii'))
     receive('response.output_audio_transcript.delta', delta='Lima.')
@@ -743,7 +791,10 @@ def check_realtime(quick, center):
     phone.send.reset_mock()
     protocol.cancel()
     phone.send.assert_not_called()
+    protocol = VoiceProtocol(phone, (), lambda *_: None)
     protocol.commit()
+    receive('input_audio_buffer.committed', item_id='segundo')
+    receive('conversation.item.input_audio_transcription.completed', item_id='segundo', transcript='Otra pregunta')
     protocol.cancel()
     assert json.loads(phone.send.call_args.args[0]) == {'type': 'response.cancel'}
 
@@ -763,8 +814,8 @@ def check_realtime(quick, center):
     events.clear()
     protocol = ConversationProtocol(phone, (), lambda name, data: events.append((name, data)), 'cedar')
     vad = json.loads(phone.send.call_args.args[0])['session']['audio']['input']['turn_detection']
-    assert vad == {'type': 'server_vad', 'threshold': 0.5, 'prefix_padding_ms': 300,
-                   'silence_duration_ms': 1500, 'create_response': True, 'interrupt_response': True}
+    assert vad == {'type': 'semantic_vad', 'eagerness': 'medium',
+                   'create_response': False, 'interrupt_response': False}
     enabled = Mock()
     ConversationProtocol(enabled, (), Mock(), 'cedar', agenda=True, reasoning='medium')
     configured = json.loads(enabled.send.call_args.args[0])['session']
@@ -774,27 +825,67 @@ def check_realtime(quick, center):
     receive('input_audio_buffer.speech_started', item_id='primero')
     receive('conversation.item.input_audio_transcription.delta', item_id='primero', delta='Y, eh...')
     phone.send.assert_not_called()
-    receive('conversation.item.input_audio_transcription.failed', item_id='primero')
-    assert events[-1] == ('question_preview', '') and not protocol.preview
     receive('input_audio_buffer.committed', item_id='primero')
+    receive('conversation.item.input_audio_transcription.failed', item_id='primero')
+    assert ('question_preview', '') in events and not protocol.preview
+    assert events[-1][0] == 'turn_notice' and not protocol.committed
+    receive('input_audio_buffer.speech_started', item_id='primero')
+    receive('input_audio_buffer.committed', item_id='primero')
+    phone.send.reset_mock()
+    receive('response.created', response={'id': 'prematura', 'metadata': {}})
+    receive('conversation.item.input_audio_transcription.completed', item_id='otro', transcript='feng shui')
+    phone.send.assert_not_called()
+    receive('conversation.item.input_audio_transcription.completed', item_id='primero',
+            transcript='¿A qué se dedicaba Stefan Zweig?')
+    sent = [json.loads(call.args[0]) for call in phone.send.call_args_list]
+    assert [event['type'] for event in sent] == [
+        'conversation.item.delete', 'conversation.item.create', 'response.create']
+    assert sent[0]['item_id'] == 'primero'
+    assert sent[1]['item']['content'] == [{'type': 'input_text', 'text': '¿A qué se dedicaba Stefan Zweig?'}]
+    assert protocol.response_id is None
     receive('response.created', response={'id': 'respuesta-vieja'})
     chunk = b64encode(audio).decode('ascii')
     receive('response.output_audio.delta', response_id='respuesta-vieja', item_id='audio-viejo', delta=chunk)
+    receive('response.output_audio_transcript.delta', response_id='respuesta-vieja',
+            delta='Stefan Zweig fue un escritor austríaco. Escribió biografías y ensayos.')
+    count = len(events)
+    phone.send.reset_mock()
+    receive('input_audio_buffer.speech_started', item_id='eco')
+    receive('input_audio_buffer.committed', item_id='eco')
+    receive('conversation.item.input_audio_transcription.completed', item_id='eco',
+            transcript='Escribió biografías y ensayos.')
+    assert events[count:] == [('overlap_ignored', None)] and protocol.response_id == 'respuesta-vieja'
+    assert [json.loads(call.args[0]) for call in phone.send.call_args_list] == [
+        {'type': 'conversation.item.delete', 'item_id': 'eco'}]
+    receive('input_audio_buffer.speech_started', item_id='ruido')
+    receive('input_audio_buffer.committed', item_id='ruido')
+    receive('conversation.item.input_audio_transcription.failed', item_id='ruido')
+    assert events[count:] == [('overlap_ignored', None)] * 2 and protocol.response_id == 'respuesta-vieja'
+    count = len(events)
     receive('input_audio_buffer.speech_started', item_id='segundo')
-    assert events[-1] == ('speech_started', ('segundo', ('audio-viejo', 0)))
+    assert len(events) == count
+    receive('input_audio_buffer.committed', item_id='segundo')
+    receive('conversation.item.input_audio_transcription.completed', item_id='segundo', transcript='Otra pregunta')
+    assert events[-3:] == [
+        ('speech_started', ('segundo', ('audio-viejo', 0))), ('speech_ended', None), ('question', 'Otra pregunta')]
+    assert protocol.awaiting_playback and not protocol.response_pending
     count = len(events)
     receive('response.output_audio.delta', response_id='respuesta-vieja', item_id='audio-viejo', delta=chunk)
     receive('response.done', response={'id': 'respuesta-vieja', 'status': 'cancelled'})
     assert len(events) == count
-    protocol.truncate(('audio-viejo', 0), 4800)
-    assert json.loads(phone.send.call_args.args[0])['audio_end_ms'] == 100
-    receive('input_audio_buffer.committed', item_id='segundo')
+    phone.send.reset_mock()
+    protocol.acknowledge_interrupt('segundo', 4800, 'Stefan Zweig fue un escritor austríaco.')
+    sent = [json.loads(call.args[0]) for call in phone.send.call_args_list]
+    assert sent[0]['type'] == 'conversation.item.truncate' and sent[0]['audio_end_ms'] == 100
+    assert sent[1]['item']['content'] == [{'type': 'output_text', 'text': 'Stefan Zweig fue un escritor austríaco.'}]
+    assert sent[-1]['type'] == 'response.create'
     receive('response.created', response={'id': 'respuesta-activa'})
     receive('response.done', response={'id': 'respuesta-activa', 'status': 'cancelled'})
     protocol.check_cancelled_response(protocol.cancelled_at + .1)
     receive('input_audio_buffer.speech_started', item_id='tercero')
     protocol.check_cancelled_response(monotonic() + 1)
     receive('input_audio_buffer.committed', item_id='tercero')
+    receive('conversation.item.input_audio_transcription.completed', item_id='tercero', transcript='Pregunta')
     receive('response.created', response={'id': 'cancelada-sin-voz'})
     receive('response.done', response={'id': 'cancelada-sin-voz', 'status': 'cancelled'})
     protocol.check_cancelled_response(protocol.cancelled_at + 1)
@@ -805,18 +896,107 @@ def check_realtime(quick, center):
     assert len(events) == count
     receive('input_audio_buffer.speech_started', item_id='cuarto')
     receive('input_audio_buffer.committed', item_id='cuarto')
-    receive('response.created', response={'id': 'siguiente'})
     receive('conversation.item.input_audio_transcription.completed', item_id='cuarto', transcript='Sigo hablando')
+    receive('response.created', response={'id': 'siguiente'})
     receive('response.output_audio.delta', response_id='siguiente', item_id='audio', delta=chunk)
     receive('response.output_audio_transcript.done', response_id='siguiente', transcript='Te escucho.')
     result = receive('response.done', response={'id': 'siguiente', 'status': 'completed', 'output': []})
     assert result.question == 'Sigo hablando' and result.answer == 'Te escucho.'
+    protocol.playback_finished('cuarto')
     receive('input_audio_buffer.speech_started', item_id='quinto')
     receive('input_audio_buffer.committed', item_id='quinto')
-    receive('response.created', response={'id': 'sin-audio'})
     receive('conversation.item.input_audio_transcription.completed', item_id='quinto', transcript='¿Me oyes?')
+    receive('response.created', response={'id': 'sin-audio'})
     receive('response.done', response={'id': 'sin-audio', 'status': 'completed', 'output': []})
-    assert events[-1] == ('turn_cancelled', None) and protocol.committed_at is None
+    assert events[-2] == ('turn_cancelled', None) and protocol.committed_at is None
+    receive('input_audio_buffer.speech_started', item_id='timeout')
+    receive('input_audio_buffer.committed', item_id='timeout')
+    protocol.check_deadline(protocol.committed_at + TRANSCRIPT_SECONDS + 1)
+    assert events[-1][0] == 'turn_notice' and protocol.committed_at is None
+    receive('input_audio_buffer.speech_started', item_id='busqueda')
+    receive('input_audio_buffer.committed', item_id='busqueda')
+    receive('conversation.item.input_audio_transcription.completed', item_id='busqueda',
+            transcript='Busca en internet a qué se dedicaba Stefan Zweig.')
+    assert json.loads(phone.send.call_args.args[0])['response']['tool_choice'] == {
+        'type': 'function', 'name': WEB_TOOL}
+
+    phone = Mock()
+    events.clear()
+    protocol = ConversationProtocol(phone, (), lambda name, data: events.append((name, data)), 'cedar')
+    phone.send.reset_mock()
+    receive('input_audio_buffer.speech_started', item_id='fragmento')
+    receive('input_audio_buffer.committed', item_id='fragmento')
+    receive('conversation.item.input_audio_transcription.completed', item_id='fragmento',
+            transcript='Leo, ¿me podrías decir cómo era el método de?')
+    assert not protocol.response_pending and protocol.fragment_due is not None
+    phone.send.assert_not_called()
+    receive('input_audio_buffer.speech_started', item_id='continuacion')
+    receive('input_audio_buffer.committed', item_id='continuacion')
+    receive('conversation.item.input_audio_transcription.completed', item_id='continuacion',
+            transcript='De ideación de Nikola Tesla.')
+    assert events[-1] == ('question', 'Leo, ¿me podrías decir cómo era el método de ideación de Nikola Tesla.')
+    assert protocol.response_pending
+    assert sum(json.loads(call.args[0])['type'] == 'response.create' for call in phone.send.call_args_list) == 1
+    receive('response.created', response={'id': 'respuesta-tesla'})
+    receive('response.output_audio.delta', response_id='respuesta-tesla', item_id='audio-tesla', delta=chunk)
+    receive('response.output_audio_transcript.done', response_id='respuesta-tesla',
+            transcript='Tesla probaba sus máquinas mentalmente.')
+    receive('response.done', response={'id': 'respuesta-tesla', 'status': 'completed', 'output': []})
+    protocol.playback_finished('continuacion')
+    phone.send.reset_mock()
+    receive('input_audio_buffer.speech_started', item_id='asentimiento')
+    receive('input_audio_buffer.committed', item_id='asentimiento')
+    receive('conversation.item.input_audio_transcription.completed', item_id='asentimiento', transcript='Yeah.')
+    assert [json.loads(call.args[0]) for call in phone.send.call_args_list] == [
+        {'type': 'conversation.item.delete', 'item_id': 'asentimiento'}]
+    receive('input_audio_buffer.speech_started', item_id='sin-continuacion')
+    receive('input_audio_buffer.committed', item_id='sin-continuacion')
+    receive('conversation.item.input_audio_transcription.completed', item_id='sin-continuacion',
+            transcript='Quería preguntarte por el método de')
+    protocol.check_deadline(protocol.fragment_due + .001)
+    assert events[-1] == ('question', 'Quería preguntarte por el método de') and protocol.response_pending
+    protocol.last_reply = '¿Te referías al método de Tesla?'
+    receive('input_audio_buffer.speech_started', item_id='confirmacion')
+    receive('input_audio_buffer.committed', item_id='confirmacion')
+    receive('conversation.item.input_audio_transcription.completed', item_id='confirmacion', transcript='Yeah.')
+    assert events[-1] == ('question', 'Yeah.') and protocol.response_pending
+    receive('input_audio_buffer.speech_started', item_id='agenda-confirmada')
+    receive('input_audio_buffer.committed', item_id='agenda-confirmada')
+    protocol.agenda_confirmation_ready = True
+    receive('conversation.item.input_audio_transcription.completed', item_id='agenda-confirmada', transcript='Sí.')
+    assert json.loads(phone.send.call_args.args[0])['response']['tool_choice'] == {
+        'type': 'function', 'name': REMINDER_TOOL}
+
+    lookup = RealtimeVoice(quick, lambda: 'Privado')
+    lookup.worker = Mock(commands=SimpleQueue(), cancelled=Event())
+    lookup.conversation = True
+    lookup.web_token, lookup.input_item = 'prueba', 'busqueda'
+    phrase = 'Busca en internet a qué se dedicaba Stefan Zweig.'
+    with patch.object(lookup.web, 'send') as send_web:
+        lookup.request_tool(lookup.generation, (WEB_TOOL, {}, phrase))
+        assert send_web.call_args.args[0] == Provider.preset('openai', reasoning='high')
+        assert send_web.call_args.args[1:] == (phrase, '', (), 'prueba')
+        assert send_web.call_args.kwargs == {'web': True, 'voice_lookup': True}
+        lookup.finish_web('Fue escritor.')
+        command, (item, output, context) = lookup.worker.commands.get_nowait()
+        assert (command, item, json.loads(output), context) == (
+            'scoped_tool', 'busqueda', {'resultado_web': 'Fue escritor.'}, '')
+        lookup.request_tool(lookup.generation, (WEB_TOOL, {}, 'No busques en internet a Zweig.'))
+        assert send_web.call_count == 1
+        assert 'error' in json.loads(lookup.worker.commands.get_nowait()[1][1])
+        lookup.handle(lookup.generation, 'question', 'No es Stan Sway, es Stefan Zweig.')
+        lookup.request_tool(lookup.generation, (WEB_TOOL, {
+            'nombres': ['Stefan Zweig', 'Dato privado imaginado'],
+        }, '¿Qué opinaba él sobre Vasco Núñez de Balboa?'))
+        assert send_web.call_args.args[1] == (
+            '¿Qué opinaba él sobre Vasco Núñez de Balboa?\nNombres mencionados por el usuario: Stefan Zweig')
+        lookup.finish_web('Una fuente.')
+        assert lookup.worker.commands.get_nowait()[0] == 'scoped_tool'
+        lookup.request_tool(lookup.generation, (WEB_TOOL, {}, phrase))
+        lookup.interrupt_output(None)
+        lookup.finish_web('Resultado tardío.')
+        assert lookup.worker.commands.empty()
+    lookup.stop()
 
     runner = VoiceWorker.__new__(VoiceWorker)
     runner.commands = SimpleQueue()
@@ -829,6 +1009,11 @@ def check_realtime(quick, center):
     def receive_until_stopped(*, timeout):
         if stopped_socket.recv.call_count == 1:
             return '{"type":"session.updated"}'
+        if stopped_socket.recv.call_count == 2:
+            return '{"type":"input_audio_buffer.committed","item_id":"i"}'
+        if stopped_socket.recv.call_count == 3:
+            return ('{"type":"conversation.item.input_audio_transcription.completed",'
+                    '"item_id":"i","transcript":"Hola."}')
         runner.cancelled.set()
         raise TimeoutError
 
@@ -874,9 +1059,9 @@ def check_realtime(quick, center):
     quick.apply_connections(AssistantSettings(text=provider, realtime=True), set())
     quick.populate_reasoning_menu()
     voice_efforts = {action.text(): action for action in quick.voice_reasoning_menu.actions()}
-    assert voice_efforts['Bajo'].isChecked()
-    voice_efforts['Medio'].trigger()
-    assert AssistantSettings.load(quick.config_path).realtime_reasoning == 'medium'
+    assert voice_efforts['Medio'].isChecked()
+    voice_efforts['Alto'].trigger()
+    assert AssistantSettings.load(quick.config_path).realtime_reasoning == 'high'
     quick.question.clear()
     quick.hide()
     worker = Mock(commands=SimpleQueue())
@@ -1081,8 +1266,36 @@ def check_realtime(quick, center):
             'action': 'create', 'title': 'Llamar a Marta', 'when': '2099-12-01T10:00',
         }, 'Recuérdame llamar a Marta el primero de diciembre a las diez'))
         item, output, context = voice.worker.commands.get_nowait()[1]
-        assert item == 'recordatorio' and not context and 'Recordatorio guardado' in output
+        assert item == 'recordatorio' and not context and 'confirmar' in json.loads(output)
+        assert not any(reminder.title == 'Llamar a Marta' for reminder in center.reminders.load())
+        voice.handle(generation, 'speech_started', ('confirmacion-prematura', None))
+        voice.handle(generation, 'question', 'Sí.')
+        voice.handle(generation, 'tool', (REMINDER_TOOL, {}, 'Sí.'))
+        assert 'error' in json.loads(voice.worker.commands.get_nowait()[1][1])
+        assert not any(reminder.title == 'Llamar a Marta' for reminder in center.reminders.load())
+        voice.handle(generation, 'turn_cancelled', None)
+        quick.question.clear()
+        voice.handle(generation, 'speech_started', ('propuesta', None))
+        voice.handle(generation, 'tool', (REMINDER_TOOL, {
+            'action': 'create', 'title': 'Llamar a Marta', 'when': '2099-12-01T10:00',
+        }, 'Recuérdame llamar a Marta el primero de diciembre a las diez'))
+        proposal = json.loads(voice.worker.commands.get_nowait()[1][1])['confirmar']
+        voice.handle(generation, 'audio', audio)
+        speaker.return_value.buffers = ()
+        voice.handle(generation, 'result', VoiceExchange('Llamar a Marta', proposal, '', 100))
+        voice.finish_played_response()
+        assert voice.agenda_ready and voice.worker.commands.get_nowait() == ('played', ('propuesta', True))
+        voice.handle(generation, 'speech_started', ('confirmacion', None))
+        voice.handle(generation, 'question', 'Sí.')
+        voice.handle(generation, 'tool', (REMINDER_TOOL, {
+            'action': 'create', 'title': 'Otro título', 'when': '2099-12-05T13:00',
+        }, 'Sí.'))
+        assert 'Recordatorio guardado' in voice.worker.commands.get_nowait()[1][1]
         assert center.reminders.load()[0].title == 'Llamar a Marta'
+        voice.handle(generation, 'audio', audio)
+        voice.handle(generation, 'result', VoiceExchange('Sí.', 'Guardado.', '', 100))
+        voice.finish_played_response()
+        assert voice.worker.commands.get_nowait() == ('played', ('confirmacion', False))
         voice.handle(generation, 'speech_started', ('uno', None))
         voice.handle(generation, 'speech_ended', None)
         voice.handle(generation, 'question', 'Te voy a interrumpir')
@@ -1148,7 +1361,7 @@ def check_realtime(quick, center):
 
         center.open_assistant_hotkey(shortcut=True)
         assert quick.chat_id == chat_id and start_worker.call_args.args[1] == history
-        assert start_worker.call_args.kwargs['reasoning'] == 'medium'
+        assert start_worker.call_args.kwargs['reasoning'] == 'high'
         voice.tick()
         assert voice.busy and voice.conversation
         quick.press_voice()
@@ -2396,9 +2609,14 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     assert caption.text() == 'dije cinco cosas y va de a'
     caption.show_line('inicio MMMMM MMMMM MMMMM', streaming=True)
     image = caption_pixels()
-    peaks = [(x, peak([x])) for x in range(image.width()) if peak([x]) > 75]
-    assert peaks and peaks[0][1] < 205 and peaks[-1][1] < 215
-    assert max(alpha for _, alpha in peaks) > 245
+    line, cropped = caption.visible_words(metrics, caption.STREAM_WIDTH)
+    assert cropped
+    caption.show_line(line, streaming=True)
+    solid = caption_pixels()
+    center_x = image.width() // 2
+    assert image.copy(center_x, 0, image.width() - center_x, image.height()) == solid.copy(
+        center_x, 0, solid.width() - center_x, solid.height())
+    assert image.copy(0, 0, center_x, image.height()) != solid.copy(0, 0, center_x, solid.height())
     quick.question.clear()
     QApplication.processEvents()
     editor = quick.question

@@ -92,6 +92,8 @@ class CaptionText(QLabel):
     LIGHT_INK = '#18212b'
     EDGE_MARGIN = 14
     FADE_WIDTH = 30
+    STREAM_FADE_WIDTH = 8
+    STREAM_OFFSET_LIMIT = 4.0
     TEXT_LIFT = 9
     STREAM_WIDTH = 154
     STREAM_WORDS = 3
@@ -104,10 +106,9 @@ class CaptionText(QLabel):
         self.listening = False
         self.motion = True
         self.close_offset = 0
-        self.previous_words = None
         self.glyph_images = {}
         self.light_backdrop = False
-        self.reveal = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=125,
+        self.reveal = QVariantAnimation(self, startValue=0.0, endValue=0.0, duration=110,
                                         easingCurve=QEasingCurve.Type.OutCubic)
         self.reveal.valueChanged.connect(lambda _: self.update())
         self.listening_intro = QSequentialAnimationGroup(self)
@@ -144,20 +145,31 @@ class CaptionText(QLabel):
         metrics = QFontMetricsF(self.font())
         width = min(self.STREAM_WIDTH, self.width() - 2 * self.EDGE_MARGIN)
         previous = self.visible_words(metrics, width) if self.streaming else None
+        offset = self.stream_offset()
+        extended = text.startswith(self.text())
         self.keep_start = keep_start
         self.streaming = streaming
         self.setText(text)
         if streaming and previous is not None:
             current = self.visible_words(metrics, width)
-            if previous != current:
-                self.previous_words = previous
+            if previous[0] != current[0]:
                 self.reveal.stop()
-                if self.motion and self.isVisible():
+                if extended and self.motion and self.isVisible():
+                    # Keep one readable line. Retarget from its current position
+                    # and ease toward the center as the visible words change.
+                    old_text, new_text = previous[0], current[0]
+                    shift = (metrics.horizontalAdvance(new_text) - metrics.horizontalAdvance(old_text)) / 2
+                    if not new_text.startswith(old_text):
+                        shift = self.STREAM_OFFSET_LIMIT
+                    start = max(-self.STREAM_OFFSET_LIMIT, min(self.STREAM_OFFSET_LIMIT, offset + shift))
+                    self.reveal.setStartValue(start)
                     self.reveal.start()
         else:
             self.reveal.stop()
-            self.previous_words = None
         self.update()
+
+    def stream_offset(self):
+        return self.reveal.currentValue() if self.reveal.state() != QVariantAnimation.State.Stopped else 0.0
 
     def start_listening_intro(self):
         if (self.listening and self.motion and self.isVisible()
@@ -200,14 +212,7 @@ class CaptionText(QLabel):
                        else self.listening_fade.currentValue())
             painter.setOpacity(opacity)
         images = {}
-        if self.reveal.state() != QVariantAnimation.State.Stopped and self.previous_words is not None:
-            progress = self.reveal.currentValue()
-            painter.setOpacity(1.0 - progress)
-            painter.drawPixmap(QPointF(-6 * progress, 0), self.glyph_image(self.previous_words, font, metrics, images))
-            painter.setOpacity(progress)
-            painter.drawPixmap(QPointF(6 * (1.0 - progress), 0), self.glyph_image(current, font, metrics, images))
-        else:
-            painter.drawPixmap(0, 0, self.glyph_image(current, font, metrics, images))
+        painter.drawPixmap(QPointF(self.stream_offset(), 0), self.glyph_image(current, font, metrics, images))
         self.glyph_images = images
 
     def glyph_image(self, words, font, metrics, images):
@@ -227,14 +232,13 @@ class CaptionText(QLabel):
         ink.setFont(font)
         ink.setPen(QColor(self.LIGHT_INK if self.light_backdrop else self.INK))
         ink.drawText(QPointF(x, baseline), text)
-        if bounds.width() > 0 and text != '…' and (cropped or (self.streaming and ' ' in text)):
+        if bounds.width() > 0 and text != '…' and cropped:
             edge = QLinearGradient(x + bounds.left(), 0, x + bounds.right(), 0)
             if self.streaming:
-                feather = min(12 / bounds.width(), .18)
-                edge.setColorAt(0, QColor(0, 0, 0, 145 if cropped else 195))
+                feather = min(self.STREAM_FADE_WIDTH / bounds.width(), .16)
+                edge.setColorAt(0, QColor(0, 0, 0, 185))
                 edge.setColorAt(feather, Qt.GlobalColor.black)
-                edge.setColorAt(1 - feather, Qt.GlobalColor.black)
-                edge.setColorAt(1, QColor(0, 0, 0, 180))
+                edge.setColorAt(1, Qt.GlobalColor.black)
             else:
                 feather = min(self.FADE_WIDTH / bounds.width(), .5)
                 edge.setColorAt(1 if self.keep_start else 0, Qt.GlobalColor.transparent)
@@ -250,7 +254,6 @@ class CaptionText(QLabel):
         self.reveal.stop()
         self.listening_intro.stop()
         self.listening_intro.setCurrentTime(0)
-        self.previous_words = None
         self.glyph_images.clear()
         super().hideEvent(event)
 

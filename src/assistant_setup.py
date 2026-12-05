@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from assistant_audio import AudioConnection, CaptureWorker, Microphone, SAMPLE_RATE, audio_level, audio_token, pcm_wave
 from assistant_connection import ANTHROPIC, PROTOCOL, TEXT_PRESETS, AssistantConnection, Provider
-from assistant_settings import (AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_REASONING_LEVELS, REALTIME_VOICES,
+from assistant_settings import (AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_MODELS, REALTIME_REASONING_LEVELS, REALTIME_VOICES,
                                 REASONING_LABELS, AssistantSettings, AudioRoute)
 from assistant_voice import AssistantVoice
 
@@ -199,6 +199,11 @@ class ConnectionSetup(QDialog):
             self.realtime_voice.addItem(voice.capitalize(), voice)
         self.realtime_voice.setCurrentIndex(self.realtime_voice.findData(settings.realtime_voice))
         self.dictate_setup.layout().addRow('Voz de conversación', self.realtime_voice)
+        self.realtime_model = QComboBox()
+        self.realtime_model.addItem('Realtime 2.1 (completo)', REALTIME_MODELS[0])
+        self.realtime_model.addItem('Realtime 2.1 Mini (económico)', REALTIME_MODELS[1])
+        self.realtime_model.setCurrentIndex(self.realtime_model.findData(settings.realtime_model))
+        self.dictate_setup.layout().addRow('Modelo de voz en directo', self.realtime_model)
         self.realtime_reasoning = QComboBox()
         for level in REALTIME_REASONING_LEVELS:
             self.realtime_reasoning.addItem(REASONING_LABELS[level], level)
@@ -282,6 +287,7 @@ class ConnectionSetup(QDialog):
         self.dictate_setup.layout().setRowVisible(
             self.realtime_voice, self.realtime_option.isEnabled() and self.realtime_option.isChecked())
         self.dictate_setup.layout().setRowVisible(self.realtime_reasoning, self.realtime_option.isEnabled())
+        self.dictate_setup.layout().setRowVisible(self.realtime_model, self.realtime_option.isEnabled())
 
     def refresh_test(self):
         self.error.clear()
@@ -399,7 +405,7 @@ class ConnectionSetup(QDialog):
                                          self.settings.keys,
                                          self.realtime_option.isEnabled() and self.realtime_option.isChecked(),
                                          self.realtime_voice.currentData(), self.realtime_reasoning.currentData(),
-                                         text_reasoning)
+                                         text_reasoning, self.realtime_model.currentData())
             self.settings = settings.save(self.path, changes)
         except (ValueError, OSError) as error:
             self.error.setText(str(error))

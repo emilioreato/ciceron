@@ -17,7 +17,8 @@ KEY_PROVIDERS = {
     'xai': ('Grok', 'XAI_API_KEY'),
 }
 REALTIME_REASONING_LEVELS = ('minimal', 'low', 'medium', 'high', 'xhigh')
-DEFAULT_REALTIME_REASONING = 'low'
+DEFAULT_REALTIME_REASONING = 'medium'
+REALTIME_MODELS = ('gpt-realtime-2.1', 'gpt-realtime-2.1-mini')
 REASONING_LABELS = {'none': 'Sin razonamiento', 'minimal': 'Mínimo', 'low': 'Bajo', 'medium': 'Medio',
                     'high': 'Alto', 'xhigh': 'Muy alto', 'max': 'Máximo'}
 AUDIO_PRESETS = {
@@ -101,6 +102,7 @@ class AssistantSettings:
     realtime_voice: str = 'cedar'
     realtime_reasoning: str = DEFAULT_REALTIME_REASONING
     text_reasoning: dict = field(default_factory=dict)
+    realtime_model: str = REALTIME_MODELS[0]
 
     @classmethod
     def load(cls, path):
@@ -128,13 +130,15 @@ class AssistantSettings:
                 read = AudioRoute('openai', voice=voice)
             settings = cls(text, dictate, read, keys, realtime, voice,
                            data.get('realtime_reasoning', DEFAULT_REALTIME_REASONING),
-                           data.get('text_reasoning', {}))
+                           data.get('text_reasoning', {}), data.get('realtime_model', REALTIME_MODELS[0]))
         else:
             raise ValueError('La versión de la configuración es incompatible.')
         settings.validate()
         return settings
 
     def validate(self):
+        if self.realtime_model not in REALTIME_MODELS:
+            raise ValueError('El modelo de voz en directo no está disponible.')
         if self.realtime_voice not in REALTIME_VOICES:
             raise ValueError('Selecciona una voz de OpenAI disponible.')
         if self.realtime_reasoning not in REALTIME_REASONING_LEVELS:

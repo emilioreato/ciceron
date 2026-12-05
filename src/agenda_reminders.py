@@ -92,7 +92,7 @@ class ReminderStore:
             raise ValueError(f'La Agenda admite hasta {REMINDER_LIMIT} recordatorios.')
         atomic_json(self.path, {'schema': 1, 'reminders': [asdict(item) for item in reminders]})
 
-    def save(self, title, when, repeat='none', *, uid=None, now=None):
+    def save(self, title, when, repeat='none', *, uid=None, now=None, preview=False):
         now = now or datetime.now()
         reminders = self.load()
         old = self.find(reminders, uid) if uid else None
@@ -114,7 +114,8 @@ class ReminderStore:
                           (reminder.title.casefold(), when, repeat)), None)
             if match:
                 return match
-        self.write([item for item in reminders if item.id != reminder.id] + [reminder])
+        if not preview:
+            self.write([item for item in reminders if item.id != reminder.id] + [reminder])
         return reminder
 
     @staticmethod
@@ -124,12 +125,13 @@ class ReminderStore:
                 return reminder
         raise ValueError('El recordatorio ya no existe.')
 
-    def act(self, uid, action, *, minutes=10, now=None, from_notice=False):
+    def act(self, uid, action, *, minutes=10, now=None, from_notice=False, preview=False):
         now = now or datetime.now()
         reminders = self.load()
         old = self.find(reminders, uid)
         if action == 'delete':
-            self.write([item for item in reminders if item.id != uid])
+            if not preview:
+                self.write([item for item in reminders if item.id != uid])
             return old
         if action == 'done':
             updated = replace(old, done=True, snooze='')
@@ -151,7 +153,8 @@ class ReminderStore:
                     updated = replace(updated, when=minute(next_day))
         else:
             raise ValueError('Podés posponer el recordatorio entre 1 y 1440 minutos.')
-        self.write([updated if item.id == uid else item for item in reminders])
+        if not preview:
+            self.write([updated if item.id == uid else item for item in reminders])
         return updated
 
     def due(self, now):
