@@ -228,7 +228,7 @@ with TemporaryDirectory() as temporary:
                 dock.update_apps_hover(10)
                 dock.update_apps_hover(11)
                 assert dock.apps_expanded and dock.panel is opened
-                cursor.pos.return_value = dock.gear.mapToGlobal(dock.gear.rect().center())
+                cursor.pos.return_value = dock.footer.mapToGlobal(dock.footer.rect().center())
                 dock.update_apps_hover(12)
                 dock.update_apps_hover(12 + dock.APPS_LEAVE_DELAY + .01)
                 assert dock.apps_expanded and dock.panel is opened
@@ -240,7 +240,15 @@ with TemporaryDirectory() as temporary:
     center.show_edge_dock()
     center.open_page('general')
     row = center.library_rows.itemAt(0).widget()
-    options = next(button.menu() for button in row.findChildren(module.QPushButton) if button.menu())
+    more = row.findChild(module.QPushButton, 'more')
+    options = more.menu()
+    open_birthday = next(button for button in row.findChildren(module.QPushButton) if button.text() == 'Abrir')
+    timer_card = center.window.findChild(module.QFrame, 'clockCard')
+    open_timer = next(button for button in timer_card.findChildren(module.QPushButton) if button.text() == 'Abrir')
+    module.QApplication.processEvents()
+    assert more.geometry().right() < open_birthday.geometry().left()
+    assert open_birthday.mapTo(center.window, open_birthday.rect().topRight()).x() == (
+        open_timer.mapTo(center.window, open_timer.rect().topRight()).x())
     exported = Path(temporary) / 'Happy Birthday.zip'
     with patch.object(module.QFileDialog, 'getSaveFileName', return_value=(str(exported), 'Archivo ZIP (*.zip)')), \
             patch('package_ui.app_message') as exported_message:
@@ -658,7 +666,7 @@ with TemporaryDirectory() as temporary:
     assert center.theme_control.isEnabled()
     assert center.dock.geometry().right() == center.dock.screen.availableGeometry().right()
     assert [entry.accessibleName() for entry in center.dock.entries] == [
-        'Timer', 'Navegador', 'Gadgets', 'Agenda', 'Notas', 'Editor']
+        'Timer', 'Navegador', 'Notas', 'Gadgets', 'Agenda', 'Editor']
     dock = center.dock
     assert dock.apps_toggle in dock.rows and dock.entries[-1] not in dock.rows
     assert not any(button.panel_key == 'calendar' for button in dock.rows)
@@ -680,7 +688,7 @@ with TemporaryDirectory() as temporary:
     assert dock.geometry() == original_geometry
     assert arrow_screen_y() == screen_middle
     assert [button.mapToGlobal(module.QPoint()) for button in primary] == original_primary
-    assert not dock.gear.isEnabled()
+    assert not dock.footer.isEnabled()
     dock.apps_toggle.click()
     assert dock.capsule_height == intermediate and dock.apps_animation.target == original_height
     assert dock.entries[-1].isHidden()
@@ -696,8 +704,8 @@ with TemporaryDirectory() as temporary:
         QTest.qWait(15)
     assert dock.geometry() == original_geometry
     assert dock.capsule_height > original_height and dock.entries[-1].isVisible()
-    assert dock.rows[-1] is dock.gear and dock.gear.isEnabled()
-    assert dock.apps_toggle.y() < dock.entries[-1].y() < dock.gear.y()
+    assert dock.rows[-1] is dock.footer and dock.footer.isEnabled()
+    assert dock.apps_toggle.y() < dock.entries[-1].y() < dock.footer.y()
     dock.apps_toggle.click()
     for _ in range(20):
         if not dock.apps_animation.running:
@@ -722,20 +730,20 @@ with TemporaryDirectory() as temporary:
     assert expansion.isEnabled()
     expansion.setCurrentIndex(expansion.findData('hover'))
     assert module.read(module.CONFIG, {})[0]['dock_expand_mode'] == 'hover'
-    assert dock.rows[-2:] == [dock.gear, dock.apps_toggle]
-    gear_position = dock.gear.mapToGlobal(module.QPoint())
+    assert dock.rows[-2:] == [dock.footer, dock.apps_toggle]
+    footer_position = dock.footer.mapToGlobal(module.QPoint())
     trigger = dock.apps_toggle
-    first_app = dock.entries[dock.primary_count]
+    first_app = next(entry for entry in dock.entries if entry.panel_key == 'calendar')
     trigger_point = trigger.mapToGlobal(trigger.rect().center())
     gesture_viewport = dock.geometry()
-    assert trigger.gesture_mark and trigger.height() < dock.gear.height()
-    assert trigger.y() - dock.gear.geometry().bottom() == 2
+    assert trigger.gesture_mark and trigger.height() < dock.footer.height()
+    assert trigger.y() - dock.footer.geometry().bottom() == 2
     assert dock.childAt(dock.mapFromGlobal(trigger_point)) is trigger
     beyond = QPoint(trigger.geometry().center().x(), trigger.geometry().bottom() + 3)
-    dock.probe_apps_crossing(dock.gear.geometry().center())
+    dock.probe_apps_crossing(dock.footer.geometry().center())
     dock.probe_apps_crossing(beyond + QPoint(trigger.width(), 0))
     assert not dock.apps_hover_timer.isActive()
-    dock.probe_apps_crossing(dock.gear.geometry().center())
+    dock.probe_apps_crossing(dock.footer.geometry().center())
     dock.probe_apps_crossing(beyond)
     assert dock.apps_hover_timer.isActive()
     dock.apps_hover_timer.stop()
@@ -756,7 +764,7 @@ with TemporaryDirectory() as temporary:
         assert dock.apps_expanded and first_app.isVisible()
         assert trigger.isHidden() and trigger not in dock.rows
         assert first_app.rect().contains(first_app.mapFromGlobal(trigger_point))
-        assert dock.gear.mapToGlobal(module.QPoint()) == gear_position
+        assert dock.footer.mapToGlobal(module.QPoint()) == footer_position
         assert dock.geometry() == gesture_viewport and arrow_screen_y() == screen_middle
         primary_point = dock.entries[0].mapToGlobal(dock.entries[0].rect().center())
         cursor.pos.return_value = primary_point
@@ -780,17 +788,18 @@ with TemporaryDirectory() as temporary:
         assert first_app.isEnabled()
     first_app.click()
     assert dock.apps_expanded and dock.panel.key == 'calendar'
-    QTest.mouseClick(dock.entries[2], module.Qt.MouseButton.LeftButton)
-    assert not dock.apps_expanded and dock.panel.key == 'effects'
-    assert dock.apps_animation.target == dock.compact_height
-    assert not dock.apps_hover_timer.isActive()
+    gadgets = next(entry for entry in dock.entries if entry.panel_key == 'effects')
+    QTest.mouseClick(gadgets, module.Qt.MouseButton.LeftButton)
+    assert dock.apps_expanded and dock.panel.key == 'effects'
+    gadgets.click()
+    assert dock.apps_expanded and dock.panel is None
     center.open_page('settings')
     expansion.setCurrentIndex(expansion.findData('click'))
     assert not dock.apps_expanded and not dock.apps_hover_timer.isActive()
     dock.apps_toggle.click()
     assert dock.apps_expanded
-    dock.entries[2].click()
-    assert not dock.apps_expanded and dock.panel.key == 'effects'
+    gadgets.click()
+    assert dock.apps_expanded and dock.panel.key == 'effects'
     center.open_page('settings')
     note = {'name': 'Notas de ejemplo', 'path': str(paths[1]),
             'package': {'id': module.NOTES_ID, 'dock': {'visible': True, 'wheel': 'passthrough'}}}
@@ -800,10 +809,10 @@ with TemporaryDirectory() as temporary:
             patch.object(center, 'app_icon', return_value=module.QIcon()):
         center.refresh_dock()
         assert [button.accessibleName() for button in dock.entries[dock.primary_count:]][:3] == [
-            'Notas de ejemplo', 'Happy Birthday', 'Agenda']
+            'Notas de ejemplo', 'Gadgets', 'Happy Birthday']
     center.refresh_dock()
     limited = dock.visible_rows(5, expanded=True)
-    assert len(limited) == 5 and dock.apps_library in limited and dock.gear in limited
+    assert len(limited) == 5 and dock.apps_library in limited and dock.footer in limited
     assert module.read(module.CONFIG, {})[0]['ui_version'] == 'v2'
     center.select_page('general')
     app.processEvents()
@@ -865,7 +874,7 @@ with TemporaryDirectory() as temporary:
     dock.pure = True
     dock.progress = (dock.HANDLE_FADE_END + .76) / 2
     dock.layout_icons()
-    for entry in (*dock.entries, dock.gear):
+    for entry in (*dock.entries, dock.footer):
         overlap = entry.geometry().intersected(dock.handle.geometry())
         if not overlap.isEmpty() and entry.isVisible():
             break
@@ -882,8 +891,8 @@ with TemporaryDirectory() as temporary:
         cursor.pos.return_value = dock.geometry().center()
         dock.update_dock()
     assert [entry.geometry() for entry in dock.entries] == geometry
-    effects = dock.entries[2]
-    effects.click()
+    gadgets = next(entry for entry in dock.entries if entry.panel_key == 'effects')
+    gadgets.click()
     assert dock.panel.key == 'effects' and dock.panel.isVisible()
     visual = dock.panel.content
     title = visual.findChild(module.QLabel, 'title')
@@ -958,20 +967,20 @@ with TemporaryDirectory() as temporary:
     assert getattr(app, '_ciceron_particles', []) == []
     dock.panel.prime_glass_tone(seeded_light)
 
-    effects.click()
+    gadgets.click()
     assert dock.panel is None
-    dock.gear.click()
+    dock.footer.click()
     assert dock.panel.key == 'settings' and center.window.property('dockEmbedded')
     assert center.pages.currentIndex() == center.page_ids['general']
-    dock.gear.click()
+    dock.footer.click()
     assert dock.panel is None and center.window.isWindow()
-    dock.gear.click()
+    dock.footer.click()
     escape = QKeyEvent(QEvent.Type.KeyPress, module.Qt.Key.Key_Escape, module.Qt.KeyboardModifier.NoModifier)
     dock.keyPressEvent(escape)
     assert escape.isAccepted() and dock.panel is None
     assert dock.isVisible() and dock.handle.isVisible() and dock.progress == 0
     assert dock.handle.cursor().shape() == dock.cursor().shape() == module.Qt.CursorShape.ArrowCursor
-    assert dock.gear.cursor().shape() == module.Qt.CursorShape.PointingHandCursor
+    assert dock.footer.cursor().shape() == module.Qt.CursorShape.PointingHandCursor
     handle_hit = dock.handle.hit_region()
     handle_hit_bounds = handle_hit.boundingRect()
     handle = type(dock.handle)
@@ -1082,7 +1091,7 @@ with TemporaryDirectory() as temporary:
             now.return_value = 20.5
             dock.update_dock()
             assert 0.0 < dock.progress < .1, 'El primer cuadro no debe saltar tras una pausa de Qt.'
-            assert dock.handle.isVisible() and not dock.gear.isVisible()
+            assert dock.handle.isVisible() and not dock.footer.isVisible()
             for time_at_edge in (20.5 + tick * .02 for tick in range(1, 12)):
                 now.return_value = time_at_edge
                 dock.update_dock()

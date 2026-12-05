@@ -18,11 +18,13 @@ try:
 except ImportError:
     connect = None
 
+from agenda_tool import DEFINITION as AGENDA_DEFINITION, NAME as AGENDA_TOOL, instructions as agenda_instructions
 from assistant_audio import NO_PHRASE, CaptureWorker, Microphone, SpeechEnd, audio_level
 from assistant_connection import connection_error
 from assistant_desktop import clipboard_sequence, current_clipboard_text, current_selection, external_window
 from assistant_pcm import PcmSpeaker, PlaybackWorker
 from assistant_prompts import VOICE_INSTRUCTIONS
+from assistant_settings import DEFAULT_REALTIME_REASONING, REALTIME_REASONING_LEVELS
 from assistant_tools import AssistantTools, VOICE_CONTEXT_LIMIT
 
 
@@ -34,12 +36,11 @@ FRAME_MS = 20
 FRAME_BYTES = RATE * 2 * FRAME_MS // 1000
 DEFAULT_VOICE = 'cedar'
 INITIAL_SILENCE_SECONDS = 9
-CONVERSATION_IDLE_SECONDS = 20
-CONVERSATION_PAUSE_SECONDS = 120
+CONVERSATION_IDLE_SECONDS = 15
 TURN_SECONDS = 45
 MAX_AUDIO = RATE * 2 * 90
 MAX_OUTPUT = 6000
-MAX_OUTPUT_TOKENS = 768
+MAX_OUTPUT_TOKENS = 1536
 FIRST_AUDIO_SECONDS = 20
 RESPONSE_SECONDS = 100
 
@@ -50,34 +51,51 @@ class ConversationNoiseGate:
     def __init__(self):
         self.pending = bytearray()
         self.candidate = bytearray()
+        self.candidate_frames = 0
+        self.candidate_gap = False
         self.speaking = False
         self.quiet_frames = 0
 
     def feed(self, data, *, playing):
         self.pending.extend(data)
         output = bytearray()
+        peak = 0.0
         limit = 9 if playing else 6
+        floor = 200 if playing else 115
         complete = len(self.pending) // FRAME_BYTES * FRAME_BYTES
         for offset in range(0, complete, FRAME_BYTES):
             frame = self.pending[offset:offset + FRAME_BYTES]
             samples = array('h', frame)[::4]
-            audible = sum(abs(sample) for sample in samples) >= (200 if playing else 115) * len(samples)
+            strength = sum(abs(sample) for sample in samples) / len(samples)
+            audible = strength >= floor
             if self.speaking:
                 output.extend(frame)
                 self.quiet_frames = 0 if audible else self.quiet_frames + 1
                 self.speaking = self.quiet_frames < 11
             elif audible:
                 self.candidate.extend(frame)
-                if len(self.candidate) >= limit * FRAME_BYTES:
+                self.candidate_frames += 1
+                if self.candidate_frames >= limit:
                     output.extend(self.candidate)
                     self.candidate.clear()
+                    self.candidate_frames = 0
+                    self.candidate_gap = False
                     self.quiet_frames = 0
                     self.speaking = True
+            elif self.candidate and not self.candidate_gap:
+                # Preserve a brief gap between the first syllables without passing isolated bumps.
+                self.candidate.extend(frame)
+                self.candidate_gap = True
             else:
                 output.extend(bytes(len(self.candidate) + FRAME_BYTES))
                 self.candidate.clear()
+                self.candidate_frames = 0
+                self.candidate_gap = False
+            if audible and self.speaking:
+                # Meter the strongest admitted frame, even when the batch ends in silence.
+                peak = max(peak, strength - floor)
         del self.pending[:complete]
-        return bytes(output)
+        return bytes(output), min(1.0, (peak / 1100) ** .5) if complete else None
 
 
 @dataclass(frozen=True)
@@ -97,7 +115,8 @@ def realtime_socket(token, url=URL):
 class VoiceProtocol:
     """Process a single WebSocket response and at most one local tool request."""
 
-    def __init__(self, socket, history, send_event, voice=DEFAULT_VOICE, *, transcription=False, conversation=False):
+    def __init__(self, socket, history, send_event, voice=DEFAULT_VOICE, *,
+                 transcription=False, conversation=False, agenda=False, reasoning=DEFAULT_REALTIME_REASONING):
         self.socket = socket
         self.emit = send_event
         self.question = self.answer = self.context = ''
@@ -116,28 +135,33 @@ class VoiceProtocol:
         self.committed_at = None
         self.transcription_only = transcription
         pcm = {'type': 'audio/pcm', 'rate': RATE}
-        audio_input = {'format': pcm, 'turn_detection': None,
-                       'transcription': {'model': 'gpt-live-transcribe',
-                                         'keywords': ['portapapeles', 'clipboard', 'seleccionado', 'adjuntos']}}
+        audio_input = {'format': pcm, 'turn_detection': None, 'transcription': {
+            'model': 'gpt-live-transcribe',
+            'languages': ['es', 'en'],
+            'prompt': 'Transcribe las palabras tal como se oyen. Conversación principalmente en español '
+                      'con posibles frases en inglés. Conserva el idioma original de cada frase.',
+            'keywords': ['Cicerón', 'portapapeles'],
+        }}
         if conversation:
-            audio_input['turn_detection'] = {'type': 'server_vad', 'create_response': True,
-                                             'interrupt_response': True, 'silence_duration_ms': 700,
-                                             'prefix_padding_ms': 350, 'threshold': .65}
+            audio_input['turn_detection'] = {'type': 'semantic_vad', 'eagerness': 'low',
+                                             'create_response': True, 'interrupt_response': True}
             audio_input['noise_reduction'] = {'type': 'near_field'}
         if transcription:
             self.send('session.update', session={'type': 'transcription', 'audio': {'input': audio_input}})
             return
+        definitions = (*AssistantTools.definitions, AGENDA_DEFINITION) if agenda else AssistantTools.definitions
         self.send('session.update', session={
-            'type': 'realtime', 'instructions': VOICE_INSTRUCTIONS, 'output_modalities': ['audio'],
-            'reasoning': {'effort': 'none'},
+            'type': 'realtime', 'instructions': VOICE_INSTRUCTIONS + (' ' + agenda_instructions() if agenda else ''),
+            'output_modalities': ['audio'],
+            'reasoning': {'effort': reasoning}, 'parallel_tool_calls': False,
             'audio': {'input': audio_input,
                       'output': {'format': pcm, 'voice': voice, 'speed': 1.0}},
-            'tools': AssistantTools.definitions, 'max_output_tokens': MAX_OUTPUT_TOKENS,
+            'tools': definitions, 'max_output_tokens': MAX_OUTPUT_TOKENS,
         })
-        for role, content in history[-4:]:
+        for role, content in history[-6:]:
             content_type = 'input_text' if role == 'user' else 'output_text'
             self.send('conversation.item.create', item={'type': 'message', 'role': role,
-                                                        'content': [{'type': content_type, 'text': content[:600]}]})
+                                                        'content': [{'type': content_type, 'text': content[:1600]}]})
 
     def send(self, kind, **fields):
         self.socket.send(json.dumps({'type': kind, **fields}))
@@ -188,6 +212,10 @@ class VoiceProtocol:
         elif kind in ('conversation.item.input_audio_transcription.completed',
                       'conversation.item.input_audio_transcription.failed') and event['item_id'] == self.input_item:
             self.question = event.get('transcript', '').strip()[:6000]
+            if not self.question:
+                # Interim fragments are not a confirmed transcript after ASR fails.
+                self.preview = ''
+                self.emit('question_preview', '')
             self.transcribed = True
             if self.question:
                 self.emit('question', self.question)
@@ -247,9 +275,7 @@ class VoiceProtocol:
             elif self.tool is None:
                 if not self.answer.strip() or self.first_audio_ms is None:
                     raise ValueError('OpenAI no devolvió una respuesta de audio utilizable.')
-                return VoiceExchange(self.question or (self.preview.strip() if self.preview_item == self.input_item
-                                                       else ''), self.answer.strip(), self.context, self.first_audio_ms,
-                                     self.limited)
+                return VoiceExchange(self.question, self.answer.strip(), self.context, self.first_audio_ms, self.limited)
         return None
 
     def finish_caption(self, transcript):
@@ -263,11 +289,16 @@ class VoiceProtocol:
 class ConversationProtocol(VoiceProtocol):
     """Keep the conversation open and discard audio from interrupted responses."""
 
-    def __init__(self, socket, history, emit, voice):
-        super().__init__(socket, history, emit, voice, conversation=True)
+    def __init__(self, socket, history, emit, voice, *, agenda=False, reasoning=DEFAULT_REALTIME_REASONING):
+        super().__init__(socket, history, emit, voice, conversation=True, agenda=agenda, reasoning=reasoning)
         self.response_id = None
         self.audio_item = None
         self.committed = False
+        self.cancelled_at = None
+
+    def check_cancelled_response(self, now):
+        if self.cancelled_at is not None and now - self.cancelled_at >= .5:
+            raise ValueError('Se canceló la respuesta de voz. Podés volver a abrir la conversación.')
 
     def read(self, raw):
         event = json.loads(raw)
@@ -281,6 +312,7 @@ class ConversationProtocol(VoiceProtocol):
             self.question = self.answer = self.context = self.preview = ''
             self.transcribed = self.response_done = self.response_pending = self.requested_tool = self.limited = False
             self.committed = False
+            self.cancelled_at = None
             self.committed_at = self.first_audio_ms = self.tool = self.response_id = self.audio_item = None
             self.audio_size = 0
             return None
@@ -299,7 +331,11 @@ class ConversationProtocol(VoiceProtocol):
             if event['response']['id'] != self.response_id:
                 return None
             if event['response']['status'] == 'cancelled':
-                raise ValueError('Se canceló la respuesta de voz. Podés volver a abrir la conversación.')
+                # The server may cancel the old response just before announcing the new speech.
+                self.cancelled_at = monotonic()
+                self.response_pending = False
+                self.committed_at = self.response_id = None
+                return None
         elif kind.startswith('response.'):
             if not self.response_id or event.get('response_id') != self.response_id:
                 return None
@@ -318,13 +354,15 @@ class ConversationProtocol(VoiceProtocol):
 
 
 class VoiceWorker:
-    def __init__(self, token, history, emit, voice=DEFAULT_VOICE, *, transcription=False, conversation=False):
+    def __init__(self, token, history, emit, voice=DEFAULT_VOICE, *, transcription=False, conversation=False,
+                 agenda=False, reasoning=DEFAULT_REALTIME_REASONING):
         self.commands = SimpleQueue()
         self.cancelled = Event()
-        Thread(target=self.run, args=(token, history, emit, voice, transcription, conversation),
+        Thread(target=self.run, args=(token, history, emit, voice, transcription, conversation, agenda, reasoning),
                name='Voz-Ciceron', daemon=True).start()
 
-    def run(self, token, history, emit, voice, transcription=False, conversation=False):
+    def run(self, token, history, emit, voice, transcription=False, conversation=False, agenda=False,
+            reasoning=DEFAULT_REALTIME_REASONING):
         def publish(event, data):
             if not self.cancelled.is_set():
                 emit(event, data)
@@ -333,8 +371,10 @@ class VoiceWorker:
             with realtime_socket(token, TRANSCRIPTION_URL if transcription else URL) as socket:
                 if self.cancelled.is_set():
                     return
-                protocol = (ConversationProtocol(socket, history, publish, voice) if conversation else
-                            VoiceProtocol(socket, history, publish, voice, transcription=transcription))
+                protocol = (ConversationProtocol(socket, history, publish, voice, agenda=agenda, reasoning=reasoning)
+                            if conversation else VoiceProtocol(socket, history, publish, voice,
+                                                              transcription=transcription, agenda=agenda,
+                                                              reasoning=reasoning))
                 try:
                     self.exchange(socket, protocol, publish)
                 finally:
@@ -376,10 +416,13 @@ class VoiceWorker:
                         protocol.truncate(*data)
             except Empty:
                 pass
+            now = monotonic()
+            if isinstance(protocol, ConversationProtocol):
+                protocol.check_cancelled_response(now)
             if protocol.committed_at is not None:
                 # Give a longer answer time to stream while still catching a stalled start.
                 limit = FIRST_AUDIO_SECONDS if protocol.first_audio_ms is None else RESPONSE_SECONDS
-                if monotonic() - protocol.committed_at > limit:
+                if now - protocol.committed_at > limit:
                     raise TimeoutError
             try:
                 raw = socket.recv(timeout=.015)
@@ -410,6 +453,7 @@ class RealtimeVoice(QObject):
     def __init__(self, parent, read_clipboard):
         super().__init__(parent)
         self.tools = AssistantTools(read_clipboard)
+        self.agenda = None
         self.worker = self.microphone = self.speaker = self.result = None
         self.microphone_opening = None
         self.captions = deque()
@@ -427,7 +471,7 @@ class RealtimeVoice(QObject):
         self.input_item = None
         self.output_started = False
         self.idle_since = None
-        self.utterance_started_at = None
+        self.utterance_activity = None
         self.noise_gate = None
         self.retiring_speaker = None
         self.queued_output = deque()
@@ -443,13 +487,16 @@ class RealtimeVoice(QObject):
     def available(self):
         return connect is not None
 
-    def start(self, token, history, voice=DEFAULT_VOICE, *, files=(), conversation=False):
+    def start(self, token, history, voice=DEFAULT_VOICE, *, files=(), conversation=False,
+              reasoning=DEFAULT_REALTIME_REASONING):
         if self.busy:
             return
         if not re.fullmatch(r'[!-~]{1,4096}', token):
             raise ValueError('Revisa la clave de OpenAI en Conexiones.')
         if connect is None:
             raise ValueError('Actualiza el entorno de Cicerón para usar la voz de OpenAI.')
+        if reasoning not in REALTIME_REASONING_LEVELS:
+            raise ValueError('El nivel de razonamiento de voz no está disponible.')
         windows = QGuiApplication.platformName() == 'windows'
         self.source_window = external_window() if windows else None
         self.attached_files = tuple(files)
@@ -471,8 +518,13 @@ class RealtimeVoice(QObject):
         self.generation += 1
         generation = self.generation
         try:
+            options = {'reasoning': reasoning}
+            if conversation:
+                options['conversation'] = True
+            if self.agenda is not None:
+                options['agenda'] = True
             self.worker = VoiceWorker(token, history, lambda event, data: self.received.emit(generation, event, data),
-                                      voice, **({'conversation': True} if conversation else {}))
+                                      voice, **options)
         except RuntimeError as error:
             self.stop()
             raise ValueError('No se pudo iniciar la conexión de voz.') from error
@@ -480,6 +532,7 @@ class RealtimeVoice(QObject):
 
     def tick(self):
         try:
+            microphone_level = speaker_level = None
             if self.microphone_opening is not None:
                 self.microphone_opening.poll()
                 if not self.microphone_opening.ready.is_set():
@@ -499,7 +552,7 @@ class RealtimeVoice(QObject):
                             self.microphone = None
                             self.commit_tail(mic.drain() + mic.result.result())
                         return
-                self.capture()
+                microphone_level = self.capture()
             if self.retiring_speaker is not None and self.retiring_speaker.closed.is_set():
                 self.retiring_speaker = None
                 while self.queued_output:
@@ -507,7 +560,9 @@ class RealtimeVoice(QObject):
             if self.speaker is not None:
                 level = self.speaker.advance()
                 if not self.conversation or self.output_started:
-                    self.level.emit(level)
+                    speaker_level = level
+            if microphone_level is not None or speaker_level is not None:
+                self.level.emit(max(microphone_level or 0.0, speaker_level or 0.0))
             if (self.result is not None and not self.playback_paused and not self.queued_output
                     and (self.speaker is None or not self.speaker.buffers)):
                 result, self.result = self.result, None
@@ -523,29 +578,32 @@ class RealtimeVoice(QObject):
             self.fail(str(error))
 
     def check_conversation_timeout(self):
-        now = monotonic()
-        if self.capture_paused_at is not None:
-            idle = now - self.capture_paused_at >= CONVERSATION_PAUSE_SECONDS
-        else:
-            if self.utterance_started_at is not None and now - self.utterance_started_at >= TURN_SECONDS:
-                self.fail('La entrada de voz no se cerró a tiempo. Podés volver a abrir la conversación.')
-                return
-            idle = self.idle_since is not None and now - self.idle_since >= CONVERSATION_IDLE_SECONDS
-        if idle:
+        activity = self.capture_paused_at
+        if activity is None:
+            activity = self.utterance_activity if self.utterance_activity is not None else self.idle_since
+        if activity is not None and monotonic() - activity >= CONVERSATION_IDLE_SECONDS:
             generation = self.generation
             self.conversation_idle.emit()
             if self.busy and self.generation == generation:
                 self.stop()
 
+    def note_activity(self):
+        now = monotonic()
+        if self.idle_since is not None:
+            self.idle_since = now
+        if self.utterance_activity is not None:
+            self.utterance_activity = now
+
     def capture(self):
         data = self.microphone.drain() if isinstance(self.microphone, CaptureWorker) else self.microphone.read_pcm()
         if self.conversation:
             if data and self.capture_paused_at is None:
-                audio = self.noise_gate.feed(data, playing=self.output_started)
+                audio, level = self.noise_gate.feed(data, playing=self.output_started)
                 if audio:
                     self.worker.commands.put(('audio', audio))
-                    if not self.output_started:
-                        self.level.emit(audio_level(audio[-FRAME_BYTES:]))
+                if level:
+                    self.note_activity()
+                return level
             return
         audio = bytearray()
         last = False
@@ -593,12 +651,10 @@ class RealtimeVoice(QObject):
         elif self.capture_paused_at is not None:
             paused_for = monotonic() - self.capture_paused_at
             self.capture_started += paused_for
-            if self.utterance_started_at is not None:
-                self.utterance_started_at += paused_for
             self.capture_paused_at = None
             self.gate.quiet = 0
-            if self.conversation and self.idle_since is not None:
-                self.idle_since = monotonic()
+            if self.conversation:
+                self.note_activity()
         if self.conversation:
             self.noise_gate = ConversationNoiseGate()
 
@@ -641,7 +697,7 @@ class RealtimeVoice(QObject):
             self.fail(data)
         elif event == 'speech_started':
             self.idle_since = None
-            self.utterance_started_at = monotonic()
+            self.utterance_activity = monotonic()
             self.input_item, audio_item = data
             played = 0
             if self.speaker is not None and self.output_started:
@@ -661,7 +717,7 @@ class RealtimeVoice(QObject):
             self.clipboard_stamp = None
             self.speech_started.emit()
         elif event == 'speech_ended':
-            self.utterance_started_at = None
+            self.utterance_activity = None
             if QGuiApplication.platformName() == 'windows':
                 self.clipboard_stamp = clipboard_sequence()
             self.transcribing.emit()
@@ -719,6 +775,10 @@ class RealtimeVoice(QObject):
         def result_for(response):
             return (item, *response) if item is not None else response
 
+        if request[0] == AGENDA_TOOL and self.agenda is not None:
+            output = self.agenda.run(request[1], request[2])
+            self.handle(generation, 'tool_result', result_for((output, '')))
+            return
         if (QGuiApplication.platformName() != 'windows'
                 or request[0] not in (AssistantTools.clipboard, AssistantTools.selection)):
             self.handle(generation, 'tool_result', result_for(self.tools.run(*request, files=self.attached_files)))
@@ -754,7 +814,7 @@ class RealtimeVoice(QObject):
     def stop(self):
         self.conversation = self.output_started = False
         self.idle_since = self.noise_gate = None
-        self.utterance_started_at = None
+        self.utterance_activity = None
         self.input_item = None
         self.retiring_speaker = None
         self.queued_output.clear()

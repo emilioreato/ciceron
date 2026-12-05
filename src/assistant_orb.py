@@ -142,7 +142,7 @@ class SpeakingOrb(QAbstractButton):
         chat_send = self.compact_controls and self.glyph == 'send'
         if not self.isEnabled():
             painter.setOpacity(.73 if chat_send else .52)
-        foreground = QColor('#b9e2ff') if self.glyph == 'listening' else QColor(255, 255, 255, 247)
+        foreground = QColor(255, 255, 255, 247)
         if chat_send:
             foreground.setAlpha(255)
         for ink, width in ((QColor(12, 12, 13, 210), 4.1), (foreground, 2.3)):

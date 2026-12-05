@@ -172,6 +172,8 @@ class SuspendResumeFilter(QAbstractNativeEventFilter):
                     msg.wParam in (self.PBT_APMSUSPEND, self.PBT_APMRESUMECRITICAL,
                                    self.PBT_APMRESUMEAUTOMATIC)):
                 self.controller.prepare_for_power_transition()
+                if msg.wParam != self.PBT_APMSUSPEND:
+                    self.controller.reminder_timer.start(0)
         return False, 0
 
     def stop(self):
@@ -513,6 +515,14 @@ class App:
         self.tray.activated.connect(self.tray_clicked)
         self.tray.messageClicked.connect(self.tray_message_clicked)
         self.tray.show()
+        from agenda_reminders import ReminderStore
+        from agenda_tool import AgendaTool
+
+        self.reminders = ReminderStore(DATA / 'recordatorios.json')
+        self.agenda_tool = AgendaTool(self.reminders, self.reminders_changed)
+        self.reminder_timer = QTimer(self.window, singleShot=True)
+        self.reminder_timer.timeout.connect(self.check_reminders)
+        self.reminder_timer.start(0)
         QTimer.singleShot(0, self.window, self.prepare_birthday)
         self.render()
         self.timer = QTimer(self.count)
@@ -766,7 +776,7 @@ class App:
              ('IA', 'dictado', 'micrófono', 'portapapeles', 'ChatGPT')),
             ('browser', 'Navegador', 'Pausa Feed', ('bloqueo', 'YouTube', 'Twitter', 'X')),
             ('effects', 'Gadgets', 'Burbuja, partículas y estela de agua', ('Liquid Glass', 'lente', 'animación')),
-            ('calendar', 'Agenda', 'Eventos, cumpleaños y objetivo del Timer', ('almanaque', 'calendario', 'fechas')),
+            ('calendar', 'Agenda', 'Recordatorios, eventos y cumpleaños', ('almanaque', 'calendario', 'fechas', 'avisos')),
             ('notes', 'Notas', 'Un borrador rápido', ('nota', 'texto', 'borrador')),
         ):
             action = self.open_assistant_entry if key == 'assistant' else lambda checked=False, tool=key: self.open_tool(tool)
@@ -1033,7 +1043,12 @@ class App:
         form_card = style in ('settingsCard', 'statusCard')
         if form_card and content.count():
             frame.setProperty('sectionDivider', True)
-        outer.setContentsMargins(*(12, 10, 12, 10) if form_card else (11, 8, 9, 8))
+        if form_card:
+            outer.setContentsMargins(12, 10, 12, 10)
+        elif image is not None:
+            outer.setContentsMargins(14, 8, 11, 8)
+        else:
+            outer.setContentsMargins(11, 8, 9, 8)
         outer.setSpacing(6)
         box = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         box.setContentsMargins(0, 0, 0, 0)
@@ -1066,13 +1081,16 @@ class App:
             actions_row.setSpacing(8)
             actions_row.addStretch()
             outer.addLayout(actions_row)
+        library_options = style == 'appCard' and control is not None
+        if library_options:
+            box.addWidget(control)
         for label, callback in actions:
             action = button(label, callback)
             if style == 'statusCard':
                 actions_row.addWidget(action, alignment=Qt.AlignmentFlag.AlignRight)
             else:
                 actions_row.addWidget(action)
-        if control is not None:
+        if control is not None and not library_options:
             box.addWidget(control)
         if control is not None or (form_card and actions and actions_row is box):
             frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1256,7 +1274,8 @@ class App:
         dock_apps = [item for item in self.library_apps()
                      if not item.get('package') or item['package']['dock']['visible']]
         pins = set(self.cfg['dock_pins'])
-        has_notes_package = self.installed_notes() is not None
+        notes_item = self.installed_notes()
+        has_notes_package = notes_item is not None
         signature = (self.cfg['dock_group_apps'], self.cfg['dock_expand_mode'], tuple(self.cfg['dock_pins']),
                      has_notes_package, self.cfg['assistant_enabled'], self.cfg['assistant_dock_layout'],
                      tuple((entry['name'], entry['path'], entry.get('icon'),
@@ -1269,35 +1288,52 @@ class App:
                        ('Chat escrito', self.open_assistant_chat)))
                      if self.cfg['assistant_enabled'] else None)
         integrated_assistant = assistant is not None and self.cfg['assistant_dock_layout'] == 'integrated'
+        separate_assistant = assistant is not None and not integrated_assistant
         entries = ([assistant] if integrated_assistant else []) + [
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
-            ('Gadgets', 'lens', lambda: self.open_tool('effects')),
         ]
-        featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
+        visible_notes = next((entry for entry in dock_apps
+                              if (entry.get('package') or {}).get('id') == NOTES_ID), None)
+        if visible_notes is not None:
+            notes_spec = visible_notes['package']
+            notes_button = (visible_notes['name'], self.app_icon(visible_notes),
+                            lambda checked=False, item=visible_notes: self.launch(item),
+                            notes_spec['dock']['wheel'], None)
+        elif not has_notes_package:
+            notes_button = ('Notas', 'notes', lambda: self.open_tool('notes'))
+        else:
+            notes_button = None
+        if notes_button is not None:
+            entries.append(notes_button)
+        featured = {BIRTHDAY_PACKAGE: []}
+        pinned_entries = []
         secondary = []
         for entry in dock_apps:
             spec = entry.get('package')
+            if spec and spec['id'] == NOTES_ID:
+                continue
             wheel = spec['dock']['wheel'] if spec else 'passthrough'
             panel_key = BIRTHDAY_PACKAGE if spec and spec['id'] == BIRTHDAY_PACKAGE else None
             button = (entry['name'], self.app_icon(entry), lambda checked=False, item=entry: self.launch(item),
                       wheel, panel_key)
             if self.dock_app_key(entry) in pins:
-                entries.append(button)
+                pinned_entries.append(button)
             elif spec and spec['id'] in featured:
                 featured[spec['id']].append(button)
             else:
                 secondary.append(button)
+        entries.extend(pinned_entries)
         primary_count = len(entries)
-        entries.extend(featured[NOTES_ID])
+        entries.append(('Gadgets', 'lens', lambda: self.open_tool('effects')))
         entries.extend(featured[BIRTHDAY_PACKAGE])
         entries.append(('Agenda', 'calendar', lambda: self.open_tool('calendar')))
-        if not has_notes_package and not featured[NOTES_ID]:
-            entries.append(('Notas', 'notes', lambda: self.open_tool('notes')))
         entries.extend(secondary)
         self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
                               expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'),
-                              assistant=assistant if assistant is not None and not integrated_assistant else None)
+                              assistant=assistant if separate_assistant else None,
+                              footer=('Ajustes', 'settings', self.toggle_settings_panel,
+                                      'passthrough', 'settings'))
         self.dock_signature = signature
 
     @staticmethod
@@ -1351,7 +1387,8 @@ class App:
             self.dock.panel.activateWindow()
 
     def calendar_events(self, year):
-        from calendar_data import CalendarEvent, read_events
+        from calendar_data import CalendarEvent, REMINDER_SOURCE, read_events
+        from agenda_reminders import local_minute
 
         events = read_events(DATA / 'calendario', year)
         if self.birthday_host is not None:
@@ -1361,6 +1398,13 @@ class App:
             name = self.cfg['title']
             title = f'{due:%H:%M} · {name}' if self.cfg['time_enabled'] else name
             events.append(CalendarEvent('ciceron-timer', 'objetivo', due.date(), title))
+        try:
+            for reminder in self.reminders.load():
+                when = reminder.alarm or local_minute(reminder.last_notice or reminder.when)
+                if when.year == year:
+                    events.append(CalendarEvent(REMINDER_SOURCE, reminder.id, when.date(), reminder.title, reminder))
+        except (OSError, ValueError):
+            pass
         return sorted(events, key=lambda event: (event.day, event.title.casefold(), event.source, event.uid))
 
     def calendar_days(self, year):
@@ -1378,10 +1422,44 @@ class App:
             annual = agenda_module()
             self.agenda_panel = CalendarDialog(self.window, PersonalCalendar(DATA / 'calendario'),
                                                self.calendar_events, self.calendar_days,
-                                               annual.Year if annual else None, self.timer_on_date)
+                                               annual.Year if annual else None, self.timer_on_date,
+                                               reminders=self.reminders, reminders_changed=self.reminders_changed)
         self.agenda_panel.reserve_right = self.dock.width()
         self.agenda_panel.motion = self.cfg['dock_motion']
         return self.agenda_panel
+
+    def reminders_changed(self):
+        self.reminder_timer.start(0)
+        if self.agenda_panel is not None and self.agenda_panel.isVisible():
+            self.agenda_panel.refresh()
+
+    def check_reminders(self):
+        now = dt.datetime.now()
+        try:
+            available = self.tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
+            due = self.reminders.due(now) if available else []
+            alarms = [item.alarm for item in self.reminders.load() if item.alarm is not None]
+        except (OSError, ValueError, OverflowError):
+            self.reminder_timer.start(60_000)
+            return
+        if due:
+            title = 'Recordatorio de Agenda' if len(due) == 1 else f'{len(due)} recordatorios de Agenda'
+            body = '\n'.join(item.title for item in due[:3])
+            if len(due) > 3:
+                body += f'\nY {len(due) - 3} más en Agenda.'
+            self.show_app_notification(title, body, on_click=self.open_reminder_notices)
+            if self.agenda_panel is not None and self.agenda_panel.isVisible():
+                self.agenda_panel.refresh()
+        if alarms:
+            seconds = (min(alarms) - now).total_seconds() if available else 60
+            self.reminder_timer.start(max(50, min(60_000, math.ceil(seconds * 1000))))
+
+    def open_reminder_notices(self):
+        self.show_edge_dock()
+        agenda = self.calendar_dialog()
+        agenda.range.setCurrentIndex(agenda.range.findData('notices'))
+        if self.dock.panel is None or self.dock.panel.key != 'calendar':
+            self.open_tool('calendar')
 
     def timer_on_date(self, day, title):
         self.show_edge_dock()
@@ -1522,6 +1600,8 @@ class App:
             from assistant_quick import QuickAssistant
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
             self.quick_assistant = QuickAssistant(self.window, path)
+            self.quick_assistant.realtime.agenda = self.agenda_tool
+            self.quick_assistant.connection.agenda = self.agenda_tool
             self.quick_assistant.visibility_changed.connect(self.track_assistant_window)
         return self.quick_assistant
 
@@ -2600,9 +2680,7 @@ def main():
                 app.exit(76 if controller.window.isVisible() or dock_panel_open else 75)
 
             reload.restart.connect(restart_for_source_change)
-        if '--alternar-centro' in sys.argv:
-            controller.toggle_center()
-        elif '--abrir' in sys.argv:
+        if '--abrir' in sys.argv:
             controller.open_center()
         if '--comprobacion' in sys.argv:
             QTimer.singleShot(4000, app.quit)

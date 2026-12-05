@@ -6,7 +6,7 @@ try {
     $python = (Resolve-Path -LiteralPath $Interpreter).Path
     $failed = @()
     $env:QT_QPA_PLATFORM = 'offscreen'
-    foreach ($name in @('app_paths', 'desarrollo', 'inicio', 'inicio_cuenta', 'arranque', 'centro', 'asistente_nucleo', 'asistente', 'paquetes', 'datos', 'browser_bridge', 'browser_ui', 'window_glass_capture_async')) {
+    foreach ($name in @('app_paths', 'desarrollo', 'inicio', 'inicio_cuenta', 'arranque', 'centro', 'agenda', 'asistente_nucleo', 'asistente', 'paquetes', 'datos', 'browser_bridge', 'browser_ui', 'window_glass_capture_async')) {
         & $python "tests/$name.py"
         if ($LASTEXITCODE -ne 0) { $failed += $name }
     }

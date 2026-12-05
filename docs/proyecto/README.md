@@ -22,7 +22,9 @@ En **Ajustes → Barra lateral → Cómo desplegar las aplicaciones** puedes ele
 
 **Asistente de Cicerón** aparece en la barra como primer icono o en un botón separado, según Ajustes. El clic izquierdo abre el modo elegido y el clic derecho permite elegir entre **Voz en directo** y **Chat escrito**. El clic de la rueda sobre el icono alterna su posición. La esfera de voz, la transcripción y la respuesta aparecen juntas arriba, en el centro del monitor. Permite combinar servicios de texto, dictado y lectura. [Uso y conexión del asistente](asistente-ia.md#primera-integración--29-de-noviembre-de-2026)
 
-**Agenda** reúne los eventos personales, los cumpleaños, el objetivo activo del Timer y los aportes de otras apps. Puedes consultar hoy, los próximos días o una fecha del almanaque, copiar la lista y usar un evento como punto de partida para el Timer. [Contrato de calendario](../paquetes-ciceron.md#compartir-eventos-de-día-completo)
+**Agenda** reúne los eventos personales, los cumpleaños, el objetivo activo del Timer y los aportes de otras apps. Marca **Recordarme** para elegir la hora y, si querés, repetir el aviso cada día, de lunes a viernes o semanalmente. La bandeja de Cicerón entrega los avisos. Desde Agenda podés revisar los avisos recibidos, posponerlos o marcar un recordatorio como hecho. Si Cicerón estaba cerrado o el equipo suspendido, al volver se agrupan los avisos vencidos y las repeticiones continúan con su horario habitual.
+
+Con la voz en directo de OpenAI o el chat de Luna y Sol, podés decir «Recordame dentro de 20 minutos que llame a Marta», «¿Qué recordatorios tengo?» o «Cambia el recordatorio de llamar a Marta a mañana a las diez». Podés pedir posponer, completar o eliminar un recordatorio identificable. Los cambios se guardan en la Agenda local. [Contrato de calendario](../paquetes-ciceron.md#compartir-eventos-de-día-completo)
 
 ## Dónde escribir
 

@@ -7,6 +7,7 @@ import re
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from agenda_tool import DEFINITION as AGENDA_DEFINITION, NAME as AGENDA_TOOL, instructions as agenda_instructions, requested_action
 from assistant_prompts import BASE_INSTRUCTIONS, TEXT_INSTRUCTIONS
 
 PROTOCOL = 'ciceron.assistant.v1'
@@ -84,6 +85,10 @@ class Provider:
             return (('none',) if self.model == OPENAI_LUNA else ()) + OPENAI_EFFORTS
         return ()
 
+    @property
+    def default_reasoning(self):
+        return 'xhigh' if self.model == OPENAI_LUNA else 'medium'
+
     def validate(self):
         url = endpoint(self.url)
         if self.profile:
@@ -124,8 +129,7 @@ class Provider:
             if spoken and self.model == OPENAI_LUNA:
                 body.update(reasoning_effort='none', max_completion_tokens=192)
             else:
-                default = 'xhigh' if self.model == OPENAI_LUNA else 'medium'
-                body['reasoning_effort'] = self.reasoning or default
+                body['reasoning_effort'] = self.reasoning or self.default_reasoning
         return body
 
 
@@ -162,6 +166,9 @@ class AssistantConnection(QObject):
         super().__init__(parent)
         self.network = QNetworkAccessManager(self)
         self.reply = None
+        self.agenda = None
+        self.agenda_question = ''
+        self.agenda_calls = []
         self.deadline = QTimer(self, interval=60_000, singleShot=True)
         self.deadline.timeout.connect(self.timeout)
         self.maximum = QTimer(self, interval=240_000, singleShot=True)
@@ -191,13 +198,20 @@ class AssistantConnection(QObject):
         self.event_data = []
         self.trailing_cr = False
         self.mode = RESPONSES if responses else provider.mode
+        self.agenda_question = question if self.agenda is not None and responses and not web and requested_action(question) else ''
+        self.agenda_calls = []
         payload = provider.payload(question, '' if web else context, [] if web else history,
                                    detailed=detailed, spoken=spoken)
         effort = payload.get('reasoning_effort')
         self.long_response = (detailed and provider.mode != PROTOCOL) or effort in ('high', 'xhigh', 'max') or web
         if responses:
             payload = {'model': provider.model, 'input': payload['messages'], 'stream': True, 'store': False}
-            if web or not context:
+            if self.agenda_question:
+                # Agenda requests stay local to the reminder tool and this text turn.
+                payload['tools'] = [dict(AGENDA_DEFINITION, strict=False)]
+                payload['parallel_tool_calls'] = False
+                payload['instructions'] = agenda_instructions()
+            elif web or not context:
                 payload['tools'] = [{'type': 'web_search'}]
                 payload['tool_choice'] = 'required' if web else 'auto'
                 payload['instructions'] = (
@@ -291,6 +305,7 @@ class AssistantConnection(QObject):
             elif kind in ('response.completed', 'response.incomplete'):
                 self.complete = True
                 self.limited = kind == 'response.incomplete'
+                self.capture_agenda_calls(event['response'])
                 complete = cited_output(event['response'])
                 if complete:
                     if len(complete) > MAX_ANSWER:
@@ -320,7 +335,19 @@ class AssistantConnection(QObject):
         if text:
             if self.long_response and self.reply is not None:
                 self.deadline.start()
-            self.chunk.emit(text)
+            if not self.agenda_question:
+                self.chunk.emit(text)
+
+    def capture_agenda_calls(self, response):
+        if self.agenda_question:
+            self.agenda_calls = [item for item in response['output'] if item['type'] == 'function_call']
+
+    def agenda_answer(self):
+        if len(self.agenda_calls) != 1 or self.agenda_calls[0].get('name') != AGENDA_TOOL:
+            raise ValueError('Solicitud de Agenda incompatible.')
+        arguments = json.loads(self.agenda_calls[0]['arguments'])
+        result = json.loads(self.agenda.run(arguments, self.agenda_question))
+        return result.get('respuesta') or result['error']
 
     def finish(self, reply):
         if reply is not self.reply:
@@ -355,6 +382,7 @@ class AssistantConnection(QObject):
                     self.add_text(data['answer'])
                 elif self.mode == RESPONSES:
                     self.limited = data.get('status') == 'incomplete'
+                    self.capture_agenda_calls(data)
                     self.add_text(cited_output(data))
                 elif self.mode == ANTHROPIC:
                     self.limited = data.get('stop_reason') == 'max_tokens'
@@ -364,6 +392,8 @@ class AssistantConnection(QObject):
                     self.add_text(data['choices'][0]['message']['content'])
             if reply is not self.reply:
                 return
+            if self.agenda_calls and not self.limited:
+                self.answer = self.agenda_answer()
             if not self.answer.strip():
                 raise ValueError('Empty answer')
         except (ValueError, AttributeError, KeyError, TypeError, IndexError):

@@ -1,6 +1,6 @@
 """Voice overlay and text composer for the desktop assistant."""
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 import ctypes
@@ -22,14 +22,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialog
 
 from animation_timing import DisplayAnimation
 from assistant_audio import NO_PHRASE, CaptureWorker
-from assistant_connection import OPENAI_LUNA, OPENAI_SOL, AssistantConnection, Provider
+from assistant_connection import OPENAI_LUNA, OPENAI_SOL, AssistantConnection
 from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, ContextFile, context_for, refers_to_copied_text
 from assistant_data import RECENT_CHAT_LIMIT, RecentChat, RecentChats, literal
 from assistant_desktop import current_clipboard_text
 from assistant_orb import SpeakingOrb
-from assistant_realtime import RealtimeVoice
+from assistant_realtime import CONVERSATION_IDLE_SECONDS, RealtimeVoice
 from assistant_session import AssistantSession
-from assistant_settings import AssistantSettings
+from assistant_settings import REALTIME_REASONING_LEVELS, REASONING_LABELS, AssistantSettings
 from assistant_tools import asks_for_web, bounded_copied_text
 from assistant_voice import AssistantVoice, VoiceStopListener, voice_words
 from assistant_widgets import CaptionStrip, CaptionText, ComposerButton, ConversationView, copy_icon
@@ -152,7 +152,7 @@ class ContextImport(QRunnable):
 
 
 class QuickAssistant(GlassDialog):
-    VOICE_IDLE_MS = 5000
+    VOICE_IDLE_MS = CONVERSATION_IDLE_SECONDS * 1000
     CHAT_IDLE_SECONDS = 4 * 60
     VOICE_TOP = 0
     CAPTION_WIDTH = 350
@@ -203,6 +203,7 @@ class QuickAssistant(GlassDialog):
         self.session = AssistantSession()
         self.chat_id = uuid4().hex
         self.last_chat_activity = monotonic()
+        self.resume_after_idle = False
         self.recent_store = RecentChats(settings.with_name('conversaciones.json'))
         self.history_error = ''
         try:
@@ -285,7 +286,7 @@ class QuickAssistant(GlassDialog):
         self.voice.ended.connect(self.read_next_sentence)
         self.realtime.listening.connect(self.started_listening)
         self.realtime.speech_started.connect(self.new_spoken_turn)
-        self.realtime.conversation_idle.connect(self.dismiss)
+        self.realtime.conversation_idle.connect(self.dismiss_idle_voice)
         self.voice.listening.connect(self.started_listening)
         self.realtime.transcribing.connect(self.waiting_for_voice)
         self.realtime.speaking.connect(self.realtime_speaking)
@@ -411,6 +412,10 @@ class QuickAssistant(GlassDialog):
         self.sol_action = conversation.addAction('GPT-6.2 Sol')
         self.sol_action.setCheckable(True)
         self.sol_action.setChecked(self.provider.model == OPENAI_SOL)
+        self.reasoning_menu = conversation.addMenu('Razonamiento')
+        self.text_reasoning_menu = self.reasoning_menu.addMenu('Texto')
+        self.voice_reasoning_menu = self.reasoning_menu.addMenu('Voz en directo')
+        self.reasoning_menu.aboutToShow.connect(self.populate_reasoning_menu)
         self.voice_info = CaptionStrip(self)
         self.voice_info.setFixedWidth(self.CAPTION_WIDTH)
         self.caption_opacity = QGraphicsOpacityEffect(self.voice_info)
@@ -506,8 +511,9 @@ class QuickAssistant(GlassDialog):
             modal.raise_()
             modal.activateWindow()
             return
-        if self.isVisible() and ((continuous and self.compact_voice and not realtime_requested)
-                                 or (toggle_chat and not self.compact_voice)):
+        if (self.isVisible() and not (self.closing_fade.running and self.resume_after_idle)
+                and ((continuous and self.compact_voice and not realtime_requested)
+                     or (toggle_chat and not self.compact_voice))):
             self.dismiss()
             return
         switching_to_voice = shortcut and self.isVisible() and not self.compact_voice
@@ -522,9 +528,11 @@ class QuickAssistant(GlassDialog):
                 self.stop()
             return
         now = monotonic()
-        if (self.session.turns and now - self.last_chat_activity >= self.CHAT_IDLE_SECONDS
+        if (not self.resume_after_idle and not self.isVisible() and self.session.turns
+                and now - self.last_chat_activity >= self.CHAT_IDLE_SECONDS
                 and not self.turn_in_progress and not self.has_unsubmitted_text()):
             self.new_conversation()
+        self.resume_after_idle = False
         self.last_chat_activity = now
         if self.closing_fade.running:
             self.closing_fade.stop()
@@ -1005,7 +1013,7 @@ class QuickAssistant(GlassDialog):
                                              copied_text='', include_files=False)
                 self.voice_request_id = request.id
                 self.realtime.start(token, request.history, self.connections.realtime_voice, files=self.session.files,
-                                    conversation=self.continuous_voice)
+                                    conversation=self.continuous_voice, reasoning=self.connections.realtime_reasoning)
             except (OSError, ValueError) as error:
                 self.session.cancel(self.voice_request_id)
                 self.voice_request_id = None
@@ -1198,8 +1206,45 @@ class QuickAssistant(GlassDialog):
         self.reveal_composer()
         self.configure()
 
+    def chat_provider(self):
+        provider = self.provider
+        if provider.reasoning_levels:
+            model = OPENAI_SOL if self.sol_action.isChecked() else OPENAI_LUNA
+            if model != provider.model:
+                provider = replace(provider, model=model, reasoning='')
+        return self.connections.effective_text(provider)
+
+    def populate_reasoning_menu(self):
+        provider = self.chat_provider()
+        for menu, levels, selected, model in (
+            (self.text_reasoning_menu, provider.reasoning_levels,
+             provider.reasoning or provider.default_reasoning, provider.model),
+            (self.voice_reasoning_menu, REALTIME_REASONING_LEVELS if self.realtime_supported else (),
+             self.connections.realtime_reasoning, ''),
+        ):
+            menu.clear()
+            if not levels:
+                menu.addAction('Lo gestiona el proveedor' if model else 'Disponible con OpenAI').setEnabled(False)
+            for level in levels:
+                action = menu.addAction(REASONING_LABELS[level])
+                action.setCheckable(True)
+                action.setChecked(level == selected)
+                action.triggered.connect(lambda checked=False, effort=level, route=model:
+                                         self.save_reasoning(effort, route))
+
+    def save_reasoning(self, effort, model):
+        if model:
+            settings = replace(self.connections, text_reasoning={**self.connections.text_reasoning, model: effort})
+        else:
+            settings = replace(self.connections, realtime_reasoning=effort)
+        try:
+            self.connections = settings.save(self.config_path, {})
+        except (ValueError, OSError) as error:
+            self.show_error(str(error))
+
     def apply_connections(self, settings, changed_keys):
-        changed_text = self.provider != settings.text or self.provider.profile in changed_keys
+        changed_text = (replace(self.provider, reasoning='') != replace(settings.text, reasoning='')
+                        or self.provider.profile in changed_keys)
         changed_model = (self.provider.profile, self.provider.model) != (settings.text.profile, settings.text.model)
         self.connections = settings
         self.provider = settings.text
@@ -1225,8 +1270,9 @@ class QuickAssistant(GlassDialog):
     def text_token(self):
         token = self.connections.token(self.provider.profile)
         effective = os.environ.get(self.provider.token_env, '') if self.provider.token_env else token
-        identity = (self.provider, sha256(effective.encode()).digest())
-        if (self.credential_id is not None and self.credential_id[0] == self.provider
+        route = replace(self.provider, reasoning='')
+        identity = (route, sha256(effective.encode()).digest())
+        if (self.credential_id is not None and self.credential_id[0] == route
                 and self.credential_id != identity):
             self.clear_connection_context()
             self.credential_id = identity
@@ -1433,11 +1479,7 @@ class QuickAssistant(GlassDialog):
         if not self.provider.url:
             self.show_error(self.config_error or 'Elige un proveedor para enviar la pregunta.')
             return
-        provider = self.provider
-        if not spoken and provider.reasoning_levels:
-            model = OPENAI_SOL if self.sol_action.isChecked() else OPENAI_LUNA
-            if model != provider.model:
-                provider = Provider.preset('openai', model)
+        provider = self.provider if spoken else self.chat_provider()
         web = not spoken and bool(provider.reasoning_levels) and asks_for_web(question)
         try:
             token = self.text_token()
@@ -1754,8 +1796,8 @@ class QuickAssistant(GlassDialog):
         self.live_question = text
         if text:
             self.note_voice_activity()
-        if self.realtime.busy and text and not self.live_reply:
-            self.answer.set_live_message(text, True)
+        if self.realtime.busy and not self.live_reply:
+            self.answer.set_live_message(text or 'Consulta por voz', True)
         self.update_stream_caption(first=first)
 
     def started_listening(self):
@@ -1989,7 +2031,8 @@ class QuickAssistant(GlassDialog):
         self.speaking_orb.set_active(self.realtime.busy or self.voice.mode in ('dictate', 'read'))
         self.update_voice_caption()
         self.fit_composer()
-        self.note_voice_activity()
+        if not self.voice_idle_timer.isActive():
+            self.note_voice_activity()
 
     def update_orb_action(self):
         sending = not self.compact_voice and self.composer_progress >= .7
@@ -2130,6 +2173,7 @@ class QuickAssistant(GlassDialog):
             self.queue_prompt_layout()
         if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel):
             self.last_chat_activity = monotonic()
+            self.realtime.note_activity()
             self.note_voice_activity()
         return super().eventFilter(watched, event)
 
@@ -2142,13 +2186,21 @@ class QuickAssistant(GlassDialog):
             self.note_voice_activity()
 
     def close_idle_voice(self):
-        if not self.compact_voice or not self.isVisible() or self.closing_fade.running:
+        if (not self.compact_voice or not self.isVisible() or self.closing_fade.running
+                or self.realtime.conversation):
             return
-        if (self.turn_in_progress or QApplication.activeModalWidget() is not None
+        capturing = self.recording or self.operation is Operation.CAPTURE_PAUSED
+        if ((self.turn_in_progress and not capturing) or QApplication.activeModalWidget() is not None
                 or QApplication.activePopupWidget() is not None
                 or self.speaking_orb.isDown() or self.voice_info.isDown()):
             self.note_voice_activity()
             return
+        self.dismiss_idle_voice()
+
+    def dismiss_idle_voice(self):
+        if not self.compact_voice or not self.isVisible() or self.closing_fade.running:
+            return
+        self.resume_after_idle = True
         self.dismiss()
 
     def close_interaction(self):

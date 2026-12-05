@@ -6,7 +6,7 @@ Las pruebas de concurrencia viven en `tests/asistente.py` y `tests/asistente_nuc
 
 ## Reposo y recuperación
 
-- La voz en directo cierra la sesión tras 20 segundos de espera de voz o dos minutos de pausa manual. Un turno que empieza y no recibe fin de voz se cancela tras 45 segundos, excluyendo el tiempo en pausa. Las pruebas avanzan el reloj y comprueban que se puede abrir otro turno.
+- La voz en directo cierra la burbuja tras 15 segundos de silencio o de pausa manual. La voz detectada localmente reinicia el plazo aunque el proveedor todavía no haya reconocido el inicio o el final de la frase. La prueba avanza el reloj, mantiene la sesión al detectar voz y verifica que reabrir tras el cierre automático conserva la conversación.
 - Una respuesta final sin audio se conserva en el chat y devuelve la conversación a la espera. Los eventos tardíos de una conexión cerrada se descartan.
 - Si el disco tarda, el escritor del historial conserva la actualización más reciente pendiente. La prueba bloquea la escritura mientras llegan 50 actualizaciones y verifica que el último historial queda completo.
 - La barra libera una apertura que deja de recibir capturas y vuelve a intentar el efecto de vidrio en segundo plano. La prueba de arranque simula esta pérdida y comprueba que un plazo viejo no altera una apertura nueva.

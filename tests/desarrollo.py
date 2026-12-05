@@ -55,7 +55,12 @@ def observe_start(self, **kwargs):
     if dev:
         self.cfg['title'] = 'Perfil de desarrollo'
         assert self.save()
-    (profile / 'ready').touch()
+
+    def mark_ready():
+        assert self.dock.panel is None and not self.window.isVisible()
+        (profile / 'ready').touch()
+
+    module.QTimer.singleShot(0, self.count, mark_ready)
 
 def observe_activation(self):
     with (profile / 'activation').open('a', encoding='utf-8') as output:
@@ -97,14 +102,17 @@ with TemporaryDirectory() as temporary:
         dev_env = dict(base_env, CICERON_DEV='1', CICERON_HOME=str(paths[1]))
         daily = subprocess.Popen(arguments, cwd=ROOT, env=daily_env)
         children.append(daily)
-        dev = subprocess.Popen(arguments, cwd=ROOT, env=dev_env)
+        dev = subprocess.Popen([*arguments, '--alternar-centro'], cwd=ROOT, env=dev_env)
         children.append(dev)
         wait_until(lambda: all((path / 'ready').is_file() for path in paths), daily, dev)
         before = [(path / 'activation').read_bytes() for path in paths]
         assert before == [b'', b'']
+        shortcut = subprocess.run([*arguments, '--alternar-centro'], cwd=ROOT, env=dev_env, timeout=12)
+        assert shortcut.returncode == 0
+        wait_until(lambda: (paths[1] / 'activation').read_text(encoding='utf-8') == 'open\n', daily, dev)
         link = subprocess.run([*arguments, '--abrir'], cwd=ROOT, env=dev_env, timeout=12)
         assert link.returncode == 0
-        wait_until(lambda: (paths[1] / 'activation').read_bytes() != before[1], daily, dev)
+        wait_until(lambda: (paths[1] / 'activation').read_text(encoding='utf-8') == 'open\nopen\n', daily, dev)
         tool = subprocess.run([*arguments, '--abrir-herramienta', 'clock'], cwd=ROOT, env=dev_env, timeout=12)
         assert tool.returncode == 0
         wait_until(lambda: (paths[1] / 'tool').is_file(), daily, dev)

@@ -2,13 +2,13 @@
 from base64 import b64decode, b64encode
 import ctypes
 from ctypes import wintypes
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import json
 import os
 import re
 
 from app_packages import atomic_json
-from assistant_connection import Provider, endpoint
+from assistant_connection import OPENAI_LUNA, OPENAI_SOL, Provider, endpoint
 
 
 KEY_PROVIDERS = {
@@ -16,6 +16,10 @@ KEY_PROVIDERS = {
     'anthropic': ('Claude', 'ANTHROPIC_API_KEY'),
     'xai': ('Grok', 'XAI_API_KEY'),
 }
+REALTIME_REASONING_LEVELS = ('minimal', 'low', 'medium', 'high', 'xhigh')
+DEFAULT_REALTIME_REASONING = 'low'
+REASONING_LABELS = {'none': 'Sin razonamiento', 'minimal': 'Mínimo', 'low': 'Bajo', 'medium': 'Medio',
+                    'high': 'Alto', 'xhigh': 'Muy alto', 'max': 'Máximo'}
 AUDIO_PRESETS = {
     'dictate': {
         'openai': ('https://api.openai.com/v1/audio/transcriptions', 'gpt-transcribe', ''),
@@ -95,6 +99,8 @@ class AssistantSettings:
     keys: dict = field(default_factory=dict, repr=False)
     realtime: bool = False
     realtime_voice: str = 'cedar'
+    realtime_reasoning: str = DEFAULT_REALTIME_REASONING
+    text_reasoning: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path):
@@ -120,7 +126,9 @@ class AssistantSettings:
             read = read_fields(AudioRoute, data['read'])
             if 'realtime' not in data and realtime and read.service == 'windows':
                 read = AudioRoute('openai', voice=voice)
-            settings = cls(text, dictate, read, keys, realtime, voice)
+            settings = cls(text, dictate, read, keys, realtime, voice,
+                           data.get('realtime_reasoning', DEFAULT_REALTIME_REASONING),
+                           data.get('text_reasoning', {}))
         else:
             raise ValueError('La versión de la configuración es incompatible.')
         settings.validate()
@@ -129,10 +137,22 @@ class AssistantSettings:
     def validate(self):
         if self.realtime_voice not in REALTIME_VOICES:
             raise ValueError('Selecciona una voz de OpenAI disponible.')
+        if self.realtime_reasoning not in REALTIME_REASONING_LEVELS:
+            raise ValueError('El nivel de razonamiento de voz no está disponible.')
+        if not isinstance(self.text_reasoning, dict) or any(
+                model not in (OPENAI_LUNA, OPENAI_SOL)
+                or effort not in Provider.preset('openai', model).reasoning_levels
+                for model, effort in self.text_reasoning.items()):
+            raise ValueError('El nivel de razonamiento de texto no está disponible.')
         if self.text.url:
             self.text.validate()
         self.dictate.target('dictate')
         self.read.target('read')
+
+    def effective_text(self, provider):
+        if not provider.reasoning_levels:
+            return provider
+        return replace(provider, reasoning=self.text_reasoning.get(provider.model, provider.reasoning))
 
     def token(self, provider, changes=None):
         if not provider:
@@ -158,4 +178,4 @@ class AssistantSettings:
                 raise ValueError('Revisa la clave. Los espacios y saltos de línea no son válidos.')
             keys[provider] = b64encode(windows_secret(value.encode('ascii'), protect=True)).decode('ascii')
         atomic_json(path, {**asdict(self), 'version': 1, 'keys': keys})
-        return AssistantSettings(self.text, self.dictate, self.read, keys, self.realtime, self.realtime_voice)
+        return replace(self, keys=keys)

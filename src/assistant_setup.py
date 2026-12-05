@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from assistant_audio import AudioConnection, CaptureWorker, Microphone, SAMPLE_RATE, audio_level, audio_token, pcm_wave
 from assistant_connection import ANTHROPIC, PROTOCOL, TEXT_PRESETS, AssistantConnection, Provider
-from assistant_settings import AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_VOICES, AssistantSettings, AudioRoute
+from assistant_settings import (AUDIO_PRESETS, KEY_PROVIDERS, REALTIME_REASONING_LEVELS, REALTIME_VOICES,
+                                REASONING_LABELS, AssistantSettings, AudioRoute)
 from assistant_voice import AssistantVoice
 
 
@@ -71,15 +72,13 @@ class TextSetup(QWidget):
         self.refresh_reasoning()
 
     def refresh_reasoning(self):
-        labels = {'none': 'Sin razonamiento', 'low': 'Bajo', 'medium': 'Medio', 'high': 'Alto',
-                  'xhigh': 'Muy alto', 'max': 'Máximo'}
         selected = self.reasoning.currentData()
         service = self.service.currentData()
         levels = Provider.preset(service, self.model.text().strip()).reasoning_levels if service in TEXT_PRESETS else ()
         self.reasoning.clear()
         self.reasoning.addItem('Predeterminado del modelo' if levels else 'Lo gestiona el proveedor', '')
         for level in levels:
-            self.reasoning.addItem(labels[level], level)
+            self.reasoning.addItem(REASONING_LABELS[level], level)
         self.reasoning.setEnabled(bool(levels))
         self.reasoning.setCurrentIndex(max(0, self.reasoning.findData(selected)))
 
@@ -179,7 +178,7 @@ class ConnectionSetup(QDialog):
         self.tabs = QTabWidget()
         self.tabs.setObjectName('assistantTabs')
         self.tabs.setDocumentMode(True)
-        self.text_setup = TextSetup(settings.text)
+        self.text_setup = TextSetup(settings.effective_text(settings.text))
         self.dictate_setup = AudioSetup('dictate', settings.dictate)
         self.read_setup = AudioSetup('read', settings.read)
         self.mic_probe = None
@@ -200,6 +199,11 @@ class ConnectionSetup(QDialog):
             self.realtime_voice.addItem(voice.capitalize(), voice)
         self.realtime_voice.setCurrentIndex(self.realtime_voice.findData(settings.realtime_voice))
         self.dictate_setup.layout().addRow('Voz de conversación', self.realtime_voice)
+        self.realtime_reasoning = QComboBox()
+        for level in REALTIME_REASONING_LEVELS:
+            self.realtime_reasoning.addItem(REASONING_LABELS[level], level)
+        self.realtime_reasoning.setCurrentIndex(self.realtime_reasoning.findData(settings.realtime_reasoning))
+        self.dictate_setup.layout().addRow('Razonamiento en directo', self.realtime_reasoning)
         self.tabs.addTab(self.text_setup, 'Texto')
         self.tabs.addTab(self.dictate_setup, 'Dictado')
         self.tabs.addTab(self.read_setup, 'Lectura')
@@ -277,6 +281,7 @@ class ConnectionSetup(QDialog):
         self.realtime_option.setEnabled(self.text_setup.service.currentData() == 'openai')
         self.dictate_setup.layout().setRowVisible(
             self.realtime_voice, self.realtime_option.isEnabled() and self.realtime_option.isChecked())
+        self.dictate_setup.layout().setRowVisible(self.realtime_reasoning, self.realtime_option.isEnabled())
 
     def refresh_test(self):
         self.error.clear()
@@ -387,10 +392,14 @@ class ConnectionSetup(QDialog):
             return
         changes = self.pending_keys()
         try:
-            settings = AssistantSettings(self.text_setup.route(), self.dictate_setup.route(), self.read_setup.route(),
+            text = self.text_setup.route()
+            text_reasoning = {model: effort for model, effort in self.settings.text_reasoning.items()
+                              if model != text.model}
+            settings = AssistantSettings(text, self.dictate_setup.route(), self.read_setup.route(),
                                          self.settings.keys,
                                          self.realtime_option.isEnabled() and self.realtime_option.isChecked(),
-                                         self.realtime_voice.currentData())
+                                         self.realtime_voice.currentData(), self.realtime_reasoning.currentData(),
+                                         text_reasoning)
             self.settings = settings.save(self.path, changes)
         except (ValueError, OSError) as error:
             self.error.setText(str(error))

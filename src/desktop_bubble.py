@@ -1,4 +1,6 @@
 """Small click-through particle layer and lifecycle of the desktop effects."""
+import time
+
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
@@ -9,6 +11,8 @@ class DesktopParticles(QWidget):
     RADIUS = 77
     GRID = 23
     COLORS = tuple(QColor(value) for value in ('#59aadd', '#56bdab', '#9186d6', '#729fe0'))
+    COLOR_CYCLE_SECONDS = 20.0
+    COLOR_STEP = 1 / 720
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
@@ -20,21 +24,45 @@ class DesktopParticles(QWidget):
         self.setFixedSize(self.SIZE, self.SIZE)
         self.pointer = QPoint(-10000, -10000)
         self.rest = 0
+        self.color_started_at = time.monotonic()
+        self.last_color_turn = None
+        self.palette = self.COLORS
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.update_pointer)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.color_started_at = time.monotonic()
+        self.last_color_turn = None
+        self.palette = self.COLORS
         self.timer.start(9)
         self.update_pointer()
 
+    def update_palette(self, now):
+        turn = ((now - self.color_started_at) / self.COLOR_CYCLE_SECONDS) % 1.0
+        if self.last_color_turn is not None:
+            delta = abs(turn - self.last_color_turn)
+            delta = min(delta, 1.0 - delta)
+            if delta < self.COLOR_STEP:
+                return False
+        self.palette = tuple(
+            QColor.fromHsvF((color.hsvHueF() + turn) % 1.0,
+                            color.hsvSaturationF(), color.valueF(), color.alphaF())
+            for color in self.COLORS
+        )
+        self.last_color_turn = turn
+        return True
+
     def update_pointer(self):
+        now = time.monotonic()
         position = QCursor.pos()
         if position == self.pointer:
             self.rest += 1
             if self.rest >= 8 and self.timer.interval() < 24:
                 self.timer.setInterval(24)
+            if self.update_palette(now):
+                self.update()
             return
         display = QApplication.screenAt(position)
         refresh = display.refreshRate() if display else 60
@@ -44,6 +72,7 @@ class DesktopParticles(QWidget):
         self.rest = 0
         self.pointer = position
         self.move(position - QPoint(self.SIZE // 2, self.SIZE // 2))
+        self.update_palette(now)
         self.update()
 
     def paintEvent(self, event):
@@ -64,7 +93,7 @@ class DesktopParticles(QWidget):
                 depth = 1 - distance / radius
                 push = 1 + depth * depth * 23 / max(distance, 1)
                 color_index = ((x // grid) ^ (y // grid * 3)) % len(self.COLORS)
-                painter.setBrush(self.COLORS[color_index])
+                painter.setBrush(self.palette[color_index])
                 painter.setOpacity(.94 * min(1.0, depth / .40))
                 size = 1.15 + .85 * depth
                 painter.drawEllipse(QPointF(half + dx * push, half + dy * push), size, size)

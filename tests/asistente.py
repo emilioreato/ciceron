@@ -622,16 +622,22 @@ def check_realtime(quick, center):
     from assistant_connection import Provider
     from assistant_context import ContextFile
     from assistant_realtime import ConversationProtocol, FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
-    from assistant_realtime import CONVERSATION_IDLE_SECONDS, CONVERSATION_PAUSE_SECONDS, TURN_SECONDS, ConversationNoiseGate
+    from assistant_realtime import CONVERSATION_IDLE_SECONDS, ConversationNoiseGate
     from assistant_settings import AssistantSettings
     from assistant_tools import AssistantTools
+    from agenda_tool import NAME as REMINDER_TOOL
 
     silence = bytes(FRAME_BYTES)
     loud = b'\x00\x20' * (FRAME_BYTES // 2)
+    soft = b'\x80\x01' * (FRAME_BYTES // 2)
     gate = ConversationNoiseGate()
-    assert gate.feed(loud + silence * 2, playing=True) == silence * 3
-    assert gate.feed(loud * 8, playing=True) == b''
-    assert gate.feed(loud, playing=True) == loud * 9
+    assert gate.feed(loud + silence * 2, playing=True) == (silence * 3, 0)
+    assert gate.feed(loud * 8, playing=True) == (b'', 0)
+    assert gate.feed(loud, playing=True) == (loud * 9, 1)
+    admitted, level = ConversationNoiseGate().feed(soft * 6 + silence * 3, playing=False)
+    assert admitted == soft * 6 + silence * 3 and .4 < level < .6
+    phrase_onset = soft * 3 + silence + soft * 3
+    assert ConversationNoiseGate().feed(phrase_onset, playing=False)[0] == phrase_onset
 
     read_clipboard = Mock(return_value='El código es Lima.')
     tools = AssistantTools(read_clipboard)
@@ -639,8 +645,10 @@ def check_realtime(quick, center):
     events = []
     protocol = VoiceProtocol(phone, (), lambda name, data: events.append((name, data)))
     config = json.loads(phone.send.call_args.args[0])['session']
-    assert config['audio']['output']['speed'] == 1.0 and config['max_output_tokens'] == 768
-    assert config['reasoning']['effort'] == 'none' and 'dos o tres frases' in config['instructions']
+    assert config['audio']['output']['speed'] == 1.0 and config['max_output_tokens'] == 1536
+    assert config['reasoning']['effort'] == 'low' and 'asistente general' in config['instructions']
+    assert 'Traduce solo' in config['instructions'] and 'No inventes' in config['instructions']
+    assert config['audio']['input']['transcription']['languages'] == ['es', 'en']
     protocol.append(b'\x11\x00' * 4800)
     receive_delta = {'type': 'conversation.item.input_audio_transcription.delta', 'item_id': 'input',
                      'delta': 'Lee el portapapeles'}
@@ -697,8 +705,18 @@ def check_realtime(quick, center):
     events.clear()
     protocol = ConversationProtocol(phone, (), lambda name, data: events.append((name, data)), 'cedar')
     vad = json.loads(phone.send.call_args.args[0])['session']['audio']['input']['turn_detection']
-    assert vad['create_response'] and vad['interrupt_response']
+    assert vad == {'type': 'semantic_vad', 'eagerness': 'low', 'create_response': True, 'interrupt_response': True}
+    enabled = Mock()
+    ConversationProtocol(enabled, (), Mock(), 'cedar', agenda=True, reasoning='medium')
+    configured = json.loads(enabled.send.call_args.args[0])['session']
+    assert configured['reasoning'] == {'effort': 'medium'} and not configured['parallel_tool_calls']
+    assert REMINDER_TOOL in {tool['name'] for tool in configured['tools']}
+    phone.send.reset_mock()
     receive('input_audio_buffer.speech_started', item_id='primero')
+    receive('conversation.item.input_audio_transcription.delta', item_id='primero', delta='Y, eh...')
+    phone.send.assert_not_called()
+    receive('conversation.item.input_audio_transcription.failed', item_id='primero')
+    assert events[-1] == ('question_preview', '') and not protocol.preview
     receive('input_audio_buffer.committed', item_id='primero')
     receive('response.created', response={'id': 'respuesta-vieja'})
     chunk = b64encode(audio).decode('ascii')
@@ -713,8 +731,15 @@ def check_realtime(quick, center):
     assert json.loads(phone.send.call_args.args[0])['audio_end_ms'] == 100
     receive('input_audio_buffer.committed', item_id='segundo')
     receive('response.created', response={'id': 'respuesta-activa'})
+    receive('response.done', response={'id': 'respuesta-activa', 'status': 'cancelled'})
+    protocol.check_cancelled_response(protocol.cancelled_at + .1)
+    receive('input_audio_buffer.speech_started', item_id='tercero')
+    protocol.check_cancelled_response(monotonic() + 1)
+    receive('input_audio_buffer.committed', item_id='tercero')
+    receive('response.created', response={'id': 'cancelada-sin-voz'})
+    receive('response.done', response={'id': 'cancelada-sin-voz', 'status': 'cancelled'})
     try:
-        receive('response.done', response={'id': 'respuesta-activa', 'status': 'cancelled'})
+        protocol.check_cancelled_response(protocol.cancelled_at + 1)
     except ValueError as error:
         assert 'Se canceló' in str(error)
     else:
@@ -774,6 +799,11 @@ def check_realtime(quick, center):
 
     provider = Provider.preset('openai')
     quick.apply_connections(AssistantSettings(text=provider, realtime=True), set())
+    quick.populate_reasoning_menu()
+    voice_efforts = {action.text(): action for action in quick.voice_reasoning_menu.actions()}
+    assert voice_efforts['Bajo'].isChecked()
+    voice_efforts['Medio'].trigger()
+    assert AssistantSettings.load(quick.config_path).realtime_reasoning == 'medium'
     quick.question.clear()
     quick.hide()
     worker = Mock(commands=SimpleQueue())
@@ -789,7 +819,7 @@ def check_realtime(quick, center):
         fallback.assert_called_once_with('dictate', settings=quick.connections)
         assert quick.isVisible() and quick.direct_voice
     quick.close()
-    with patch('assistant_realtime.VoiceWorker', return_value=worker), \
+    with patch('assistant_realtime.VoiceWorker', return_value=worker) as start_worker, \
             patch('assistant_realtime.Microphone') as microphone, \
             patch('assistant_realtime.PcmSpeaker') as speaker, \
             patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba-local'}), \
@@ -957,13 +987,25 @@ def check_realtime(quick, center):
         center.open_assistant_hotkey(shortcut=True)
         assert quick.continuous_voice and quick.recording and voice.conversation
         generation = voice.generation
+        while not worker.commands.empty():
+            worker.commands.get_nowait()
+        voice.handle(generation, 'speech_started', ('recordatorio', None))
+        voice.handle(generation, 'tool', (REMINDER_TOOL, {
+            'action': 'create', 'title': 'Llamar a Marta', 'when': '2099-12-01T10:00',
+        }, 'Recuérdame llamar a Marta el primero de diciembre a las diez'))
+        item, output, context = voice.worker.commands.get_nowait()[1]
+        assert item == 'recordatorio' and not context and 'Recordatorio guardado' in output
+        assert center.reminders.load()[0].title == 'Llamar a Marta'
         voice.handle(generation, 'speech_started', ('uno', None))
         voice.handle(generation, 'speech_ended', None)
         voice.handle(generation, 'question', 'Te voy a interrumpir')
         voice.handle(generation, 'audio', audio)
         voice.handle(generation, 'caption', 'Hasta acá.')
-        mic.read_pcm.return_value = voiced
-        voice.tick()
+        mic.read_pcm.return_value = soft * 9 + silence * 3
+        levels = QSignalSpy(voice.level)
+        with patch.object(speaker.return_value, 'advance', return_value=.1):
+            voice.tick()
+        assert levels.count() == 1 and levels.at(0)[0] > .35
         assert voice.microphone is mic and voice.speaker is not None
         voice.handle(generation, 'speech_started', ('dos', ('respuesta', 0)))
         assert voice.microphone is mic and voice.speaker is None and quick.recording
@@ -986,23 +1028,31 @@ def check_realtime(quick, center):
         assert not quick.isVisible()
 
         center.open_assistant_hotkey(shortcut=True)
-        mic.read_pcm.return_value = b''
-        voice.tick()
+        mic.read_pcm.return_value = soft * 6 + silence * 3
         voice.idle_since = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        voice.tick()
+        assert voice.busy and monotonic() - voice.idle_since < 1
+        mic.read_pcm.return_value = b''
+        voice.idle_since = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        chat_id, history = quick.chat_id, quick.session.history()
         voice.tick()
         assert not voice.busy and not quick.continuous_voice
         if quick.closing_fade.running:
             settle(quick.closing_fade.finished)
 
+        assert quick.resume_after_idle
+        quick.last_chat_activity -= quick.CHAT_IDLE_SECONDS + 1
         center.open_assistant_hotkey(shortcut=True)
+        assert quick.chat_id == chat_id and start_worker.call_args.args[1] == history
+        assert start_worker.call_args.kwargs['reasoning'] == 'medium'
         voice.tick()
         assert voice.busy and voice.conversation
         quick.press_voice()
         assert quick.playback_paused and voice.capture_paused_at is not None
-        voice.capture_paused_at = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        voice.capture_paused_at = monotonic() - CONVERSATION_IDLE_SECONDS + 1
         voice.tick()
         assert voice.busy and quick.playback_paused
-        voice.capture_paused_at = monotonic() - CONVERSATION_PAUSE_SECONDS - 1
+        voice.capture_paused_at = monotonic() - CONVERSATION_IDLE_SECONDS - 1
         voice.tick()
         assert not voice.busy and not voice.timer.isActive()
         if quick.closing_fade.running:
@@ -1012,10 +1062,16 @@ def check_realtime(quick, center):
         voice.tick()
         generation = voice.generation
         voice.handle(generation, 'speech_started', ('sin-final', None))
-        voice.utterance_started_at = monotonic() - TURN_SECONDS - 1
+        mic.read_pcm.return_value = soft * 6
+        voice.utterance_activity = monotonic() - 60
         voice.tick()
-        assert not voice.busy and not quick.continuous_voice and quick.feedback_kind == 'error'
-        quick.close()
+        assert voice.busy and monotonic() - voice.utterance_activity < 1
+        mic.read_pcm.return_value = b''
+        voice.utterance_activity = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        voice.tick()
+        assert not voice.busy and not quick.continuous_voice and quick.resume_after_idle
+        if quick.closing_fade.running:
+            settle(quick.closing_fade.finished)
 
         center.open_assistant_hotkey(shortcut=True)
         voice.tick()
@@ -1030,12 +1086,16 @@ def check_realtime(quick, center):
 
         quick.open_at_cursor()
         quick.sol_action.trigger()
+        quick.populate_reasoning_menu()
+        text_efforts = {action.text(): action for action in quick.text_reasoning_menu.actions()}
+        assert text_efforts['Medio'].isChecked()
+        text_efforts['Alto'].trigger()
         quick.question.setPlainText('Consulta de prueba con Sol')
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba-local'}), patch.object(quick.connection, 'send') as send:
             quick.send()
             provider = send.call_args.args[0]
             assert provider.model == 'gpt-6.2-sol'
-            assert provider.payload('Prueba', '', [])['reasoning_effort'] == 'medium'
+            assert provider.payload('Prueba', '', [])['reasoning_effort'] == 'high'
             assert quick.sol_action.isChecked()
             quick.answer_received('Respuesta de prueba')
             quick.sol_action.trigger()
@@ -1045,6 +1105,7 @@ def check_realtime(quick, center):
             provider = send.call_args.args[0]
             assert provider.model == 'gpt-6-luna'
             assert provider.payload('Prueba', '', [])['reasoning_effort'] == 'xhigh'
+            assert AssistantSettings.load(quick.config_path).text_reasoning == {'gpt-6.2-sol': 'high'}
             quick.stop()
         quick.question.clear()
         quick.close()
@@ -1488,6 +1549,7 @@ def check_recovery(center, quick, directory):
 
 def check_stream_packets(parent):
     from assistant_connection import AssistantConnection, ANTHROPIC, Provider
+    from agenda_tool import NAME as REMINDER_TOOL
     from PySide6.QtNetwork import QNetworkReply
 
     conn = AssistantConnection(parent)
@@ -1505,6 +1567,21 @@ def check_stream_packets(parent):
     reply.rawHeader.return_value = b'text/event-stream'
     reply.attribute.return_value = 200
     reply.error.return_value = QNetworkReply.NetworkError.NoError
+    agenda = Mock()
+    agenda.run.return_value = '{"respuesta":"Recordatorio guardado."}'
+    question = 'Recuérdame llamar a Marta mañana a las nueve'
+    call = {'type': 'function_call', 'name': REMINDER_TOOL, 'arguments': '{"action":"create"}'}
+    conn.agenda = agenda
+    with patch.object(conn.network, 'post', return_value=reply) as post:
+        conn.send(Provider.preset('openai'), question, '', [], 'test')
+        sent = json.loads(post.call_args.args[1])
+        assert [tool['name'] for tool in sent['tools']] == [REMINDER_TOOL]
+        completed = {'type': 'response.completed', 'response': {'output': [call]}}
+        reply.readAll.return_value = f'data: {json.dumps(completed)}\n\n'.encode()
+        conn.finish(reply)
+    agenda.run.assert_called_once_with({'action': 'create'}, question)
+    assert received.pop() == 'Recordatorio guardado.'
+    reply.readAll.reset_mock(return_value=True)
     with patch.object(conn.network, 'post', return_value=reply) as post:
         conn.send(Provider.preset('openai', reasoning='low'), '¿Qué pasó hoy?', '', [], 'test')
         outgoing, body = post.call_args.args
@@ -1793,6 +1870,18 @@ def check_recent_conversations(quick, directory):
     assert stored[0].messages == (('Pregunta 10', 'Respuesta 10'),
                                   ('Segunda pregunta del mismo chat', 'Segunda respuesta'))
     assert stored[-1].messages == (('Pregunta 1', 'Respuesta 1'),)
+    current_chat = chat.chat_id
+    chat.close_idle_voice()
+    assert chat.isVisible() and chat.chat_id == current_chat
+    chat.set_voice_view(True)
+    chat.close_idle_voice()
+    assert chat.resume_after_idle
+    if chat.closing_fade.running:
+        settle(chat.closing_fade.finished)
+    chat.last_chat_activity -= chat.CHAT_IDLE_SECONDS + 1
+    chat.open_at_cursor()
+    assert not chat.resume_after_idle and chat.chat_id == current_chat
+    assert chat.question.toPlainText() == 'Texto sin enviar'
 
     chat.populate_recent_menu()
     with patch.object(chat, 'show_recent_chat') as show:

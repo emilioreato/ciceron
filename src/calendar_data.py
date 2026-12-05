@@ -2,12 +2,17 @@
 from dataclasses import dataclass
 from datetime import date
 import json
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from app_packages import atomic_json
 
+if TYPE_CHECKING:
+    from agenda_reminders import Reminder
+
 
 PERSONAL_SOURCE = 'ciceron-eventos'
+REMINDER_SOURCE = 'ciceron-recordatorios'
 
 
 @dataclass(frozen=True)
@@ -16,6 +21,7 @@ class CalendarEvent:
     uid: str
     day: date
     title: str
+    reminder: 'Reminder | None' = None
 
 
 def read_events(folder, year):

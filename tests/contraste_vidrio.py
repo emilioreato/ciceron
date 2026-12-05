@@ -683,7 +683,7 @@ with patch('edge_dock.energy_saver_active', return_value=True), \
     capture.assert_not_called()
 dock.progress = .82
 dock.layout_icons()
-assert dock.gear.isVisible()
+assert dock.footer.isVisible()
 for pure in (False, True):
     dock.pure = pure
     frame = dock.layer.grabFramebuffer()
@@ -785,10 +785,10 @@ dock.theme_dark = True
 coverage = []
 for light, ink in ((False, '#ffffff'), (True, '#343434')):
     dock.layer.light = light
-    icon = QImage(dock.gear.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    icon = QImage(dock.footer.size(), QImage.Format.Format_ARGB32_Premultiplied)
     icon.fill(0)
     painter = QPainter(icon)
-    dock.gear.render(painter, QPoint(), QRegion(), QWidget.RenderFlag(0))
+    dock.footer.render(painter, QPoint(), QRegion(), QWidget.RenderFlag(0))
     painter.end()
     pixels = [icon.pixelColor(x, y) for y in range(icon.height()) for x in range(icon.width())]
     coverage.append([pixel.alpha() for pixel in pixels])
@@ -798,7 +798,7 @@ assert coverage[0] == coverage[1], 'El trazo debe conservar la misma cobertura a
 
 dock.pure = True
 background_with_icon = dock_pixel('#dedede', True)
-dock.gear.hide()
+dock.footer.hide()
 assert dock_pixel('#dedede', True) == background_with_icon
 dock.close()
 
@@ -1273,14 +1273,18 @@ try:
         layer.set_frame(source)
         orb = voice.speaking_orb
         assert layer.capture_interval() == 40
+        orb.set_action('listening', 'Pausar conversación')
+        glyph = orb.grab().toImage()
+        ink = glyph.pixelColor(glyph.width() // 2, glyph.height() // 2)
+        assert ink.alpha() > 0 and max(ink.red(), ink.green(), ink.blue()) - min(ink.red(), ink.green(), ink.blue()) <= 2
         orb.set_active(True)
         resting_motion = orb.optical_motion()
         QTest.qWait(68)
         assert not orb.timer.isActive() and orb.optical_motion() == resting_motion
         assert layer.grabFramebuffer().pixelColor(probe) == frame.pixelColor(probe)
-        voice.voice.level_changed.emit(.9)
+        voice.realtime.level.emit(.55)
         QTest.qWait(68)
-        assert orb.level > .4
+        assert orb.level > .3
         reacting = layer.grabFramebuffer()
         assert reacting != frame
         for dx, dy in ((44, 0), (-44, 0), (0, 44), (0, -44)):
