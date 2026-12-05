@@ -354,6 +354,8 @@ class GlassBackdrop(QOpenGLWidget):
     def capture_interval(self):
         if self.opening_opacity is not None:
             return 8
+        if QApplication.instance().property('ciceronLowPower'):
+            return 83
         # The drop and its ripple can animate over the last uploaded texture.
         if self.window().property('voiceOverlay'):
             return self.ASSISTANT_CAPTURE_MS
@@ -423,9 +425,9 @@ class GlassBackdrop(QOpenGLWidget):
             if owner.property('voiceOverlay'):
                 # The worker owns the live cadence. Polling its result must
                 # never supersede a slow read with another identical request.
-                if not self.capture_following:
-                    source.submit(self.capture_hwnd, interval=self.ASSISTANT_CAPTURE_MS / 1000)
-                    self.capture_following = True
+                if self.capture_following != interval:
+                    source.submit(self.capture_hwnd, interval=interval / 1000)
+                    self.capture_following = interval
             else:
                 source.submit(self.capture_hwnd)
             latest = source.latest

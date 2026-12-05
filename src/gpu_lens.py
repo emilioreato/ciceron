@@ -531,6 +531,8 @@ class DesktopBubble(QOpenGLWidget):
         if screen is None:
             return
         interval = display_period(screen)
+        if QApplication.instance().property('ciceronLowPower'):
+            interval = max(interval, 1 / 30)
         now = time.perf_counter()
         timer_ms = self.pacing.next_interval(interval, now)
         if self.timer.interval() != timer_ms:

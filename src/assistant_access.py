@@ -135,11 +135,17 @@ class AssistantAccess(QAbstractNativeEventFilter):
     CHAT_BINDING = (0x06, 0x20)
     VOICE_BINDING = (0x03, 0x20)
     EDGE_HOLD_MS = 3500
+    EDGE_IDLE_POLL_MS = 350
+    EDGE_NEAR_POLL_MS = 90
+    EDGE_PUSH_DELAY_MS = 50
+    EDGE_PUSH_GAP_MS = 240
+    EDGE_PUSH_DISTANCE = 40
 
-    def __init__(self, open_assistant, *, open_from_edge, status_changed=None):
+    def __init__(self, open_assistant, *, open_from_edge, edge_motion=None, status_changed=None):
         super().__init__()
         self.open_assistant = open_assistant
         self.open_from_edge = open_from_edge
+        self.edge_motion = edge_motion
         self.status_changed = status_changed
         self.active = False
         self.registered = False
@@ -154,11 +160,14 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.mouse_device_timer = QTimer(singleShot=True, interval=150)
         self.mouse_device_timer.timeout.connect(self.refresh_mouse_device)
         self.edge_mode = 'off'
-        self.edge_timer = QTimer(interval=100)
+        self.edge_low_power = False
+        self.edge_timer = QTimer(interval=self.EDGE_IDLE_POLL_MS)
         self.edge_timer.timeout.connect(self.check_top_edge)
         self.edge_hold = QElapsedTimer()
-        self.edge_origin = None
+        self.edge_screen = None
         self.edge_latched = True
+        self.edge_push = 0
+        self.edge_last_push = 0
         self.last_shortcut = QElapsedTimer()
         self.pending_voice = True
         self.last_voice = None
@@ -179,17 +188,37 @@ class AssistantAccess(QAbstractNativeEventFilter):
         if mode != self.edge_mode:
             self.edge_latched = True
             self.edge_mode = mode
-        if self.receiver is None or mode == 'off':
+        if self.receiver is None or mode == 'off' or self.edge_low_power:
             self.edge_timer.stop()
+            if self.edge_motion is not None:
+                self.edge_motion(None)
         elif not self.edge_timer.isActive():
             self.edge_timer.start()
 
+    def set_edge_low_power(self, saving):
+        if self.edge_low_power != saving:
+            self.edge_low_power = saving
+            self.edge_latched = True
+            self.edge_screen = None
+            self.configure_edge(self.edge_mode)
+
     def check_top_edge(self):
+        if self.edge_low_power or self.edge_mode == 'off':
+            return
         point = QCursor.pos()
         screen = QApplication.screenAt(point)
-        if screen is None or point.y() - screen.geometry().top() >= 2:
+        area = screen.geometry() if screen is not None else None
+        centered = area is not None and area.left() + area.width() * .4 <= point.x() < area.left() + area.width() * .6
+        distance = point.y() - area.top() if centered else 120
+        interval = self.EDGE_NEAR_POLL_MS if distance < 120 else self.EDGE_IDLE_POLL_MS
+        if self.edge_timer.interval() != interval:
+            self.edge_timer.setInterval(interval)
+        if self.edge_motion is not None:
+            self.edge_motion(self.push_top_edge if distance < 24 and not self.edge_latched else None)
+        if distance >= 2:
             self.edge_latched = False
-            self.edge_origin = None
+            self.edge_screen = None
+            self.edge_push = 0
             return
         if self.edge_latched:
             return
@@ -197,12 +226,30 @@ class AssistantAccess(QAbstractNativeEventFilter):
         if any(key_state(button) & 0x8000 for button in (1, 2, 4, 5, 6)):
             self.edge_latched = True
             return
-        if self.edge_origin is None or abs(point.x() - self.edge_origin) > 12:
-            self.edge_origin = point.x()
+        if screen != self.edge_screen:
+            self.edge_screen = screen
+            self.edge_push = 0
+            self.edge_last_push = 0
             self.edge_hold.start()
         elif self.edge_hold.elapsed() >= self.EDGE_HOLD_MS:
             self.edge_latched = True
             self.open_from_edge(shortcut=self.edge_mode == 'voice')
+
+    def push_top_edge(self, dy):
+        self.check_top_edge()
+        if self.edge_latched or self.edge_screen is None:
+            return
+        elapsed = self.edge_hold.elapsed()
+        if elapsed < self.EDGE_PUSH_DELAY_MS:
+            return
+        if elapsed - self.edge_last_push > self.EDGE_PUSH_GAP_MS:
+            self.edge_push = 0
+        self.edge_last_push = elapsed
+        self.edge_push = max(0, self.edge_push - dy)
+        if self.edge_push >= self.EDGE_PUSH_DISTANCE:
+            self.edge_latched = True
+            QTimer.singleShot(0, lambda: self.open_from_edge(shortcut=self.edge_mode == 'voice')
+                              if self.active and not self.edge_low_power and self.edge_mode != 'off' else None)
 
     def configure_keyboard(self, voice, chat):
         controls = ((self.SHORTCUT_ID, 'keyboard_binding', 'registered', voice),
@@ -246,6 +293,8 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.cancel_pending()
         self.mouse_device_timer.stop()
         self.edge_timer.stop()
+        if self.edge_motion is not None:
+            self.edge_motion(None)
         self.last_shortcut.invalidate()
         app = QApplication.instance()
         app.removeNativeEventFilter(self)

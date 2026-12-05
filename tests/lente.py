@@ -268,6 +268,15 @@ def run():
             bubble=DesktopBubble();bubble.start();app.processEvents()
             assert bubble.isValid() and not bubble.gl_error
             assert bubble.windowFlags() & Qt.WindowType.WindowTransparentForInput
+            with patch('gpu_lens.display_period', return_value=1 / 120):
+                app.setProperty('ciceronLowPower', True)
+                try:
+                    bubble.tick()
+                    assert bubble.timer.interval() == 33
+                finally:
+                    app.setProperty('ciceronLowPower', False)
+                bubble.tick()
+                assert bubble.timer.interval() == 8
             cursor.pos.return_value=center+QPoint(24,16);bubble.follow_cursor()
             assert abs(bubble.geometry().center().x()-center.x()-24)<=1
             assert abs(bubble.geometry().center().y()-center.y()-16)<=1

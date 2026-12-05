@@ -351,6 +351,15 @@ with (
     for _ in range(3):
         layer.refresh()
     source.submit.assert_called_once_with(int(window.winId()), interval=.040)
+    app.setProperty('ciceronLowPower', True)
+    layer.refresh()
+    layer.refresh()
+    source.submit.assert_called_with(int(window.winId()), interval=.083)
+    assert source.submit.call_count == 2
+    app.setProperty('ciceronLowPower', False)
+    layer.refresh()
+    source.submit.assert_called_with(int(window.winId()), interval=.040)
+    assert source.submit.call_count == 3
     layer.stop()
     assert not layer.capture_following
 window.close()

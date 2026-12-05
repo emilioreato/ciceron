@@ -1037,6 +1037,12 @@ with TemporaryDirectory() as temporary:
             assert dock.pointer_over_dock()
     assert dock.width() - dock.optic_rect().right() == dock.width() - dock.material_rect().right() == 4
     assert not dock.mask().contains(module.QPoint(edge.x(), dock.handle.y() - 1))
+    left = next(x for x in range(dock.width()) if dock.mask().contains(module.QPoint(x, edge.y())))
+    near_left = dock.mapToGlobal(module.QPoint(left - 8, edge.y()))
+    assert not dock.pointer_in_left_margin(near_left)
+    with patch.object(dock, 'progress', 1.0), patch.object(dock, 'transition_to', 1.0):
+        assert dock.pointer_in_left_margin(near_left)
+        assert not dock.pointer_in_left_margin(near_left - module.QPoint(1, 0))
     frame = dock.grab().toImage()
     assert frame.pixelColor(frame.width() - 1, round(edge.y() * frame.devicePixelRatio())).alpha() == 0
     handle = dock.grab().toImage()

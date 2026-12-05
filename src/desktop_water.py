@@ -780,4 +780,6 @@ class DesktopWaterTrail(QObject):
             self.stop_capture()
 
         period = min((display_period(screen) for screen in active), default=1 / 60)
+        if QApplication.instance().property('ciceronLowPower'):
+            period = max(period, 1 / 30)
         self.next_frame = max(self.next_frame + period, now + period / 2)

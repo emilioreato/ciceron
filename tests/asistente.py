@@ -485,7 +485,8 @@ def check_mouse_hook_pump():
 def check_top_edge_shortcut(center, config_path):
     access = center.assistant_access
     control = center.assistant_edge_control
-    assert control.currentData() == 'off' and not access.edge_timer.isActive()
+    assert control.currentData() == 'chat' and not access.edge_timer.isActive()
+    control.setCurrentIndex(control.findData('off'))
     clock = Mock(elapsed=Mock(return_value=access.EDGE_HOLD_MS - 1))
     screen = Mock(geometry=Mock(return_value=QRect(-1920, -180, 1920, 1080)))
     with (patch.object(access, 'receiver', Mock(winId=Mock(return_value=123))),
@@ -495,6 +496,7 @@ def check_top_edge_shortcut(center, config_path):
           patch('assistant_access.QCursor.pos', return_value=QPoint(-850, -180)) as pointer,
           patch.object(QApplication, 'screenAt', return_value=screen),
           patch('assistant_access.key_state', return_value=0) as buttons,
+          patch.dict(center.open_assistant_from_edge.__func__.__globals__, low_power=lambda: False),
           patch.object(access, 'edge_hold', clock),
           patch.object(center, 'open_quick_assistant') as opened):
         control.setCurrentIndex(control.findData('chat'))
@@ -502,6 +504,10 @@ def check_top_edge_shortcut(center, config_path):
         assert json.loads(config_path.read_text(encoding='utf-8'))['assistant_top_edge'] == 'chat'
         access.check_top_edge()
         clock.start.assert_not_called()  # A pointer already parked there does not count.
+        pointer.return_value.setX(-1550)
+        access.check_top_edge()
+        clock.start.assert_not_called()  # Outside the central fifth.
+        pointer.return_value.setX(-850)
         pointer.return_value.setY(-160)
         access.check_top_edge()
         pointer.return_value.setY(-180)
@@ -511,8 +517,7 @@ def check_top_edge_shortcut(center, config_path):
         clock.elapsed.return_value = access.EDGE_HOLD_MS
         pointer.return_value.setX(-815)
         access.check_top_edge()
-        assert clock.start.call_count == 2
-        opened.assert_not_called()
+        assert clock.start.call_count == 1
         access.check_top_edge()
         access.check_top_edge()
         opened.assert_called_once_with(shortcut=False)
@@ -540,6 +545,31 @@ def check_top_edge_shortcut(center, config_path):
         access.check_top_edge()
         assert opened.call_count == 2 and opened.call_args.kwargs == {'shortcut': True}
 
+        clock.elapsed.return_value = 0
+        pointer.return_value.setY(-160)
+        access.check_top_edge()
+        pointer.return_value.setY(-180)
+        access.push_top_edge(-120)
+        QApplication.processEvents()
+        assert opened.call_count == 2
+        clock.elapsed.return_value = access.EDGE_PUSH_DELAY_MS
+        access.push_top_edge(-24)
+        QApplication.processEvents()
+        assert opened.call_count == 2
+        access.push_top_edge(-12)
+        QApplication.processEvents()
+        assert opened.call_count == 2
+        access.push_top_edge(-4)
+        QApplication.processEvents()
+        assert opened.call_count == 3
+
+        access.set_edge_low_power(True)
+        assert not access.edge_timer.isActive()
+        access.check_top_edge()
+        access.set_edge_low_power(False)
+        assert access.edge_timer.isActive()
+        access.check_top_edge()
+        assert opened.call_count == 3
         access.stop()
         assert not access.edge_timer.isActive()
     center.assistant_access = None

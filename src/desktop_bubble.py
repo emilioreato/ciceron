@@ -13,6 +13,7 @@ class DesktopParticles(QWidget):
     COLORS = tuple(QColor(value) for value in ('#59aadd', '#56bdab', '#9186d6', '#729fe0'))
     COLOR_CYCLE_SECONDS = 20.0
     COLOR_STEP = 1 / 720
+    IDLE_COLOR_SECONDS = .125
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
@@ -26,6 +27,7 @@ class DesktopParticles(QWidget):
         self.rest = 0
         self.color_started_at = time.monotonic()
         self.last_color_turn = None
+        self.last_color_update = 0.0
         self.palette = self.COLORS
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -52,21 +54,26 @@ class DesktopParticles(QWidget):
             for color in self.COLORS
         )
         self.last_color_turn = turn
+        self.last_color_update = now
         return True
 
     def update_pointer(self):
         now = time.monotonic()
         position = QCursor.pos()
+        saving = QApplication.instance().property('ciceronLowPower')
         if position == self.pointer:
             self.rest += 1
-            if self.rest >= 8 and self.timer.interval() < 24:
-                self.timer.setInterval(24)
-            if self.update_palette(now):
+            idle_interval = 55 if saving else 24
+            if self.rest >= 8 and self.timer.interval() != idle_interval:
+                self.timer.setInterval(idle_interval)
+            if not saving and now - self.last_color_update >= self.IDLE_COLOR_SECONDS and self.update_palette(now):
                 self.update()
             return
         display = QApplication.screenAt(position)
         refresh = display.refreshRate() if display else 60
         interval = max(7, round(1000 / max(30, min(144, refresh))))
+        if saving:
+            interval = max(33, interval)
         if self.timer.interval() != interval:
             self.timer.setInterval(interval)
         self.rest = 0

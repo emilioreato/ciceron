@@ -39,7 +39,7 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False,
                assistant_click_mode='voice', assistant_dock_layout='integrated',
                assistant_back='ctrl', assistant_forward='ctrl',
-               assistant_hotkey='ctrl-alt-space', assistant_chat_hotkey=None, assistant_top_edge='off')
+               assistant_hotkey='ctrl-alt-space', assistant_chat_hotkey=None, assistant_top_edge='chat')
 ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
 ASSISTANT_TOP_EDGE = {'off': 'Desactivado', 'chat': 'Abrir chat', 'voice': 'Abrir voz'}
 ASSISTANT_HOTKEYS = {
@@ -948,7 +948,7 @@ class App:
         edge.setCurrentIndex(edge.findData(self.cfg['assistant_top_edge']))
         edge.currentIndexChanged.connect(lambda index: self.change_preference(
             'assistant_top_edge', edge.itemData(index), edge))
-        row('Gesto en el borde superior', 'Deja el puntero arriba durante 3,5 s sin pulsar ningún botón.',
+        row('Gesto en el borde superior', 'Mantén el puntero 3,5 s en el 20 % central del borde. Se pausa con ahorro de batería.',
             control=edge)
         self.assistant_mouse_controls = []
         for key, title, action in (
@@ -1259,6 +1259,7 @@ class App:
         self.refresh_dock()
         self.dock.set_glass(self.window.glass)
         self.dock.set_motion_enabled(self.cfg['dock_motion'])
+        self.dock.set_background_power(self.background_low_power)
         self.dock.transparency = self.window.transparency
         if self.dock.isVisible():
             return
@@ -1480,10 +1481,12 @@ class App:
             from assistant_access import AssistantAccess
             self.assistant_access = AssistantAccess(self.open_assistant_hotkey,
                                                    open_from_edge=self.open_assistant_from_edge,
+                                                   edge_motion=self.watch_top_edge_motion,
                                                    status_changed=self.update_assistant_shortcut_detail)
         access = self.assistant_access
         access.configure_keyboard(*(ASSISTANT_HOTKEYS[self.cfg[key]][1:] for key in self.assistant_keyboards))
         access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
+        access.set_edge_low_power(self.background_low_power)
         access.configure_edge(self.cfg['assistant_top_edge'])
         if not access.active:
             access.start()
@@ -1576,11 +1579,17 @@ class App:
         self.open_quick_assistant(shortcut=True)
 
     def open_assistant_from_edge(self, *, shortcut):
-        if QApplication.activeModalWidget() is not None:
+        if low_power():
+            self.set_background_power(True)
             return
-        if (self.quick_assistant is None or not self.quick_assistant.isVisible()
-                or self.quick_assistant.compact_voice != shortcut):
+        if QApplication.activeModalWidget() is None and (
+                self.quick_assistant is None or not self.quick_assistant.isVisible()):
             self.open_quick_assistant(shortcut=shortcut)
+
+    def watch_top_edge_motion(self, callback):
+        if self.dock is not None and self.dock.top_edge_motion != callback:
+            self.dock.top_edge_motion = callback
+            self.dock.sync_mouse_press()
 
     def open_quick_assistant(self, *, dictate=False, shortcut=False, toggle_chat=False):
         if not self.cfg['assistant_enabled']:
@@ -2499,6 +2508,11 @@ class App:
     def set_background_power(self, saving):
         if self.background_low_power != saving:
             self.background_low_power = saving
+            QApplication.instance().setProperty('ciceronLowPower', saving)
+            if self.dock is not None:
+                self.dock.set_background_power(saving)
+            if self.assistant_access is not None:
+                self.assistant_access.set_edge_low_power(saving)
             self.tick()
 
     def focus_alert_finished(self, alert):

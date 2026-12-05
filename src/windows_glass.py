@@ -396,7 +396,7 @@ class PanelMousePress:
             device = RawInputRegistration(1, 2, 0x00000001, None)  # RIDEV_REMOVE
             register_raw_input(C.byref(device), 1, C.sizeof(device))
 
-    def button_press(self, message):
+    def button_press(self, message, motion=None):
         registration = self.receiver
         if registration is None or message.hWnd != registration[0]:
             return None
@@ -405,8 +405,11 @@ class PanelMousePress:
         size = W.UINT(C.sizeof(self.packet))
         read = get_raw_input(message.lParam, 0x10000003, C.byref(self.packet), C.byref(size),
                              C.sizeof(RawInputHeader))  # RID_INPUT
-        if read == C.sizeof(self.packet) and self.packet.header.kind == 0 and self.packet.buttons & 0x0015:
-            return registration[1], window_at(message.pt) or 0
+        if read == C.sizeof(self.packet) and self.packet.header.kind == 0:
+            if motion is not None and not self.packet.flags & 1 and self.packet.y:
+                motion(self.packet.y)
+            if self.packet.buttons & 0x0015:
+                return registration[1], window_at(message.pt) or 0
         return None
 
 

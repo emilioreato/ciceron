@@ -1192,7 +1192,8 @@ class EdgeDock(QWidget):
     ASSISTANT_GAP = 6
     HOVER_DELAY_MS = 16
     HOVER_PROBE_MS = 40
-    HOVER_IDLE_PROBE_MS = 120
+    HOVER_IDLE_PROBE_MS = 350
+    HOVER_SAVER_PROBE_MS = 700
     EDGE_CHECK_MS = 2000
     CAPTURE_IDLE_MS = 350
     APPS_LEAVE_DELAY = .165
@@ -1200,6 +1201,7 @@ class EdgeDock(QWidget):
     OPENING_POLL_MS = 8
     OPENING_CAPTURE_SECONDS = GLASS_OPENING_SECONDS
     HIDE_DELAY = .085
+    LEFT_KEEP_OPEN_MARGIN = 8
     ICONS_VISIBLE_AT = .76
     HANDLE_FADE_END = 0.90
     HANDLE_OPACITY_END = 0.62
@@ -1223,6 +1225,8 @@ class EdgeDock(QWidget):
         self.panel_fold = None
         self.fold_for_panel = None
         self.panel_mouse_press = PanelMousePress()
+        self.background_low_power = False
+        self.top_edge_motion = None
         self.panel_session = 0
         self.assistant_view = None
         self.assistant_session = 0
@@ -1772,7 +1776,7 @@ class EdgeDock(QWidget):
         if (self._shutting_down or capture_mode() or not self.isVisible() or
                 (self.progress < 1.0 and self.transition_to <= 0)):
             return
-        full = self.glass_enabled and not energy_saver_active()
+        full = self.glass_enabled and not self.background_low_power and not energy_saver_active()
         if full and (self.backdrop is None or self.layer.frame is None):
             self.layer.show()
             self.layer.lower()
@@ -1781,10 +1785,10 @@ class EdgeDock(QWidget):
             elif self.backdrop is not None:
                 self.stop_capture()
         if not full and self.backdrop is not None:
-            self.stop_capture()
+            self.stop_capture(keep_tone=True, keep_lens=True)
         if self.panel is not None:
-            self.panel.capture_enabled = self.panel.prepare_layer(self.backdrop is not None)
-        if self.backdrop is not None and not self.capture_timer.isActive():
+            self.panel.capture_enabled = self.panel.prepare_layer(full and self.backdrop is not None)
+        if full and self.backdrop is not None and not self.capture_timer.isActive():
             self.capture_timer.start(self.capture_interval())
             self.capture()
         self.set_capture_folded(False)
@@ -2007,7 +2011,8 @@ class EdgeDock(QWidget):
             return
         position = self.mapFromGlobal(QCursor.pos())
         near = self.handle.geometry().adjusted(-160, -110, 160, 110).contains(position)
-        interval = self.HOVER_PROBE_MS if near else self.HOVER_IDLE_PROBE_MS
+        idle = self.HOVER_SAVER_PROBE_MS if self.background_low_power else self.HOVER_IDLE_PROBE_MS
+        interval = self.HOVER_PROBE_MS if near else idle
         if self.hover_probe.interval() != interval:
             self.hover_probe.setInterval(interval)
         if not near or not self.pointer_over_dock():
@@ -2026,6 +2031,12 @@ class EdgeDock(QWidget):
         circle = self.assistant_rect()
         return (not circle.isEmpty() and circle.left() <= point.x() <= circle.right()
                 and circle.bottom() <= point.y() <= self.material_rect().top())
+
+    def pointer_in_left_margin(self, pointer):
+        if self.progress <= 0 or self.transition_to <= 0:
+            return False
+        point = self.mapFromGlobal(pointer)
+        return self.mask().contains(point + QPoint(self.LEFT_KEEP_OPEN_MARGIN, 0))
 
     def confirm_hover(self):
         if self.isVisible() and not self.hover_blocked and self.pointer_over_dock():
@@ -2056,7 +2067,18 @@ class EdgeDock(QWidget):
 
     def can_capture_opening(self):
         return (QApplication.platformName() == 'windows' and self.glass_enabled and
-                not capture_mode() and not energy_saver_active())
+                not self.background_low_power and not capture_mode() and not energy_saver_active())
+
+    def set_background_power(self, saving):
+        if self.background_low_power == saving:
+            return
+        self.background_low_power = saving
+        if saving:
+            self.glass_timer.stop()
+            self.stop_capture(keep_tone=True, keep_lens=True)
+        else:
+            self.prepare_layer()
+        self.probe_hover()
 
     def prefetch_dock_glass(self):
         if not self.can_capture_opening() or not self.layer.isValid() or self.layer.error:
@@ -2126,7 +2148,7 @@ class EdgeDock(QWidget):
         self.leave_at = time.monotonic() + self.HIDE_DELAY
         self.update_dock()
         if (self.opening_glass is None and self.transition_to > 0 and self.glass_enabled and not capture_mode() and
-                not energy_saver_active()):
+                not self.background_low_power and not energy_saver_active()):
             self.prepare_layer()
         if (self.progress == 1.0 and self.glass_enabled and not capture_mode() and
                 not self.capture_timer.isActive() and not self.glass_timer.isActive()):
@@ -2145,7 +2167,7 @@ class EdgeDock(QWidget):
                     and self.apps_toggle.rect().contains(self.apps_toggle.mapFromGlobal(pointer))):
                 self.apps_hover_timer.start(0)
         self.probe_apps_crossing(self.mapFromGlobal(pointer))
-        over_dock = self.pointer_over_dock()
+        over_dock = self.pointer_over_dock() or self.pointer_in_left_margin(pointer)
         if self.transition_to == 0:
             if self.progress == 0 and self.hover_blocked:
                 over_dock = False
@@ -2717,7 +2739,7 @@ class EdgeDock(QWidget):
     def nativeEvent(self, event_type, message):
         msg = wintypes.MSG.from_address(int(message))
         if msg.message == PanelMousePress.MESSAGE:
-            press = self.panel_mouse_press.button_press(msg)
+            press = self.panel_mouse_press.button_press(msg, self.top_edge_motion)
             if press is not None:
                 session, target = press
                 assistant_session = self.assistant_session
@@ -2740,7 +2762,7 @@ class EdgeDock(QWidget):
     def sync_mouse_press(self):
         # Windows allows only one raw mouse receiver per process.
         if (not self._shutting_down and QApplication.platformName() == 'windows'
-                and (self.panel is not None or self.assistant_view is not None)):
+                and (self.panel is not None or self.assistant_view is not None or self.top_edge_motion is not None)):
             self.panel_mouse_press.start(int(self.winId()), self.panel_session)
         else:
             self.panel_mouse_press.stop()

@@ -124,6 +124,12 @@ with TemporaryDirectory() as temporary:
     assert dock.handle.isHidden() and not dock.animation.isActive()
     dock.edge_check.timeout.emit()
     assert dock.progress == 0.0 and dock.handle.isVisible() and dock.hover_probe.isActive()
+    with patch('edge_dock.QCursor.pos', return_value=module.QPoint(-10000, -10000)):
+        controller.set_background_power(True)
+        assert dock.hover_probe.interval() == dock.HOVER_SAVER_PROBE_MS
+        assert not dock.capture_timer.isActive()
+        controller.set_background_power(False)
+        assert dock.hover_probe.interval() == dock.HOVER_IDLE_PROBE_MS
     with patch.object(dock, 'pointer_over_dock', return_value=False):
         dock.handle.pressed.emit()
         assert dock.transition_to == 1.0

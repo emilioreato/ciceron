@@ -1160,7 +1160,7 @@ try:
             assert orb_image.pixelColor(orb_image.width() // 3, orb_image.height() // 2).alpha() == 0
             staged.dismiss()
             wait_for_opening(lambda: not staged.isVisible())
-        assert staged.voice_idle_timer.interval() == 5000 and not staged.voice_idle_timer.isActive()
+        assert staged.voice_idle_timer.interval() == 15000 and not staged.voice_idle_timer.isActive()
         staged.voice_idle_timer.setInterval(240)
         staged.open_at_cursor(shortcut=True)
         QTest.qWait(145)
