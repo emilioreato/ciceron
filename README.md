@@ -16,13 +16,22 @@
 
 Desde el borde derecho puedes abrir tus herramientas. **Mis aplicaciones** reúne las integradas, los programas vinculados y las miniapps que importes.
 
-| Mis aplicaciones | Timer y bloqueo web |
-| --- | --- |
-| ![Ventana Mis aplicaciones con Timer, Asistente, Navegador, Gadgets y Agenda](assets/readme/ui/general-v2.png) | ![Timer con objetivo, fecha, avisos de distracción y controles de inicio](assets/readme/ui/timer-v2.png)<br>![Pausa Feed activada en el panel Bloqueo web](assets/readme/ui/bloqueo-web.png) |
+<table align="center">
+  <thead>
+    <tr><th>Mis aplicaciones</th><th>Timer y bloqueo web</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="assets/readme/ui/general-v2.png"><img src="assets/readme/ui/general-v2.png" width="390" alt="Ventana completa de Mis aplicaciones"></a></td>
+      <td>
+        <a href="assets/readme/ui/timer-v2.png"><img src="assets/readme/ui/timer-v2.png" width="300" alt="Timer con objetivo, fecha y avisos de distracción"></a><br>
+        <a href="assets/readme/ui/bloqueo-web.png"><img src="assets/readme/ui/bloqueo-web.png" width="300" alt="Panel Bloqueo web con Pausa Feed activada"></a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-<p align="center">
-  <img src="assets/readme/ui/barra-clara-oscura.png" width="360" alt="Barra lateral completa en claro y oscuro, con Asistente, Timer, Navegador, Notas, Gadgets, Agenda y Ajustes">
-</p>
+<p align="center"><a href="assets/readme/ui/barra-clara-oscura.png"><img src="assets/readme/ui/barra-clara-oscura.png" width="256" alt="Barra lateral completa en claro y oscuro, con Asistente, Timer, Navegador, Notas, Gadgets, Agenda y Ajustes"></a></p>
 
 ## Instalar
 

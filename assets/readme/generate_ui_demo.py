@@ -97,6 +97,14 @@ def save_widget(widget, path: Path, *, scene=None, offset=QPoint(), scale=2):
     else:
         painter.drawImage(result.rect(), scene)
         window_rect = QRect(offset * scale, widget.size() * scale)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(21, 32, 54, 7))
+        shadow = QRectF(window_rect).translated(0, 3 * scale)
+        for spread in range(10, 0, -2):
+            margin = spread * scale
+            painter.drawRoundedRect(shadow.adjusted(-margin, -margin, margin, margin),
+                                    (16 + spread) * scale, (16 + spread) * scale)
         outline = QPainterPath()
         outline.addRoundedRect(QRectF(window_rect), 16 * scale, 16 * scale)
         painter.setClipPath(outline)
@@ -241,24 +249,21 @@ def capture_assistant(app, isolated):
 
 def desktop_scene(size, *, light):
     image = QImage(size, QImage.Format.Format_RGBA8888)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    gradient = QLinearGradient(0, 0, size.width(), size.height())
-    gradient.setColorAt(0, QColor('#e0edf3' if light else '#202d37'))
-    gradient.setColorAt(1, QColor('#9fb6bf' if light else '#394f57'))
-    painter.fillRect(image.rect(), gradient)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor('#cddde3' if light else '#2c3c46'))
-    painter.drawRoundedRect(QRectF(18, 30, size.width() - 18, size.height() - 57), 18, 18)
-    painter.setBrush(QColor('#eef4f3' if light else '#3a5058'))
-    painter.drawRoundedRect(QRectF(29, 46, size.width() * .49, size.height() * .68), 12, 12)
-    painter.end()
+    with QPainter(image) as painter:
+        gradient = QLinearGradient(0, size.height(), size.width(), 0)
+        gradient.setColorAt(0, QColor('#c5d0df' if light else '#172133'))
+        gradient.setColorAt(1, QColor('#e4e9f1' if light else '#394761'))
+        painter.fillRect(image.rect(), gradient)
+        glow = QRadialGradient(size.width() * .88, size.height() * .68, size.width() * .79)
+        glow.setColorAt(0, QColor('#a6bace' if light else '#263e52'))
+        glow.setColorAt(1, QColor(0, 0, 0, 0))
+        painter.fillRect(image.rect(), glow)
     return image
 
 
 def save_framed_window(widget, app, filename):
-    inset = QPoint(44, 36)
-    scene = desktop_scene(widget.size() + QSize(inset.x() * 2, inset.y() * 2), light=True)
+    inset = QPoint(34, 30)
+    scene = desktop_scene(widget.size() + QSize(inset.x() * 2, inset.y() * 2), light=not widget.dark)
     layer = add_synthetic_material(widget, app, scene.copy(QRect(inset, widget.size())))
     try:
         return save_widget(widget, OUTPUT / filename, scene=scene, offset=inset)
@@ -268,14 +273,21 @@ def save_framed_window(widget, app, filename):
             layer.deleteLater()
 
 
-def capture_main(center, app, version, filename, page='general', *, size=(520, 650)):
-    center.cfg.update(ui_version=version, theme='light', glass=True, clarity='balanced')
+def capture_main(center, app, version, filename):
+    center.cfg.update(ui_version=version, theme='dark', glass=True, clarity='balanced')
     center.apply_appearance()
-    center.select_page(page)
-    center.window.setFixedSize(*size)
+    center.select_page('general')
+    center.window.resize(520, 650)
     move_hidden(center.window, app)
     center.window.show()
     app.processEvents()
+    page = center.pages.currentWidget()
+    last_card, _ = center.builtin_cards[-1]
+    bottom = last_card.mapTo(center.window, last_card.rect().bottomLeft()).y()
+    center.window.setFixedSize(520, bottom + 21)
+    app.processEvents()
+    if page.verticalScrollBar().maximum() > 0:
+        raise RuntimeError('La galería recortaría contenido en Mis aplicaciones.')
     try:
         dimensions = save_framed_window(center.window, app, filename)
         print(f'{filename} · {dimensions.width()}×{dimensions.height()}')
@@ -320,16 +332,17 @@ def capture_sidebar(center, app):
         scenes = []
         try:
             for label, light in (('Claro', True), ('Oscuro', False)):
-                scene = desktop_scene(QSize(210, dock.height() + 52), light=light)
-                offset = QPoint(scene.width() - dock.width() - 23, 26)
+                scene = desktop_scene(QSize(144, dock.height() + 88), light=light)
+                offset = QPoint((scene.width() - dock.width()) // 2, 20)
                 crop = scene.copy(QRect(offset, dock.size())).scaled(bounds[2], bounds[3])
                 dock.layer.set_frame(crop.convertToFormat(QImage.Format.Format_RGB32), bounds)
                 app.processEvents()
                 with QPainter(scene) as painter:
                     painter.setFont(QFont('Segoe UI', 13))
-                    painter.setPen(QColor('#233842' if light else '#ebf1f3'))
-                    painter.drawText(28, 62, label)
                     painter.drawPixmap(QRect(offset, dock.size()), dock.grab())
+                    painter.setPen(QColor('#27354a' if light else '#ebeff6'))
+                    painter.drawText(QRect(0, scene.height() - 57, scene.width(), 36),
+                                     Qt.AlignmentFlag.AlignCenter, label)
                 scenes.append(scene)
             if dock.layer.error:
                 raise RuntimeError(dock.layer.error)
@@ -337,11 +350,13 @@ def capture_sidebar(center, app):
             dock.hide()
             dock.shutdown()
             center.dock = None
-        result = QImage(880, scenes[0].height() * 2, QImage.Format.Format_ARGB32_Premultiplied)
+        tile_width = scenes[0].width()
+        tile_height = scenes[0].height()
+        result = QImage(tile_width * 4, tile_height * 2, QImage.Format.Format_ARGB32_Premultiplied)
         result.fill(Qt.GlobalColor.transparent)
         with QPainter(result) as painter:
             for index, scene in enumerate(scenes):
-                painter.drawImage(QRect(index * 460, 0, 420, result.height()), scene)
+                painter.drawImage(QRect(index * tile_width * 2, 0, tile_width * 2, result.height()), scene)
         if not result.save(str(OUTPUT / 'barra-clara-oscura.png'), 'PNG'):
             raise OSError('No se pudo guardar la comparación de la barra lateral.')
 
@@ -438,7 +453,6 @@ def main():
             center = module.App()
 
         capture_sidebar(center, app)
-        center.window.setFixedSize(520, 650)
         capture_main(center, app, 'v2', 'general-v2.png')
 
         center.cfg.update(title='Sesión de enfoque', target='2027-01-15T09:00:00',
