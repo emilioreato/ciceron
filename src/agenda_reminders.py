@@ -9,6 +9,9 @@ from app_packages import atomic_json
 
 
 REPEATS = {'none': 'Una vez', 'daily': 'Cada día', 'weekdays': 'De lunes a viernes', 'weekly': 'Cada semana'}
+REMINDER_LIMIT = 2000
+# A title can take up to six UTF-8 bytes per character after JSON escaping.
+REMINDER_FILE_LIMIT = 3_000_000
 
 
 def local_minute(value):
@@ -49,7 +52,7 @@ class ReminderStore:
         if path.is_symlink() or path.parent.is_symlink() or path.parent.is_junction():
             raise ValueError('El archivo de recordatorios apunta fuera de la Agenda.')
         try:
-            if path.stat().st_size > 1_000_000:
+            if path.stat().st_size > REMINDER_FILE_LIMIT:
                 raise ValueError('El archivo de recordatorios es demasiado grande.')
             data = json.loads(path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -85,8 +88,8 @@ class ReminderStore:
                 local_minute(field)
 
     def write(self, reminders):
-        if len(reminders) > 2000:
-            raise ValueError('La Agenda admite hasta 2000 recordatorios.')
+        if len(reminders) > REMINDER_LIMIT:
+            raise ValueError(f'La Agenda admite hasta {REMINDER_LIMIT} recordatorios.')
         atomic_json(self.path, {'schema': 1, 'reminders': [asdict(item) for item in reminders]})
 
     def save(self, title, when, repeat='none', *, uid=None, now=None):
@@ -134,11 +137,18 @@ class ReminderStore:
             alarm = None if from_notice else old.alarm
             base = max(now, alarm or now)
             delay = timedelta(minutes=minutes + bool(base.second or base.microsecond))
-            updated = replace(old, done=False, snooze=minute(base + delay))
+            try:
+                updated = replace(old, done=False, snooze=minute(base + delay))
+            except OverflowError as error:
+                raise ValueError('El aviso pospuesto queda fuera de las fechas que admite la Agenda.') from error
             if old.repeat == 'none' and not old.last_notice:
                 updated = replace(updated, when=updated.snooze, snooze='')
             elif old.repeat != 'none' and alarm == local_minute(old.when):
-                updated = replace(updated, when=minute(next_occurrence(alarm, old.repeat, base)))
+                next_day = next_occurrence(alarm, old.repeat, base)
+                if next_day is None:
+                    updated = replace(updated, when=updated.snooze, snooze='', repeat='none', last_notice='')
+                else:
+                    updated = replace(updated, when=minute(next_day))
         else:
             raise ValueError('Podés posponer el recordatorio entre 1 y 1440 minutos.')
         self.write([updated if item.id == uid else item for item in reminders])
@@ -153,10 +163,15 @@ class ReminderStore:
             if alarm is not None and alarm <= now:
                 due.append(reminder)
                 when = local_minute(reminder.when)
+                repeat = reminder.repeat
                 if reminder.repeat != 'none' and when <= now:
-                    when = next_occurrence(when, reminder.repeat, now)
+                    next_day = next_occurrence(when, repeat, now)
+                    if next_day is None:
+                        repeat = 'none'
+                    else:
+                        when = next_day
                 snooze = reminder.snooze if reminder.snooze and local_minute(reminder.snooze) > now else ''
-                reminder = replace(reminder, when=minute(when), last_notice=minute(alarm), snooze=snooze)
+                reminder = replace(reminder, when=minute(when), repeat=repeat, last_notice=minute(alarm), snooze=snooze)
             updated.append(reminder)
         if due:
             self.write(updated)
@@ -165,9 +180,12 @@ class ReminderStore:
 
 def next_occurrence(when, repeat, now):
     step = 7 if repeat == 'weekly' else 1
-    when += timedelta(days=max(1, (now.date() - when.date()).days // step) * step)
-    if when <= now:
-        when += timedelta(days=step)
-    while repeat == 'weekdays' and when.weekday() > 4:
-        when += timedelta(days=1)
-    return when
+    try:
+        when += timedelta(days=max(1, (now.date() - when.date()).days // step) * step)
+        if when <= now:
+            when += timedelta(days=step)
+        while repeat == 'weekdays' and when.weekday() > 4:
+            when += timedelta(days=1)
+        return when
+    except OverflowError:
+        return None

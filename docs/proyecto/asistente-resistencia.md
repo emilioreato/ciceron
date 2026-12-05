@@ -6,6 +6,8 @@ Las pruebas de concurrencia viven en `tests/asistente.py` y `tests/asistente_nuc
 
 ## Reposo y recuperación
 
+- El compositor conserva los textos de los borradores localmente, incluso si exceden el límite de envío. El guardado es atómico y se reintenta si falla. Los archivos adjuntos y los recortes que el asistente leyó por separado se vuelven a autorizar o adjuntar después de reiniciar.
+- Si Windows demora en liberar la salida o la conexión deja de drenar la cola de audio, se cierra el turno con un aviso. Las pruebas simulan siete días transcurridos y un reproductor que no responde al cierre.
 - La voz en directo cierra la burbuja tras 15 segundos de silencio o de pausa manual. La voz detectada localmente reinicia el plazo aunque el proveedor todavía no haya reconocido el inicio o el final de la frase. La prueba avanza el reloj, mantiene la sesión al detectar voz y verifica que reabrir tras el cierre automático conserva la conversación.
 - Una respuesta final sin audio se conserva en el chat y devuelve la conversación a la espera. Los eventos tardíos de una conexión cerrada se descartan.
 - Si el disco tarda, el escritor del historial conserva la actualización más reciente pendiente. La prueba bloquea la escritura mientras llegan 50 actualizaciones y verifica que el último historial queda completo.

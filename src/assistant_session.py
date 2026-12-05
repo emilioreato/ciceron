@@ -37,10 +37,6 @@ class Exchange:
     copied: str
     partial: bool
 
-    @property
-    def display_answer(self):
-        return ('Respuesta parcial\n' if self.partial else '') + self.answer
-
 
 class AssistantSession:
     def __init__(self):

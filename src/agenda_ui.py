@@ -145,8 +145,8 @@ class CalendarDialog(ExpandableDialog):
 
     def refresh(self, *, select=None):
         current = self.items.currentItem()
-        if select is None and current is not None:
-            select = current.data(Qt.ItemDataRole.UserRole)
+        if select is None:
+            select = current.data(Qt.ItemDataRole.UserRole) if current is not None else self.editing
         error = ''
         try:
             events = self.visible_events()
@@ -175,7 +175,11 @@ class CalendarDialog(ExpandableDialog):
                     selected_item = item
             self.items.setCurrentItem(selected_item)
         self.copy.setEnabled(self.items.count() > 0)
-        self.status.setText(error or ('' if self.items.count() else 'No hay eventos en esta vista.'))
+        self.update_edit_actions()
+        message = '' if self.items.count() else 'No hay eventos en esta vista.'
+        if self.editing is not None and not self.editing_is_selected():
+            message = 'El evento que estás editando queda fuera de esta vista. Volvé al filtro anterior para guardar.'
+        self.status.setText(error or message)
 
     def visible_events(self):
         dates = self.visible_dates()
@@ -210,7 +214,6 @@ class CalendarDialog(ExpandableDialog):
         event = item.data(Qt.ItemDataRole.UserRole) if item else None
         self.editing = event if event is not None and event.source in (PERSONAL_SOURCE, REMINDER_SOURCE) else None
         self.remove.setVisible(self.editing is not None)
-        self.remove.setEnabled(self.editing is not None)
         self.reset.setVisible(item is not None)
         self.save.setText('Guardar cambios' if self.editing else 'Añadir')
         self.title.setText(self.editing.title if self.editing else '')
@@ -227,6 +230,20 @@ class CalendarDialog(ExpandableDialog):
             self.hour.setTime(QTime(when.hour, when.minute))
             self.repeat.setCurrentIndex(self.repeat.findData(reminder.repeat))
         self.toggle_schedule(reminder is not None)
+        self.update_edit_actions()
+
+    def editing_is_selected(self):
+        item = self.items.currentItem()
+        if self.editing is None or item is None:
+            return False
+        event = item.data(Qt.ItemDataRole.UserRole)
+        return (event.source, event.uid) == (self.editing.source, self.editing.uid)
+
+    def update_edit_actions(self):
+        selected = self.editing_is_selected()
+        self.remove.setEnabled(selected)
+        self.notice_actions.setEnabled(selected)
+        self.save.setEnabled(self.editing is None or selected)
 
     def clear_selection(self):
         with QSignalBlocker(self.items):
@@ -235,6 +252,8 @@ class CalendarDialog(ExpandableDialog):
         self.title.setFocus()
 
     def save_event(self):
+        if self.editing is not None and not self.editing_is_selected():
+            return
         try:
             if self.notify.isChecked():
                 when = minute(datetime.combine(self.day.date().toPython(), self.hour.time().toPython()))
@@ -262,9 +281,9 @@ class CalendarDialog(ExpandableDialog):
 
     def remove_event(self):
         event = self.editing
-        if event is None:
+        if not self.editing_is_selected():
             return
-        if QMessageBox.question(self, 'Eliminar evento', '¿Querés eliminar este evento de la agenda?') != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, 'Eliminar evento', f'¿Querés eliminar «{event.title}» de la agenda?') != QMessageBox.StandardButton.Yes:
             return
         try:
             if event.source == REMINDER_SOURCE:
@@ -280,7 +299,7 @@ class CalendarDialog(ExpandableDialog):
         self.status.setText('Recordatorio eliminado.' if event.source == REMINDER_SOURCE else 'Evento eliminado.')
 
     def act_on_reminder(self, action):
-        if self.editing is None or self.editing.source != REMINDER_SOURCE:
+        if not self.editing_is_selected() or self.editing.source != REMINDER_SOURCE:
             return
         try:
             self.reminders.act(self.editing.uid, action, from_notice=self.range.currentData() == 'notices')

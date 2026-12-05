@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from agenda_reminders import ReminderStore, local_minute, minute
+from agenda_reminders import REMINDER_LIMIT, Reminder, ReminderStore, local_minute, minute
 from agenda_tool import AgendaTool, requested_action
 
 
@@ -84,6 +84,22 @@ with TemporaryDirectory() as directory:
     assert 'error' in run('Crea un recordatorio', action='create', title='No sobrescribir', when='2099-01-04T09:00')
     assert path.read_text(encoding='utf-8') == '{dañado'
 
+with TemporaryDirectory() as directory:
+    path = Path(directory) / 'recordatorios.json'
+    store = ReminderStore(path)
+    overdue = [Reminder(f'{index:032x}', '📅' * 160, '2030-05-04T10:00', 'daily')
+               for index in range(REMINDER_LIMIT)]
+    store.write(overdue)
+    assert path.stat().st_size > 1_000_000 and store.load() == overdue
+    week_later = datetime(2030, 5, 11, 12)
+    assert store.due(week_later) == overdue and not store.due(week_later)
+    assert all(item.when == '2030-05-12T10:00' for item in store.load())
+    final = replace(overdue[0], when='9999-12-31T12:00', repeat='weekly')
+    other = replace(overdue[1], when=final.when, repeat='none')
+    store.write([final, other])
+    assert store.due(datetime(9999, 12, 31, 12)) == [final, other]
+    assert all(item.alarm is None for item in store.load())
+
 print('Agenda: recurrencias, avisos vencidos, aplazamiento, datos intactos y acciones autorizadas.')
 
 with TemporaryDirectory() as directory:
@@ -111,6 +127,20 @@ with TemporaryDirectory() as directory:
     assert agenda.save.mapTo(agenda, agenda.save.rect().bottomLeft()).y() < agenda.height()
     reminder, = center.reminders.load()
     assert reminder.title == 'Enviar el informe' and reminder.alarm.date() == future
+
+    agenda.title.setText('Borrador del recordatorio')
+    agenda.range.setCurrentIndex(agenda.range.findData('notices'))
+    assert agenda.items.currentItem() is None
+    assert not agenda.remove.isEnabled() and not agenda.save.isEnabled() and not agenda.done.isEnabled()
+    with patch('agenda_ui.QMessageBox.question') as confirm:
+        agenda.remove_event()
+        confirm.assert_not_called()
+    agenda.save_event()
+    agenda.act_on_reminder('done')
+    assert center.reminders.load() == [reminder]
+    agenda.range.setCurrentIndex(agenda.range.findData('reminders'))
+    assert agenda.items.currentItem() is not None and agenda.save.isEnabled() and agenda.remove.isEnabled()
+    assert agenda.title.text() == 'Borrador del recordatorio'
 
     late = replace(reminder, when=minute(datetime.now() - timedelta(hours=3)))
     center.reminders.write([late])

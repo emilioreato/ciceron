@@ -369,8 +369,8 @@ class NotesDialog(QDialog):
             self.material_animation.start(self.material_mix, amount)
 
     def queue_save(self):
-        if not self.autosave.isActive():
-            self.autosave.start()
+        if not self.autosave.isActive() or self.autosave.interval() > 220:
+            self.autosave.start(220)
 
     def minimize(self):
         if self.save():
@@ -401,6 +401,7 @@ class NotesDialog(QDialog):
                 raise OSError(file.errorString())
         except (OSError, UnicodeError) as error:
             self.report('No se pudo guardar', error)
+            self.autosave.start(15_000)
             return False
         self.saved = text
         self.feedback.hide()

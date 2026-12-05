@@ -39,9 +39,17 @@ def validate(value):
 
 
 def load_policy():
-    try:
-        with POLICY.open(encoding='utf-8') as f: return validate(json.load(f))
-    except FileNotFoundError: return dict(DEFAULT)
+    for delay in (.02, .04, 0):
+        try:
+            with POLICY.open(encoding='utf-8') as f:
+                return validate(json.load(f))
+        except FileNotFoundError:
+            return dict(DEFAULT)
+        except PermissionError:
+            # Windows can briefly deny a read while the atomic replacement is settling.
+            if not delay:
+                raise
+            time.sleep(delay)
 
 
 def save_policy(policy):

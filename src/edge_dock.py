@@ -1477,10 +1477,12 @@ class EdgeDock(QWidget):
             if (pointer - self.apps_hover_suppressed_position).manhattanLength() < 4:
                 return
             self.apps_hover_suppressed_position = None
+        # A quick downward movement can leave the notch before the deferred open runs.
+        landing = self.apps_toggle.rect().adjusted(0, 0, 0, self.STEP)
         if (self.apps_expand_mode == 'hover' and not self.apps_expanded and self.apps_toggle.isVisible()
                 and not self.apps_retracting and QApplication.mouseButtons() == Qt.MouseButton.NoButton
                 and not self.apps_toggle.isDown() and time.monotonic() >= self.gesture_preview_until
-                and self.apps_toggle.rect().contains(self.apps_toggle.mapFromGlobal(pointer))):
+                and landing.contains(self.apps_toggle.mapFromGlobal(pointer))):
             self.toggle_apps()
 
     def probe_apps_crossing(self, pointer):
@@ -1492,7 +1494,7 @@ class EdgeDock(QWidget):
         self.apps_hover_pointer = pointer
         target = self.apps_toggle.geometry()
         y = target.center().y()
-        if (previous is None or not self.footer.geometry().contains(previous)
+        if (previous is None or not self.entries[self.primary_count - 1].geometry().contains(previous)
                 or not previous.y() < y < pointer.y() <= target.bottom() + self.STEP):
             return
         # An abrupt downward pass can skip every mouse position inside the rebaje.

@@ -236,6 +236,10 @@ with TemporaryDirectory() as temporary:
                 assert dock.panel is None
                 dock.update_apps_hover(13)
                 dock.update_apps_hover(13 + dock.APPS_LEAVE_DELAY + .01)
+                assert dock.apps_expanded  # The pointer is still on the footer.
+                cursor.pos.return_value = dock.mapToGlobal(QPoint(-80, 0))
+                dock.update_apps_hover(14)
+                dock.update_apps_hover(14 + dock.APPS_LEAVE_DELAY + .01)
                 assert not dock.apps_expanded and dock.panel is None
     center.show_edge_dock()
     center.open_page('general')
@@ -268,6 +272,9 @@ with TemporaryDirectory() as temporary:
     center.packages.install(root / 'paquetes' / 'ejemplo')
     center.reload_packages()
     notes_item, = center.managed_apps
+    center.refresh_dock()
+    notes_shortcut = next(entry for entry in center.dock.entries if entry.accessibleName() == notes_item['name'])
+    assert notes_shortcut.light_icon is not None
     note_path = center.packages.data_folder(notes_item['package']) / 'nota.txt'
     note_path.parent.mkdir(parents=True, exist_ok=True)
     note_path.write_text('Nota existente', encoding='utf-8')
@@ -356,7 +363,7 @@ with TemporaryDirectory() as temporary:
     assert notes.windowFlags() & module.Qt.WindowType.WindowStaysOnTopHint
     shortcut = next(entry for entry in center.dock.entries if entry.accessibleName() == 'Notas')
     shortcut.click()
-    assert center.notes_dialog is notes
+    assert center.notes_dialog is notes and not notes.isVisible()
     notes.editor.setPlainText('Borrador')
     with patch.object(notes.autosave, 'start', wraps=notes.autosave.start) as restart:
         notes.editor.setPlainText('Borrador breve')
@@ -366,6 +373,16 @@ with TemporaryDirectory() as temporary:
     assert note_path.read_text(encoding='utf-8') == 'Borrador breve'
     shortcut.click()
     assert center.notes_dialog is notes and notes.isVisible()
+    large_note = 'Revisión de mediciones 📐\n' * 12_000
+    notes.editor.setPlainText(large_note)
+    with patch('notes_ui.QSaveFile') as output:
+        output.return_value.open.return_value = False
+        output.return_value.errorString.return_value = 'Disco no disponible'
+        assert not notes.save() and notes.autosave.isActive()
+        assert note_path.read_text(encoding='utf-8') == 'Borrador breve'
+        assert notes.editor.toPlainText() == large_note
+    notes.autosave.timeout.emit()
+    assert note_path.read_text(encoding='utf-8') == large_note
     assert center.close_notes()
 
     for name, index in center.page_ids.items():
@@ -733,6 +750,7 @@ with TemporaryDirectory() as temporary:
     assert dock.rows[-1] is dock.apps_toggle and dock.footer not in dock.rows
     trigger = dock.apps_toggle
     last_primary = dock.entries[dock.primary_count - 1]
+    opening_row = dock.entries[dock.primary_count]
     first_app = next(entry for entry in dock.entries if entry.panel_key == 'calendar')
     trigger_point = trigger.mapToGlobal(trigger.rect().center())
     gesture_viewport = dock.geometry()
@@ -763,7 +781,7 @@ with TemporaryDirectory() as temporary:
             QTest.qWait(15)
         assert dock.apps_expanded and first_app.isVisible()
         assert trigger.isHidden() and trigger not in dock.rows
-        assert first_app.rect().contains(first_app.mapFromGlobal(trigger_point))
+        assert opening_row.rect().contains(opening_row.mapFromGlobal(trigger_point))
         assert dock.rows[-1] is dock.footer and dock.footer.isVisible()
         assert dock.geometry() == gesture_viewport and arrow_screen_y() == screen_middle
         primary_point = dock.entries[0].mapToGlobal(dock.entries[0].rect().center())
@@ -1668,6 +1686,10 @@ with TemporaryDirectory() as temporary:
         assert agenda.year is None and agenda.range.currentData() == 0
         assert agenda.filter_day == due and agenda.day.date().toPython() == today
         assert agenda.title.text() == 'Revisar planos y mediciones'
+        assert not agenda.save.isEnabled() and not agenda.remove.isEnabled()
+        agenda.annual.click()
+        agenda.year.confirm_date(today)
+        assert agenda.save.isEnabled() and agenda.title.text() == 'Revisar planos y mediciones'
         agenda.save.click()
         assert agenda.filter_day == today
         assert agenda.items.count() == 1

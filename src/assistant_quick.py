@@ -24,11 +24,11 @@ from animation_timing import DisplayAnimation
 from assistant_audio import NO_PHRASE, CaptureWorker
 from assistant_connection import OPENAI_LUNA, OPENAI_SOL, AssistantConnection
 from assistant_context import CONTEXT_LIMIT, FILE_LIMIT, ContextFile, context_for, refers_to_copied_text
-from assistant_data import RECENT_CHAT_LIMIT, RecentChat, RecentChats, literal
+from assistant_data import RECENT_CHAT_LIMIT, DraftStore, RecentChat, RecentChats, literal
 from assistant_desktop import current_clipboard_text
 from assistant_orb import SpeakingOrb
 from assistant_realtime import CONVERSATION_IDLE_SECONDS, RealtimeVoice
-from assistant_session import AssistantSession
+from assistant_session import QUESTION_LIMIT, AssistantSession
 from assistant_settings import REALTIME_REASONING_LEVELS, REASONING_LABELS, AssistantSettings
 from assistant_tools import asks_for_web, bounded_copied_text
 from assistant_voice import AssistantVoice, VoiceStopListener, voice_words
@@ -61,6 +61,7 @@ class Operation(Enum):
 
 class QuestionEdit(QTextEdit):
     INLINE_MARGIN = 3
+    MAX_DOCUMENT_HEIGHT = 3072
     submitted = Signal()
     files_dropped = Signal(list)
 
@@ -77,18 +78,22 @@ class QuestionEdit(QTextEdit):
     def fit_document(self):
         text_height = ceil(self.document().size().height())
         inset = 4 if self.stacked else 0
-        height = max(32, text_height + inset)
+        height = max(32, min(text_height + inset, self.MAX_DOCUMENT_HEIGHT))
+        policy = (Qt.ScrollBarPolicy.ScrollBarAsNeeded if text_height + inset > height
+                  else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if self.verticalScrollBarPolicy() != policy:
+            self.setVerticalScrollBarPolicy(policy)
         changed = self.minimumHeight() != height
         if changed:
             self.setFixedHeight(height)
-        margin = (height - text_height - inset) // 2
+        margin = max(0, (height - text_height - inset) // 2)
         if self.viewportMargins().left() != inset or self.viewportMargins().top() != margin + inset:
             self.setViewportMargins(inset, margin + inset, inset, margin)
         return changed
 
     def needs_another_line(self, width):
         document = self.document()
-        if document.blockCount() > 1:
+        if document.blockCount() > 1 or document.characterCount() > 1024:
             return True
         text = document.firstBlock().text()
         if not text:
@@ -99,7 +104,10 @@ class QuestionEdit(QTextEdit):
         return '\u2028' in text or advance + 2 * self.INLINE_MARGIN > width
 
     def wheelEvent(self, event):
-        event.ignore()
+        if self.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+            event.ignore()
+        else:
+            super().wheelEvent(event)
 
     def canInsertFromMimeData(self, source):
         return bool(local_files(source)) or super().canInsertFromMimeData(source)
@@ -153,7 +161,6 @@ class ContextImport(QRunnable):
 
 class QuickAssistant(GlassDialog):
     VOICE_IDLE_MS = CONVERSATION_IDLE_SECONDS * 1000
-    CHAT_IDLE_SECONDS = 4 * 60
     VOICE_TOP = 0
     CAPTION_WIDTH = 350
     COMPOSER_RADIUS = 22
@@ -179,6 +186,7 @@ class QuickAssistant(GlassDialog):
     material_opening_opacity = 1.0
     visibility_changed = Signal(bool)
     history_write_result = Signal(str)
+    draft_write_result = Signal(str)
 
     def __init__(self, owner, settings):
         super().__init__()
@@ -202,14 +210,12 @@ class QuickAssistant(GlassDialog):
         self.operation = Operation.IDLE
         self.session = AssistantSession()
         self.chat_id = uuid4().hex
-        self.last_chat_activity = monotonic()
-        self.resume_after_idle = False
         self.recent_store = RecentChats(settings.with_name('conversaciones.json'))
         self.history_error = ''
         try:
             self.recent_chats = self.recent_store.read()
             self.history_writable = True
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             self.recent_chats = ()
             self.history_writable = False
             self.history_error = 'No se pudo leer el historial guardado.'
@@ -218,7 +224,22 @@ class QuickAssistant(GlassDialog):
         self.history_lock = Lock()
         self.history_pending = None
         self.history_writing = False
+        self.history_retry_timer = QTimer(self, singleShot=True, interval=15_000)
+        self.history_retry_timer.timeout.connect(self.retry_history)
         self.history_write_result.connect(self.set_history_error)
+        self.draft_store = DraftStore(settings.with_name('borradores.json'))
+        self.draft_pending = None
+        self.draft_error = ''
+        self.draft_writable = True
+        try:
+            self.draft_snapshot = self.draft_store.read()
+        except (OSError, ValueError, RecursionError):
+            self.draft_snapshot = '', ()
+            self.draft_writable = False
+            self.draft_error = 'No se pudieron leer los borradores guardados. Se conservó su archivo.'
+        self.draft_timer = QTimer(self, singleShot=True)
+        self.draft_timer.timeout.connect(self.save_drafts)
+        self.draft_write_result.connect(self.set_draft_error)
         self.credential_id = None
         self.voice_request_id = None
         self.import_generation = 0
@@ -286,14 +307,14 @@ class QuickAssistant(GlassDialog):
         self.voice.ended.connect(self.read_next_sentence)
         self.realtime.listening.connect(self.started_listening)
         self.realtime.speech_started.connect(self.new_spoken_turn)
+        self.realtime.turn_cancelled.connect(self.realtime_cancelled_turn)
         self.realtime.conversation_idle.connect(self.dismiss_idle_voice)
         self.voice.listening.connect(self.started_listening)
         self.realtime.transcribing.connect(self.waiting_for_voice)
         self.realtime.speaking.connect(self.realtime_speaking)
         self.realtime.question_preview.connect(self.set_voice_transcript)
         self.realtime.question.connect(self.realtime_question_ready)
-        self.realtime.caption.connect(self.append_voice_caption)
-        self.realtime.caption_final.connect(self.set_voice_reply)
+        self.realtime.caption.connect(self.set_voice_reply)
         self.realtime.completed.connect(self.realtime_received)
         self.realtime.failed.connect(self.realtime_failed)
 
@@ -342,6 +363,7 @@ class QuickAssistant(GlassDialog):
         self.prompt_layout_timer = QTimer(self, singleShot=True)
         self.prompt_layout_timer.timeout.connect(self.fit_prompt)
         self.question.textChanged.connect(self.queue_prompt_layout)
+        self.question.textChanged.connect(self.queue_draft_save)
         self.composer.installEventFilter(self)
         self.answer.body.installEventFilter(self)
         self.question.installEventFilter(self)
@@ -349,7 +371,8 @@ class QuickAssistant(GlassDialog):
         self.question.document().documentLayout().documentSizeChanged.connect(self.queue_prompt_layout)
         self.question.cursorPositionChanged.connect(self.queue_prompt_layout)
         self.submitted_draft = None
-        self.other_drafts = []
+        restored, recovery = self.draft_snapshot
+        self.other_drafts = [Draft(text, needs_clip_approval=refers_to_copied_text(text)) for text in recovery]
         self.attach_button = ComposerButton('add')
         self.attach_button.setProperty('assistantIcon', 'attachment')
         self.attach_button.setAccessibleName('Añadir archivos de texto')
@@ -396,7 +419,7 @@ class QuickAssistant(GlassDialog):
         self.fold_button = self.icon_button(toolbar, 'collapse', 'Volver a la vista de voz',
                                            lambda: self.set_voice_view(True))
         self.expand_button = self.icon_button(toolbar, 'expand', 'Ampliar conversación', self.toggle_expanded)
-        self.close_button = self.icon_button(toolbar, 'close', 'Cerrar asistente', self.close_interaction)
+        self.close_button = self.icon_button(toolbar, 'close', 'Ocultar asistente', self.dismiss)
         conversation = QMenu(self.history_button)
         self.history_button.setMenu(conversation)
         self.reset_action = conversation.addAction('Nuevo chat', self.reset)
@@ -469,6 +492,9 @@ class QuickAssistant(GlassDialog):
                        self.close_button):
             button.setFixedSize(self.CHAT_CONTROL_SIZE, self.CHAT_CONTROL_SIZE)
         self.set_live(self.live)
+        if restored:
+            self.question.setPlainText(restored)
+            self.needs_clip_approval = refers_to_copied_text(restored)
         self.refresh_context()
         self.update_controls()
         self.fit_composer()
@@ -511,13 +537,16 @@ class QuickAssistant(GlassDialog):
             modal.raise_()
             modal.activateWindow()
             return
-        if (self.isVisible() and not (self.closing_fade.running and self.resume_after_idle)
+        if (self.isVisible() and not self.closing_fade.running
                 and ((continuous and self.compact_voice and not realtime_requested)
                      or (toggle_chat and not self.compact_voice))):
             self.dismiss()
             return
         switching_to_voice = shortcut and self.isVisible() and not self.compact_voice
         if continuous and switching_to_voice and self.turn_in_progress:
+            if self.session.pending is not None and not self.voice_response_in_progress and not self.realtime.busy:
+                self.set_status('La consulta escrita sigue en curso.')
+                return
             self.stop()
         if shortcut and self.turn_in_progress and not switching_to_voice and not self.closing_fade.running:
             if self.recording:
@@ -527,13 +556,6 @@ class QuickAssistant(GlassDialog):
             else:
                 self.stop()
             return
-        now = monotonic()
-        if (not self.resume_after_idle and not self.isVisible() and self.session.turns
-                and now - self.last_chat_activity >= self.CHAT_IDLE_SECONDS
-                and not self.turn_in_progress and not self.has_unsubmitted_text()):
-            self.new_conversation()
-        self.resume_after_idle = False
-        self.last_chat_activity = now
         if self.closing_fade.running:
             self.closing_fade.stop()
             for animation in (self.voice_caption.reveal, self.voice_caption.listening_intro):
@@ -1451,25 +1473,37 @@ class QuickAssistant(GlassDialog):
         dialog.deleteLater()
 
     def dragEnterEvent(self, event):
-        if local_files(event.mimeData()):
-            event.acceptProposedAction()
+        self.accept_file_drop(event)
+
+    def dragMoveEvent(self, event):
+        self.accept_file_drop(event)
+
+    def accept_file_drop(self, event):
+        paths = local_files(event.mimeData()) if event.possibleActions() & Qt.DropAction.CopyAction else []
+        if paths:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+        return paths
 
     def dropEvent(self, event):
-        paths = local_files(event.mimeData())
-        if paths:
+        if paths := self.accept_file_drop(event):
             self.add_files(paths)
-            event.acceptProposedAction()
 
     def send(self, *, spoken=False):
+        question = self.question.toPlainText().strip()
+        if len(question) > QUESTION_LIMIT:
+            self.show_error('La pregunta admite hasta 16.000 caracteres. Puedes copiar el borrador o adjuntarlo como archivo de texto.')
+            return
         if (not spoken and not self.compact_voice and not self.importing and self.voice.mode == 'dictate'
                 and (self.recording or self.operation is Operation.CAPTURE_PAUSED)):
             self.send_after_dictation = True
             self.send_voice_input()
             return
-        if not spoken and not self.compact_voice and not self.importing and self.question.toPlainText().strip():
+        if not spoken and not self.compact_voice and not self.importing and question:
             if self.realtime.busy:
                 self.stop()
-        question = self.question.toPlainText().strip()
         if self.session.pending is not None or self.voice.busy or self.realtime.busy or self.importing:
             if question and not self.compact_voice:
                 self.set_status('Espera o detén la acción para enviar.')
@@ -1551,7 +1585,6 @@ class QuickAssistant(GlassDialog):
         self.set_status('La respuesta alcanzó el límite de voz.' if result.limited else '')
         self.update_controls()
         if self.realtime.conversation:
-            self.live_question = self.live_reply = ''
             self.started_listening()
         elif self.continuous_voice:
             self.next_voice_turn.start(200)
@@ -1561,10 +1594,22 @@ class QuickAssistant(GlassDialog):
             self.finish_interrupted_voice()
             self.render_conversation()
         if self.voice_request_id is None:
-            request = self.session.begin('Consulta por voz', provider=self.provider.profile,
-                                         copied_text='', include_files=False)
+            try:
+                request = self.session.begin('Consulta por voz', provider=self.provider.profile,
+                                             copied_text='', include_files=False)
+            except ValueError as error:
+                self.stop()
+                self.show_error(str(error))
+                self.update_controls()
+                return
             self.voice_request_id = request.id
         self.live_question = self.live_reply = ''
+        self.started_listening()
+
+    def realtime_cancelled_turn(self):
+        self.finish_interrupted_voice()
+        self.live_question = self.live_reply = ''
+        self.render_conversation()
         self.started_listening()
 
     def interrupt_and_listen(self):
@@ -1602,11 +1647,10 @@ class QuickAssistant(GlassDialog):
 
     def realtime_failed(self, message):
         self.end_voice_conversation()
-        transcript = self.live_question
         self.finish_interrupted_voice()
-        if transcript and not self.live_reply:
-            self.voice_review = True
-        self.show_voice_error(message, retry=bool(transcript))
+        self.live_question = self.live_reply = ''
+        self.voice_review = False
+        self.show_voice_error(message)
         self.render_conversation()
         self.update_controls()
 
@@ -1616,6 +1660,7 @@ class QuickAssistant(GlassDialog):
             return
         self.session.complete(request.id, response)
         self.submitted_draft = None
+        self.queue_draft_save()
         self.refresh_context()
         self.live_reply = response
         self.render_conversation()
@@ -1667,12 +1712,15 @@ class QuickAssistant(GlassDialog):
         self.refresh_context()
 
     def refresh_recovery_menu(self):
-        self.recovery_menu.menuAction().setVisible(bool(self.other_drafts))
+        self.recovery_menu.menuAction().setVisible(bool(self.other_drafts) or bool(self.draft_error))
+        self.queue_draft_save()
 
     def populate_recovery_menu(self):
         self.recovery_menu.clear()
+        if self.draft_error:
+            self.recovery_menu.addAction(self.draft_error).setEnabled(False)
         for index in reversed(range(len(self.other_drafts))):
-            text = ' '.join(self.other_drafts[index].text.split())
+            text = ' '.join(self.other_drafts[index].text[:256].split())
             preview = text if len(text) <= 56 else text[:55] + '…'
             action = self.recovery_menu.addAction(preview.replace('&', '&&'))
             action.triggered.connect(lambda checked=False, i=index: self.open_draft(i))
@@ -1688,8 +1736,9 @@ class QuickAssistant(GlassDialog):
 
     def render_conversation(self):
         self.chat_timer.stop()
-        entries = [(turn.question, turn.display_answer, turn.answer) for turn in self.session.turns]
-        self.remember_conversation(tuple((question, reply) for question, reply, _ in entries))
+        messages = tuple((turn.question, turn.answer) for turn in self.session.turns)
+        self.remember_conversation(messages)
+        entries = [(question, reply, reply) for question, reply in messages]
         if self.session.pending is not None:
             entries.append((self.session.pending.question, '', ''))
         self.answer.show_messages(entries)
@@ -1701,26 +1750,79 @@ class QuickAssistant(GlassDialog):
         if self.recent_chats and self.recent_chats[0].id == self.chat_id and self.recent_chats[0].messages == messages:
             return
         current = RecentChat(self.chat_id, messages, datetime.now().astimezone().isoformat(timespec="seconds"))
-        self.last_chat_activity = monotonic()
         previous = tuple(chat for chat in self.recent_chats if chat.id != current.id)
         self.recent_chats = (current, *previous[:RECENT_CHAT_LIMIT - 1])
         if self.history_writable:
             with self.history_lock:
                 # Each snapshot includes the latest version of the full history.
                 self.history_pending = self.recent_chats
-                if self.history_writing:
-                    return
-                self.history_writing = True
-            self.history_writer.start(self.flush_recent_chats)
+                self.start_state_writer()
 
-    def flush_recent_chats(self):
+    def queue_draft_save(self):
+        if self.draft_writable and not self.draft_timer.isActive():
+            self.draft_timer.start(900)
+
+    def save_drafts(self):
+        self.draft_timer.stop()
+        if not self.draft_writable:
+            return
+        text = self.question.toPlainText()
+        recovery = tuple(draft.text for draft in self.other_drafts)
+        if self.submitted_draft is not None:
+            if text.strip():
+                recovery += (self.submitted_draft.text,)
+            else:
+                text = self.submitted_draft.text
+        snapshot = text, recovery
+        with self.history_lock:
+            if self.draft_snapshot == snapshot:
+                return
+            self.draft_snapshot = self.draft_pending = snapshot
+            self.start_state_writer()
+
+    def drafts_ready_for_restart(self):
+        if not self.draft_writable and (self.question.toPlainText() or self.other_drafts or self.submitted_draft):
+            return False
+        self.save_drafts()
+        with self.history_lock:
+            return (not self.history_writing and self.draft_snapshot is not None
+                    and not self.history_retry_timer.isActive())
+
+    def start_state_writer(self):
+        if not self.history_writing:
+            self.history_writing = True
+            self.history_writer.start(self.flush_saved_state)
+
+    def flush_saved_state(self):
         while True:
             with self.history_lock:
                 chats, self.history_pending = self.history_pending, None
-                if chats is None:
+                drafts, self.draft_pending = self.draft_pending, None
+                if chats is None and drafts is None:
                     self.history_writing = False
                     return
-            self.persist_recent_chats(chats)
+            if chats is not None:
+                self.persist_recent_chats(chats)
+            if drafts is not None:
+                try:
+                    self.draft_store.write(drafts)
+                except (OSError, ValueError):
+                    with self.history_lock:
+                        if self.draft_pending is None:
+                            self.draft_snapshot = None
+                    self.draft_write_result.emit('No se pudieron guardar los borradores. El texto sigue en el asistente.')
+                else:
+                    self.draft_write_result.emit('')
+
+    def set_draft_error(self, message):
+        previous, self.draft_error = self.draft_error, message
+        self.refresh_recovery_menu()
+        if message:
+            self.draft_timer.start(15_000)
+            if not self.status.text():
+                self.set_status(message, marker='error')
+        elif previous and self.status.text() == previous:
+            self.set_status('')
 
     def persist_recent_chats(self, chats):
         try:
@@ -1732,6 +1834,16 @@ class QuickAssistant(GlassDialog):
 
     def set_history_error(self, message):
         self.history_error = message
+        if message and self.history_writable:
+            self.history_retry_timer.start()
+        else:
+            self.history_retry_timer.stop()
+
+    def retry_history(self):
+        if self.history_writable and self.recent_chats:
+            with self.history_lock:
+                self.history_pending = self.recent_chats
+                self.start_state_writer()
 
     def populate_recent_menu(self):
         self.recent_menu.clear()
@@ -1767,7 +1879,7 @@ class QuickAssistant(GlassDialog):
         return '\n\n'.join(parts) + '\n'
 
     def conversation_markdown(self):
-        return self.format_conversation((turn.question, turn.display_answer) for turn in self.session.turns)
+        return self.format_conversation((turn.question, turn.answer) for turn in self.session.turns)
 
     def copy_conversation(self):
         QApplication.clipboard().setText(self.conversation_markdown())
@@ -1953,8 +2065,7 @@ class QuickAssistant(GlassDialog):
         if self.realtime.busy or not self.voice_response_in_progress:
             return
         # A speaker can feed its own words back into the local recognizer.
-        queued_words = ''.join(text for _, text in self.realtime.captions)
-        recent_output = voice_words((self.live_reply + queued_words)[-320:])
+        recent_output = voice_words(self.live_reply[-320:])
         if f' {voice_words(command)} ' not in f' {recent_output} ':
             self.stop()
 
@@ -2130,6 +2241,7 @@ class QuickAssistant(GlassDialog):
         self.stop()
         if self.importing:
             self.cancel_import()
+        self.save_drafts()
         self.hide()
 
     def has_unsubmitted_text(self):
@@ -2148,7 +2260,6 @@ class QuickAssistant(GlassDialog):
     def new_conversation(self):
         self.session.reset()
         self.chat_id = uuid4().hex
-        self.last_chat_activity = monotonic()
         self.other_drafts.clear()
         self.refresh_recovery_menu()
         self.voice_review = False
@@ -2172,7 +2283,6 @@ class QuickAssistant(GlassDialog):
         if watched is self.input_group and event.type() == QEvent.Type.Resize:
             self.queue_prompt_layout()
         if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel):
-            self.last_chat_activity = monotonic()
             self.realtime.note_activity()
             self.note_voice_activity()
         return super().eventFilter(watched, event)
@@ -2200,12 +2310,6 @@ class QuickAssistant(GlassDialog):
     def dismiss_idle_voice(self):
         if not self.compact_voice or not self.isVisible() or self.closing_fade.running:
             return
-        self.resume_after_idle = True
-        self.dismiss()
-
-    def close_interaction(self):
-        if self.turn_in_progress:
-            self.stop()
         self.dismiss()
 
     def dismiss(self):
@@ -2246,7 +2350,6 @@ class QuickAssistant(GlassDialog):
             self.update_controls()
 
     def hideEvent(self, event):
-        self.last_chat_activity = monotonic()
         self.awaiting_reveal = False
         self.voice_idle_timer.stop()
         self.caption_timer.stop()

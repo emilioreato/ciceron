@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QProcess, QRect, QThreadPool, QTimer, Qt, QUrl
-from PySide6.QtGui import QImage, QPainter, QRegion
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QProcess, QRect, QThreadPool, QTimer, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QImage, QPainter, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
 
@@ -623,6 +623,8 @@ def check_realtime(quick, center):
     from assistant_context import ContextFile
     from assistant_realtime import ConversationProtocol, FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
     from assistant_realtime import CONVERSATION_IDLE_SECONDS, ConversationNoiseGate
+    from assistant_realtime import PLAYOUT_BLOCK_BYTES, PLAYOUT_BYTES_PER_MS, visible_transcript_for
+    from assistant_realtime import MAX_PENDING_AUDIO_PACKETS
     from assistant_settings import AssistantSettings
     from assistant_tools import AssistantTools
     from agenda_tool import NAME as REMINDER_TOOL
@@ -630,6 +632,31 @@ def check_realtime(quick, center):
     silence = bytes(FRAME_BYTES)
     loud = b'\x00\x20' * (FRAME_BYTES // 2)
     soft = b'\x80\x01' * (FRAME_BYTES // 2)
+    turn_audio = loud * 150
+    assert visible_transcript_for('Hola mundo, seguimos.', '', 0, .016) == ''
+    assert visible_transcript_for('Hola mundo, seguimos.', '', 500, .016) == 'Hola '
+    assert visible_transcript_for('Hola mundo, seguimos.', 'Hola ', 1000, .016) == 'Hola mundo, '
+    stalled = RealtimeVoice(quick, lambda: '')
+    stalled.worker = Mock(commands=SimpleQueue(), cancelled=Event())
+    for _ in range(MAX_PENDING_AUDIO_PACKETS):
+        stalled.queue_audio(loud)
+    try:
+        stalled.queue_audio(loud)
+    except ValueError as error:
+        assert 'dejó de aceptar audio' in str(error)
+    else:
+        raise AssertionError('La cola dejó entrar audio sin límite.')
+    assert stalled.worker.commands.qsize() == MAX_PENDING_AUDIO_PACKETS
+    stalled.retiring_speaker = Mock(closed=Event())
+    stalled.playback_release_at = 100
+    stalled.queued_output.append(loud)
+    failure = QSignalSpy(stalled.failed)
+    worker_cancelled = stalled.worker.cancelled
+    with patch('assistant_realtime.monotonic', return_value=100 + 7 * 86400):
+        stalled.tick()
+    assert failure.count() == 1 and 'no liberó' in failure.at(0)[0]
+    assert not stalled.busy and not stalled.queued_output and worker_cancelled.is_set()
+    stalled.deleteLater()
     gate = ConversationNoiseGate()
     assert gate.feed(loud + silence * 2, playing=True) == (silence * 3, 0)
     assert gate.feed(loud * 8, playing=True) == (b'', 0)
@@ -649,6 +676,7 @@ def check_realtime(quick, center):
     assert config['reasoning']['effort'] == 'low' and 'asistente general' in config['instructions']
     assert 'Traduce solo' in config['instructions'] and 'No inventes' in config['instructions']
     assert config['audio']['input']['transcription']['languages'] == ['es', 'en']
+    assert config['audio']['input']['turn_detection'] is None
     protocol.append(b'\x11\x00' * 4800)
     receive_delta = {'type': 'conversation.item.input_audio_transcription.delta', 'item_id': 'input',
                      'delta': 'Lee el portapapeles'}
@@ -705,7 +733,8 @@ def check_realtime(quick, center):
     events.clear()
     protocol = ConversationProtocol(phone, (), lambda name, data: events.append((name, data)), 'cedar')
     vad = json.loads(phone.send.call_args.args[0])['session']['audio']['input']['turn_detection']
-    assert vad == {'type': 'semantic_vad', 'eagerness': 'low', 'create_response': True, 'interrupt_response': True}
+    assert vad == {'type': 'server_vad', 'threshold': 0.5, 'prefix_padding_ms': 300,
+                   'silence_duration_ms': 1500, 'create_response': True, 'interrupt_response': True}
     enabled = Mock()
     ConversationProtocol(enabled, (), Mock(), 'cedar', agenda=True, reasoning='medium')
     configured = json.loads(enabled.send.call_args.args[0])['session']
@@ -738,12 +767,26 @@ def check_realtime(quick, center):
     receive('input_audio_buffer.committed', item_id='tercero')
     receive('response.created', response={'id': 'cancelada-sin-voz'})
     receive('response.done', response={'id': 'cancelada-sin-voz', 'status': 'cancelled'})
-    try:
-        protocol.check_cancelled_response(protocol.cancelled_at + 1)
-    except ValueError as error:
-        assert 'Se canceló' in str(error)
-    else:
-        raise AssertionError('La respuesta cancelada dejó el turno abierto.')
+    protocol.check_cancelled_response(protocol.cancelled_at + 1)
+    assert events[-1] == ('turn_cancelled', None) and not protocol.committed
+    count = len(events)
+    receive('conversation.item.input_audio_transcription.delta', item_id='tercero', delta='Subtítulo tardío')
+    protocol.check_cancelled_response(monotonic() + 1)
+    assert len(events) == count
+    receive('input_audio_buffer.speech_started', item_id='cuarto')
+    receive('input_audio_buffer.committed', item_id='cuarto')
+    receive('response.created', response={'id': 'siguiente'})
+    receive('conversation.item.input_audio_transcription.completed', item_id='cuarto', transcript='Sigo hablando')
+    receive('response.output_audio.delta', response_id='siguiente', item_id='audio', delta=chunk)
+    receive('response.output_audio_transcript.done', response_id='siguiente', transcript='Te escucho.')
+    result = receive('response.done', response={'id': 'siguiente', 'status': 'completed', 'output': []})
+    assert result.question == 'Sigo hablando' and result.answer == 'Te escucho.'
+    receive('input_audio_buffer.speech_started', item_id='quinto')
+    receive('input_audio_buffer.committed', item_id='quinto')
+    receive('response.created', response={'id': 'sin-audio'})
+    receive('conversation.item.input_audio_transcription.completed', item_id='quinto', transcript='¿Me oyes?')
+    receive('response.done', response={'id': 'sin-audio', 'status': 'completed', 'output': []})
+    assert events[-1] == ('turn_cancelled', None) and protocol.committed_at is None
 
     runner = VoiceWorker.__new__(VoiceWorker)
     runner.commands = SimpleQueue()
@@ -825,6 +868,7 @@ def check_realtime(quick, center):
             patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba-local'}), \
             patch.object(QApplication, 'clipboard', return_value=clip):
         mic = microphone.return_value
+        speaker.return_value.played_bytes = 0
         voiced = b'\x00\x20' * (5 * FRAME_BYTES)
         mic.read_pcm.return_value = voiced + bytes(19 * FRAME_BYTES)
         mic.finish.return_value = b''
@@ -864,27 +908,39 @@ def check_realtime(quick, center):
         assert commands == ['audio', 'audio', 'audio', 'commit']
         voice.handle(generation, 'question', 'Hola')
         assert quick.status.isHidden()
-        voice.handle(generation, 'audio', audio)
-        assert quick.status.isHidden() and quick.speaking_orb.glyph == 'mic'
         voice.handle(generation, 'caption', 'Buenas.')
-        assert quick.live_reply == 'Buenas.'
+        voice.handle(generation, 'audio', turn_audio)
+        assert quick.status.isHidden() and quick.speaking_orb.glyph == 'mic'
+        assert not quick.live_reply and quick.voice_caption.text() == 'Hola'
+        speaker.return_value.advance.return_value = .25
+        speaker.return_value.buffers = True
+        speaker.return_value.played_bytes = PLAYOUT_BYTES_PER_MS * 500
+        voice.tick()
+        assert quick.live_reply == 'Buenas.' and quick.voice_caption.text() == 'Buenas.'
         quick.toggle_playback_pause()
         assert quick.isVisible() and quick.playback_paused and voice.busy
-        voice.handle(generation, 'caption_final', 'Buenas. ¿Qué tal?')
+        final_caption = 'Buenas. ¿Qué tal? La respuesta todavía sigue.'
+        voice.handle(generation, 'caption_final', final_caption)
+        voice.handle(generation, 'result', VoiceExchange('Hola', final_caption, '', 100))
+        voice.tick()
         assert quick.live_reply == 'Buenas.'
         quick.toggle_playback_pause()
-        assert quick.live_reply == 'Buenas. ¿Qué tal?' and voice.busy
-        assert [call.args for call in speaker.return_value.set_paused.call_args_list] == [(True,), (False,)]
-        speaker.return_value.advance.return_value = .25
-        speaker.return_value.played_bytes = len(audio)
-        speaker.return_value.buffers = ()
-        voice.handle(generation, 'result', VoiceExchange('Hola', 'Buenas.', '', 100))
         voice.tick()
-        assert not voice.busy and quick.session.turns[-1].answer == 'Buenas.'
+        assert quick.live_reply.strip() == 'Buenas.' and voice.busy
+        speaker.return_value.played_bytes = PLAYOUT_BYTES_PER_MS * 1100
+        voice.tick()
+        assert quick.live_reply.strip() == 'Buenas. ¿Qué tal?' and voice.busy
+        assert [call.args for call in speaker.return_value.set_paused.call_args_list] == [(True,), (False,)]
+        speaker.return_value.played_bytes = len(turn_audio)
+        speaker.return_value.buffers = ()
+        voice.tick()
+        assert not voice.busy and quick.session.turns[-1].answer == final_caption
+        assert quick.live_reply == final_caption
         assert quick.question.toPlainText() == 'Mientras hablo'
         quick.question.clear()
         assert len(quick.session.turns) == len(previous_turns) + 1
-        speaker.return_value.write.assert_called_once()
+        blocks = [call.args[0] for call in speaker.return_value.write.call_args_list]
+        assert b''.join(blocks) == turn_audio and max(map(len, blocks)) <= PLAYOUT_BLOCK_BYTES
         speaker.return_value.close.assert_called_once()
         read_clipboard.reset_mock()
         quick.open_at_cursor(shortcut=True)
@@ -898,8 +954,9 @@ def check_realtime(quick, center):
         voice.handle(generation, 'tool', (tools.clipboard, {}, 'Lee el portapapeles'))
         read_clipboard.assert_called_once_with()
         read_clipboard.reset_mock()
-        voice.handle(generation, 'audio', audio)
+        voice.handle(generation, 'audio', turn_audio)
         voice.handle(generation, 'caption', 'Lo primero fue esto.')
+        speaker.return_value.played_bytes += PLAYOUT_BYTES_PER_MS * 1500
         voice.tick()
         quick.open_at_cursor()
         assert not voice.busy and voice.microphone is None
@@ -999,8 +1056,9 @@ def check_realtime(quick, center):
         voice.handle(generation, 'speech_started', ('uno', None))
         voice.handle(generation, 'speech_ended', None)
         voice.handle(generation, 'question', 'Te voy a interrumpir')
-        voice.handle(generation, 'audio', audio)
-        voice.handle(generation, 'caption', 'Hasta acá.')
+        voice.handle(generation, 'audio', turn_audio)
+        voice.handle(generation, 'caption', 'Hasta acá. Esta parte todavía no se oyó.')
+        speaker.return_value.played_bytes += PLAYOUT_BYTES_PER_MS * 650
         mic.read_pcm.return_value = soft * 9 + silence * 3
         levels = QSignalSpy(voice.level)
         with patch.object(speaker.return_value, 'advance', return_value=.1):
@@ -1010,6 +1068,8 @@ def check_realtime(quick, center):
         voice.handle(generation, 'speech_started', ('dos', ('respuesta', 0)))
         assert voice.microphone is mic and voice.speaker is None and quick.recording
         assert quick.session.turns[-1].partial
+        assert quick.recent_chats[0].messages[-1] == ('Te voy a interrumpir', 'Hasta acá.')
+        assert 'Respuesta parcial' not in quick.conversation_markdown()
         voice.handle(generation, 'speech_ended', None)
         voice.handle(generation, 'question', 'Ahora quiero otra cosa')
         voice.handle(generation, 'audio', audio)
@@ -1017,6 +1077,22 @@ def check_realtime(quick, center):
         voice.tick()
         assert quick.session.turns[-1].answer == 'Claro.' and quick.recording
         assert quick.continuous_voice and voice.generation == generation
+        voice.handle(generation, 'speech_started', ('tres', None))
+        voice.handle(generation, 'speech_ended', None)
+        voice.handle(generation, 'question', 'Ya terminó la respuesta')
+        voice.handle(generation, 'audio', audio)
+        voice.handle(generation, 'caption', 'Así es.')
+        speaker.return_value.buffers = ()
+        voice.handle(generation, 'result', VoiceExchange('Ya terminó la respuesta', 'Así es.', '', 100))
+        voice.handle(generation, 'speech_started', ('cuatro', ('audio-tres', 0)))
+        assert quick.session.turns[-1].answer == 'Así es.' and not quick.session.turns[-1].partial
+        voice.handle(generation, 'speech_ended', None)
+        voice.handle(generation, 'question', 'Consulta cancelada')
+        voice.handle(generation, 'turn_cancelled', None)
+        assert quick.compact_voice and quick.continuous_voice and quick.recording
+        assert voice.generation == generation and voice.microphone is mic and quick.session.pending is None
+        assert quick.question.toPlainText() == 'Consulta cancelada'
+        quick.question.clear()
         quick.speaking_orb.click()
         assert quick.playback_paused and voice.capture_paused_at is not None
         quick.speaking_orb.click()
@@ -1040,8 +1116,6 @@ def check_realtime(quick, center):
         if quick.closing_fade.running:
             settle(quick.closing_fade.finished)
 
-        assert quick.resume_after_idle
-        quick.last_chat_activity -= quick.CHAT_IDLE_SECONDS + 1
         center.open_assistant_hotkey(shortcut=True)
         assert quick.chat_id == chat_id and start_worker.call_args.args[1] == history
         assert start_worker.call_args.kwargs['reasoning'] == 'medium'
@@ -1069,7 +1143,7 @@ def check_realtime(quick, center):
         mic.read_pcm.return_value = b''
         voice.utterance_activity = monotonic() - CONVERSATION_IDLE_SECONDS - 1
         voice.tick()
-        assert not voice.busy and not quick.continuous_voice and quick.resume_after_idle
+        assert not voice.busy and not quick.continuous_voice
         if quick.closing_fade.running:
             settle(quick.closing_fade.finished)
 
@@ -1082,6 +1156,34 @@ def check_realtime(quick, center):
         assert quick.session.turns[-1].answer == 'Una respuesta.' and voice.idle_since is not None
         voice.handle(generation, 'result', VoiceExchange('Evento viejo', 'Ignorar', '', 0))
         assert voice.result is None
+        quick.close()
+
+        center.open_assistant_hotkey(shortcut=True)
+        voice.tick()
+        voice.handle(voice.generation, 'speech_started', ('con-error', None))
+        voice.handle(voice.generation, 'question', 'Quiero seguir hablando')
+        voice.handle(voice.generation, 'error', 'Se interrumpió la conexión de voz.')
+        assert quick.compact_voice and not voice.busy and not quick.voice_review
+        assert quick.question.toPlainText() == 'Quiero seguir hablando'
+        with patch.object(quick, 'start_voice_conversation') as retry_voice:
+            quick.press_voice()
+            retry_voice.assert_called_once_with()
+        quick.question.clear()
+        quick.close()
+
+        from assistant_session import AssistantSession, TURN_LIMIT
+
+        full_session = AssistantSession()
+        for _ in range(TURN_LIMIT):
+            request = full_session.begin('Pregunta de prueba')
+            full_session.complete(request.id, 'Respuesta de prueba')
+        center.open_assistant_hotkey(shortcut=True)
+        voice.tick()
+        with patch.object(quick, 'session', full_session), patch.object(quick, 'voice_request_id', None):
+            voice.handle(voice.generation, 'speech_started', ('límite', None))
+            assert not voice.busy and not quick.continuous_voice and quick.compact_voice
+            assert str(TURN_LIMIT) in quick.status.text() and full_session.pending is None
+        quick.stop()
         quick.close()
 
         quick.open_at_cursor()
@@ -1135,6 +1237,19 @@ def check_daily_flow(quick, access, dock_button, directory):
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(path)) for path in (payroll, minutes, unsupported)])
+    with patch.object(quick, 'add_files') as add:
+        move = Qt.DropAction.MoveAction
+        copy = Qt.DropAction.CopyAction
+        for event_type, handler, point in ((QDragEnterEvent, quick.dragEnterEvent, QPoint()),
+                                          (QDragMoveEvent, quick.dragMoveEvent, QPoint()),
+                                          (QDropEvent, quick.dropEvent, QPointF())):
+            event = event_type(point, move, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            handler(event)
+            assert not event.isAccepted()
+            event = event_type(point, copy | move, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+            handler(event)
+            assert event.isAccepted() and event.dropAction() == copy
+        add.assert_called_once_with([payroll, minutes, unsupported])
     quick.question.insertFromMimeData(mime)
     assert quick.importing and quick.speaking_orb.accessibleName() == 'Cancelar carga'
     assert QThreadPool.globalInstance().waitForDone(3000)
@@ -1222,13 +1337,18 @@ def check_daily_flow(quick, access, dock_button, directory):
     assert not quick.status.isVisible()
     with patch.object(quick.connection, 'send'):
         quick.send()
-    assert quick.session.pending is not None
+    pending = quick.session.pending
+    assert pending is not None
+    quick.open_voice_conversation()
+    assert quick.session.pending is pending and not quick.compact_voice
     quick.close_button.click()
     if quick.closing_fade.running:
         settle(quick.closing_fade.finished)
-    assert not quick.isVisible() and quick.session.pending is None
-    assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
+    assert not quick.isVisible() and quick.session.pending is pending
     quick.open_at_cursor()
+    assert quick.session.pending is pending
+    quick.stop()
+    assert quick.question.toPlainText() == 'Borrador existente Texto dictado'
     with patch.object(quick.connection, 'send'):
         quick.send(spoken=True)
     dock_button.click()
@@ -1425,15 +1545,19 @@ def check_recovery(center, quick, directory):
             api.waveInReset.side_effect = None
             api.waveInReset.return_value = 0
             expected = bytearray()
+            received = bytearray()
+            commands = voice.worker.commands
             for index in range(seconds * 1000 // FRAME_MS):
                 sample = (2000 + index).to_bytes(2, 'little') * (FRAME_BYTES // 2)
                 complete_block(*mic.queued[0], sample)
                 expected.extend(sample)
                 voice.capture()
+                while not commands.empty():
+                    kind, chunk = commands.get_nowait()
+                    assert kind == 'audio'
+                    received.extend(chunk)
             voice.finish_recording()
             voice.finish_recording()
-            received = bytearray()
-            commands = voice.worker.commands
             while not commands.empty():
                 kind, chunk = commands.get_nowait()
                 if kind == 'commit':
@@ -1835,8 +1959,57 @@ def check_audio_workers(parent):
         voice.deleteLater()
 
 
+def check_durable_drafts(quick, directory):
+    from assistant_quick import Draft
+
+    settings = directory / 'borradores-prueba' / 'proveedor.json'
+    chat = type(quick)(quick.owner, settings)
+    long_text = ('Plano de la obra 🧱 y medición\n' * 12_000) + 'Última línea'
+    chat.open_at_cursor()
+    chat.question.setPlainText(long_text)
+    chat.question.moveCursor(chat.question.textCursor().MoveOperation.End)
+    chat.fit_prompt()
+    assert chat.question.height() <= chat.question.MAX_DOCUMENT_HEIGHT
+    assert chat.question.verticalScrollBar().maximum() > 0
+    chat.question.selectAll()
+    assert chat.question.createMimeDataFromSelection().text() == long_text
+    with patch.object(chat.connection, 'send') as send:
+        chat.send()
+        send.assert_not_called()
+    assert '16.000' in chat.status.text() and chat.question.toPlainText() == long_text
+    chat.recover_draft(Draft('Leé lo que copié', copied='Recorte que nunca debe guardarse'))
+    chat.submitted_draft = Draft('Pregunta todavía en curso')
+    chat.save_drafts()
+    assert chat.history_writer.waitForDone(4000)
+    before = chat.draft_store.path.read_bytes()
+    assert b'Recorte que nunca debe guardarse' not in before
+    chat.question.insertPlainText('Nuevo texto a guardar')
+    with patch.object(chat.draft_store, 'write', side_effect=OSError('Disco ocupado')):
+        chat.save_drafts()
+        assert chat.history_writer.waitForDone(4000)
+        QApplication.processEvents()
+        assert chat.draft_error and chat.draft_store.path.read_bytes() == before
+    chat.question.setPlainText(long_text)
+    chat.save_drafts()
+    assert chat.history_writer.waitForDone(4000)
+    QApplication.processEvents()
+    assert chat.drafts_ready_for_restart() and not chat.draft_error
+    chat.close()
+    chat.deleteLater()
+    reopened = type(quick)(quick.owner, settings)
+    assert reopened.question.toPlainText() == long_text
+    assert [draft.text for draft in reopened.other_drafts] == ['Leé lo que copié', 'Pregunta todavía en curso']
+    assert reopened.other_drafts[0].needs_clip_approval and reopened.other_drafts[0].copied is None
+    reopened.new_conversation()
+    reopened.save_drafts()
+    assert reopened.history_writer.waitForDone(4000) and reopened.draft_store.read() == ('', ())
+    reopened.close()
+    reopened.deleteLater()
+
+
 def check_recent_conversations(quick, directory):
     from threading import Event
+    from time import monotonic
     from assistant_data import RECENT_CHAT_LIMIT, RecentChats
     from PySide6.QtWidgets import QDialog, QPushButton
 
@@ -1846,9 +2019,11 @@ def check_recent_conversations(quick, directory):
     chat.render_conversation()
     assert chat.history_writer.waitForDone(4000)
     assert 'Contexto privado que no se archiva' not in chat.recent_store.path.read_text(encoding='utf-8')
-    chat.last_chat_activity -= chat.CHAT_IDLE_SECONDS + 1
-    chat.open_at_cursor()
-    assert not chat.session.turns and not chat.session.history() and len(chat.recent_chats) == 1
+    start = monotonic()
+    with patch('assistant_quick.monotonic', return_value=start + 300):
+        chat.open_at_cursor()
+    assert chat.session.turns[-1].answer == 'Primera respuesta' and len(chat.recent_chats) == 1
+    chat.new_conversation()
 
     for index in range(RECENT_CHAT_LIMIT + 1):
         request = chat.session.begin(f'Pregunta {index}')
@@ -1861,7 +2036,6 @@ def check_recent_conversations(quick, directory):
     chat.render_conversation()
     chat.question.setPlainText('Texto sin enviar')
     chat.close()
-    chat.last_chat_activity -= chat.CHAT_IDLE_SECONDS + 1
     chat.open_at_cursor()
     assert chat.question.toPlainText() == 'Texto sin enviar' and chat.session.turns
     assert chat.history_writer.waitForDone(4000)
@@ -1875,12 +2049,10 @@ def check_recent_conversations(quick, directory):
     assert chat.isVisible() and chat.chat_id == current_chat
     chat.set_voice_view(True)
     chat.close_idle_voice()
-    assert chat.resume_after_idle
     if chat.closing_fade.running:
         settle(chat.closing_fade.finished)
-    chat.last_chat_activity -= chat.CHAT_IDLE_SECONDS + 1
     chat.open_at_cursor()
-    assert not chat.resume_after_idle and chat.chat_id == current_chat
+    assert chat.chat_id == current_chat
     assert chat.question.toPlainText() == 'Texto sin enviar'
 
     chat.populate_recent_menu()
@@ -1948,7 +2120,7 @@ def check_private_recovery(quick, directory):
         quick.append_answer('Inicio recibido')
         quick.answer_failed('Red interrumpida')
         assert quick.session.turns[-1].partial and quick.session.turns[-1].sources == (file,)
-        assert quick.session.turns[-1].display_answer.startswith('Respuesta parcial')
+        assert quick.session.turns[-1].answer == 'Inicio recibido'
         quick.copied_text = 'otro recorte'
         quick.apply_connections(AssistantSettings(text=replacement), keys)
         assert quick.question.toPlainText() == 'Nuevo borrador' and quick.copied_text is None
@@ -2134,7 +2306,10 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         center.open_assistant_hotkey(shortcut=False)
         assert quick.closing_fade.running
         center.open_assistant_hotkey(shortcut=False)
-        assert quick.closing_fade.running and not quick.fade.running
+        assert quick.isVisible() and not quick.closing_fade.running
+        if quick.fade.running:
+            settle(quick.fade.finished)
+        center.open_assistant_hotkey(shortcut=False)
         settle(quick.closing_fade.finished)
     assert not quick.isVisible()
     assert quick.question.toPlainText() == 'Borrador para el chat escrito desde el atajo'
@@ -2430,6 +2605,7 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     check_realtime(quick, center)
     check_stream_packets(quick)
     check_audio_workers(quick)
+    check_durable_drafts(quick, Path(temporary))
     check_recent_conversations(quick, Path(temporary))
     check_private_recovery(quick, Path(temporary))
     option.setChecked(False)

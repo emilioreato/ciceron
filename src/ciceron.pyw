@@ -537,6 +537,7 @@ class App:
         self.show_edge_dock()
         self.update_assistant_access()
         QApplication.instance().aboutToQuit.connect(self.stop_assistant)
+        QApplication.instance().aboutToQuit.connect(self.finish_assistant_persistence)
     def save(self):
         if self.broken_config:
             QMessageBox.warning(self.window, 'Configuración no disponible',
@@ -1200,6 +1201,8 @@ class App:
             self.assistant_access.cancel_pending()
         if self.quick_assistant is not None:
             self.quick_assistant.pause_for_system()
+        if self.notes_dialog is not None:
+            self.notes_dialog.save()
         dock = self.dock
         if dock is not None:
             pending = dock.pending_panel
@@ -1296,7 +1299,7 @@ class App:
         ]
         if notes_item is not None:
             notes_spec = notes_item['package']
-            notes_button = (notes_item['name'], self.app_icon(notes_item),
+            notes_button = (notes_item['name'], 'notes',
                             lambda checked=False, item=notes_item: self.toggle_notes(item),
                             notes_spec['dock']['wheel'], None)
         else:
@@ -1519,6 +1522,10 @@ class App:
             self.quick_assistant.pause_for_system()
         if self.assistant_panel is not None:
             self.assistant_panel.close()
+
+    def finish_assistant_persistence(self):
+        if self.quick_assistant is not None:
+            self.quick_assistant.history_writer.waitForDone(2000)
 
     def open_assistant_entry(self):
         if self.cfg['assistant_enabled']:
@@ -2039,7 +2046,7 @@ class App:
 
     def toggle_notes(self, item=None):
         if self.notes_dialog is not None and self.notes_dialog.isVisible():
-            self.notes_dialog.close()
+            self.notes_dialog.minimize()
             return
         self.open_notes(item)
 
@@ -2668,6 +2675,12 @@ def main():
             def restart_for_source_change():
                 if app.activeModalWidget() is not None:
                     reload.timer.start()
+                    return
+                assistant = controller.quick_assistant
+                notes = controller.notes_dialog
+                if ((assistant is not None and not assistant.drafts_ready_for_restart())
+                        or (notes is not None and not notes.save())):
+                    reload.timer.start(5_000)
                     return
                 maintenance = kernel.CreateMutexW(None, False, r'Local\CiceronInstalacion')
                 if maintenance:

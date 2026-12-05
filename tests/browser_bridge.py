@@ -57,4 +57,12 @@ class BridgeTests(unittest.TestCase):
     if p.poll() is None: p.kill(); p.wait()
     p.stdin.close(); p.stdout.close(); p.stderr.close()
 
+ def test_policy_retries_a_transient_windows_read_error(self):
+  with patch.object(m, 'POLICY') as path, patch.object(m.time, 'sleep') as delay:
+   path.open.side_effect = [PermissionError('archivo ocupado'), io.StringIO('{"enabled":false,"x_selectors":["aside"]}')]
+   self.assertEqual(m.load_policy(), {'enabled':False,'x_selectors':['aside']})
+   delay.assert_called_once_with(.02)
+   path.open.side_effect = PermissionError('archivo inaccesible')
+   with self.assertRaises(PermissionError): m.load_policy()
+
 if __name__=='__main__': unittest.main()

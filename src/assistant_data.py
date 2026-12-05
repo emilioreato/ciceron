@@ -160,6 +160,33 @@ class RecentChats:
         atomic_json(self.path, {'schema': 1, 'chats': [asdict(chat) for chat in chats[:RECENT_CHAT_LIMIT]]})
 
 
+class DraftStore:
+    def __init__(self, path):
+        self.path = path
+
+    def check_path(self):
+        for path in (self.path.parent.parent, self.path.parent, self.path):
+            if path.is_symlink() or path.is_junction():
+                raise ValueError('Los borradores apuntan fuera de su ubicación.')
+
+    def read(self):
+        self.check_path()
+        try:
+            data = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return '', ()
+        if (not isinstance(data, dict) or data.get('schema') != 1 or not isinstance(data.get('text'), str)
+                or not isinstance(data.get('recovery'), list)
+                or not all(isinstance(text, str) for text in data['recovery'])):
+            raise ValueError('Formato de borradores desconocido.')
+        return data['text'], tuple(data['recovery'])
+
+    def write(self, snapshot):
+        self.check_path()
+        text, recovery = snapshot
+        atomic_json(self.path, {'schema': 1, 'text': text, 'recovery': recovery})
+
+
 def literal(text):
     """Keep pasted reference material literal in the exported document."""
     width = max((len(run) for run in re.findall(r'`+', text)), default=0)

@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+from queue import SimpleQueue
 from statistics import median
 import sys
 from tempfile import TemporaryDirectory
@@ -76,7 +77,8 @@ def measure():
         speaker = Mock(played_bytes=FRAME_BYTES, buffers=(), advance=Mock(return_value=0.1))
         times = {key: [] for key in ('gesto a captura simulada', 'fin a subtítulo simulado',
                                       'fin a salida simulada', 'cancelar voz')}
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba'}), patch('assistant_realtime.VoiceWorker'), \
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba'}), \
+                patch('assistant_realtime.VoiceWorker', side_effect=lambda *_, **__: Mock(commands=SimpleQueue())), \
                 patch('assistant_realtime.Microphone') as microphone, \
                 patch('assistant_realtime.PcmSpeaker', return_value=speaker):
             def opened(*args, **kwargs):
