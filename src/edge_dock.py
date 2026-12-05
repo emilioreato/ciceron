@@ -1237,6 +1237,7 @@ class EdgeDock(QWidget):
         self.opening_source = None
         self.opening_glass = None
         self.opening_sample_token = None
+        self.opening_sample_deadline = 0.0
         self.late_opening_frame = False
         self.capture_retry_at = 0.0
         # Establish the GL composition before the native dock is first shown.
@@ -1812,6 +1813,7 @@ class EdgeDock(QWidget):
         self.capture_timer.stop()
         self.capture_pacing.reset()
         self.opening_sample_token = None
+        self.opening_sample_deadline = 0.0
         self.late_opening_frame = False
         source, self.opening_source = self.opening_source, None
         if source is not None:
@@ -2038,6 +2040,9 @@ class EdgeDock(QWidget):
         self.glass_idle_timer.stop()
         now = time.monotonic()
         self.opening_glass = OpeningGlass(owner, now + self.OPENING_CAPTURE_SECONDS, now)
+        if self.opening_source is not None and self.opening_source.error is not None:
+            self.opening_source.close()
+            self.opening_source = None
         if self.opening_source is None:
             try:
                 self.opening_source = WindowBackdropCapture(reduced=True)
@@ -2079,6 +2084,7 @@ class EdgeDock(QWidget):
                     self.reset_opening_tone(self)
                     self.late_opening_frame = True
                     self.capture_timer.start(self.OPENING_POLL_MS)
+                    self.watch_opening_deadline(opening)
                     self.reveal_now()
                     self.capture()
                 return
@@ -2461,15 +2467,32 @@ class EdgeDock(QWidget):
             self.capture_timer.setInterval(interval)
         self.capture()
 
+    def recover_capture(self):
+        self.capture_retry_at = time.monotonic() + 1.0
+        self.stop_capture(keep_tone=True)
+        if self.isVisible() and (self.transition_to > 0 or self.progress == 1):
+            self.glass_timer.start(1000)
+
+    def watch_opening_deadline(self, opening):
+        delay = max(1, math.ceil((opening.deadline - time.monotonic()) * 1000))
+        QTimer.singleShot(delay, self, lambda: self.expire_opening(opening))
+
+    def expire_opening(self, opening):
+        if self.opening_glass is not opening:
+            return
+        if time.monotonic() < opening.deadline:
+            self.watch_opening_deadline(opening)
+            return
+        self.capture()
+        if self.opening_glass is opening:
+            self.recover_capture()
+
     def capture(self):
         worker = self.backdrop
         if worker is None:
             return
         if isinstance(getattr(worker, 'error', None), str):
-            self.capture_retry_at = time.monotonic() + 1.0
-            self.stop_capture(keep_tone=True)
-            if self.isVisible() and (self.transition_to > 0 or self.progress == 1):
-                self.glass_timer.start(1000)
+            self.recover_capture()
             return
         panel = self.panel if self.panel is not None and self.panel.capture_enabled else None
         bounds = (client_bounds(int(self.winId())),
@@ -2485,6 +2508,8 @@ class EdgeDock(QWidget):
         if self.opening_sample_token is not None:
             result = getattr(worker, 'opening_latest', None)
             if not isinstance(result, tuple) or result[0] is not self.opening_sample_token:
+                if time.monotonic() >= self.opening_sample_deadline:
+                    self.recover_capture()
                 return
             self.opening_sample_token = None
         for owner, area, (captured, frame) in zip((self, panel), bounds, worker.latest or ()):
@@ -2567,6 +2592,7 @@ class EdgeDock(QWidget):
             # A DXGI read already in flight may still publish the previous
             # texture. Ignore it until the regular capture has crossed this opening.
             self.opening_sample_token = opening.token
+            self.opening_sample_deadline = time.monotonic() + 1.0
             worker.submit(bounds, opening=opening.token)
         opening.ready = True
         self.finish_opening_glass()
@@ -2882,6 +2908,7 @@ class EdgeDock(QWidget):
                     opening.bounds = None
                     opening.deadline = time.monotonic() + self.OPENING_CAPTURE_SECONDS
                 self.capture_timer.start(self.OPENING_POLL_MS)
+                self.watch_opening_deadline(opening)
                 self.capture()
         else:
             if self.opening_glass is not None and self.opening_glass.owner is panel:

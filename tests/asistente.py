@@ -622,16 +622,16 @@ def check_realtime(quick, center):
     from assistant_connection import Provider
     from assistant_context import ContextFile
     from assistant_realtime import ConversationProtocol, FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
-    from assistant_realtime import CONVERSATION_IDLE_SECONDS, ConversationNoiseGate
+    from assistant_realtime import CONVERSATION_IDLE_SECONDS, CONVERSATION_PAUSE_SECONDS, TURN_SECONDS, ConversationNoiseGate
     from assistant_settings import AssistantSettings
     from assistant_tools import AssistantTools
 
     silence = bytes(FRAME_BYTES)
     loud = b'\x00\x20' * (FRAME_BYTES // 2)
     gate = ConversationNoiseGate()
-    assert gate.feed(loud + silence * 2, playing=True) == (silence * 3, False)
-    assert gate.feed(loud * 8, playing=True) == (b'', False)
-    assert gate.feed(loud, playing=True) == (loud * 9, True)
+    assert gate.feed(loud + silence * 2, playing=True) == silence * 3
+    assert gate.feed(loud * 8, playing=True) == b''
+    assert gate.feed(loud, playing=True) == loud * 9
 
     read_clipboard = Mock(return_value='El código es Lima.')
     tools = AssistantTools(read_clipboard)
@@ -711,6 +711,14 @@ def check_realtime(quick, center):
     assert len(events) == count
     protocol.truncate(('audio-viejo', 0), 4800)
     assert json.loads(phone.send.call_args.args[0])['audio_end_ms'] == 100
+    receive('input_audio_buffer.committed', item_id='segundo')
+    receive('response.created', response={'id': 'respuesta-activa'})
+    try:
+        receive('response.done', response={'id': 'respuesta-activa', 'status': 'cancelled'})
+    except ValueError as error:
+        assert 'Se canceló' in str(error)
+    else:
+        raise AssertionError('La respuesta cancelada dejó el turno abierto.')
 
     runner = VoiceWorker.__new__(VoiceWorker)
     runner.commands = SimpleQueue()
@@ -985,6 +993,40 @@ def check_realtime(quick, center):
         assert not voice.busy and not quick.continuous_voice
         if quick.closing_fade.running:
             settle(quick.closing_fade.finished)
+
+        center.open_assistant_hotkey(shortcut=True)
+        voice.tick()
+        assert voice.busy and voice.conversation
+        quick.press_voice()
+        assert quick.playback_paused and voice.capture_paused_at is not None
+        voice.capture_paused_at = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        voice.tick()
+        assert voice.busy and quick.playback_paused
+        voice.capture_paused_at = monotonic() - CONVERSATION_PAUSE_SECONDS - 1
+        voice.tick()
+        assert not voice.busy and not voice.timer.isActive()
+        if quick.closing_fade.running:
+            settle(quick.closing_fade.finished)
+
+        center.open_assistant_hotkey(shortcut=True)
+        voice.tick()
+        generation = voice.generation
+        voice.handle(generation, 'speech_started', ('sin-final', None))
+        voice.utterance_started_at = monotonic() - TURN_SECONDS - 1
+        voice.tick()
+        assert not voice.busy and not quick.continuous_voice and quick.feedback_kind == 'error'
+        quick.close()
+
+        center.open_assistant_hotkey(shortcut=True)
+        voice.tick()
+        voice.handle(voice.generation, 'speech_started', ('sin-audio', None))
+        voice.handle(voice.generation, 'speech_ended', None)
+        voice.handle(voice.generation, 'result', VoiceExchange('Una pregunta', 'Una respuesta.', '', 0))
+        voice.tick()
+        assert quick.session.turns[-1].answer == 'Una respuesta.' and voice.idle_since is not None
+        voice.handle(generation, 'result', VoiceExchange('Evento viejo', 'Ignorar', '', 0))
+        assert voice.result is None
+        quick.close()
 
         quick.open_at_cursor()
         quick.sol_action.trigger()
@@ -1717,6 +1759,7 @@ def check_audio_workers(parent):
 
 
 def check_recent_conversations(quick, directory):
+    from threading import Event
     from assistant_data import RECENT_CHAT_LIMIT, RecentChats
     from PySide6.QtWidgets import QDialog, QPushButton
 
@@ -1764,6 +1807,31 @@ def check_recent_conversations(quick, directory):
         chat.show_recent_chat(stored[0])
         copied = clipboard.return_value.setText.call_args.args[0]
         assert all(text in copied for text in ('Pregunta 10', 'Respuesta 10', 'Segunda respuesta'))
+
+    entered, release = Event(), Event()
+    writes = []
+    write_history = chat.recent_store.write
+
+    def slow_write(chats):
+        writes.append(chats)
+        if len(writes) == 1:
+            entered.set()
+            if not release.wait(5):
+                raise OSError('La prueba no liberó el disco.')
+        write_history(chats)
+
+    with patch.object(chat.recent_store, 'write', side_effect=slow_write):
+        chat.remember_conversation((('Primera actualización', 'En cola'),))
+        try:
+            assert entered.wait(4)
+            for index in range(50):
+                chat.remember_conversation(((f'Actualización {index}', 'Respuesta'),))
+            assert RecentChats(chat.recent_store.path).read() == stored
+        finally:
+            release.set()
+            assert chat.history_writer.waitForDone(4000)
+    assert len(writes) == 2 and writes[-1] == chat.recent_chats
+    assert RecentChats(chat.recent_store.path).read() == chat.recent_chats
     chat.close()
     chat.deleteLater()
 

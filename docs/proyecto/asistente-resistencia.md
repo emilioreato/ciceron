@@ -4,6 +4,13 @@
 
 Las pruebas de concurrencia viven en `tests/asistente.py` y `tests/asistente_nucleo.py`. Las recuperaciones conservan el borrador, aíslan las respuestas por solicitud y liberan el compositor aunque un archivo siga esperando al sistema. El lector cancelado deja de tomar más archivos cuando Windows devuelve el control.
 
+## Reposo y recuperación
+
+- La voz en directo cierra la sesión tras 20 segundos de espera de voz o dos minutos de pausa manual. Un turno que empieza y no recibe fin de voz se cancela tras 45 segundos, excluyendo el tiempo en pausa. Las pruebas avanzan el reloj y comprueban que se puede abrir otro turno.
+- Una respuesta final sin audio se conserva en el chat y devuelve la conversación a la espera. Los eventos tardíos de una conexión cerrada se descartan.
+- Si el disco tarda, el escritor del historial conserva la actualización más reciente pendiente. La prueba bloquea la escritura mientras llegan 50 actualizaciones y verifica que el último historial queda completo.
+- La barra libera una apertura que deja de recibir capturas y vuelve a intentar el efecto de vidrio en segundo plano. La prueba de arranque simula esta pérdida y comprueba que un plazo viejo no altera una apertura nueva.
+
 ## Validación local del 2 de diciembre de 2026
 
 La referencia local y la rama remota coincidían en `4e3b488` al comenzar. Las pruebas usaron un perfil temporal, texto y PCM sintéticos, Qt offscreen y HTTP de loopback.

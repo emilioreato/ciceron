@@ -118,7 +118,7 @@ class RecentChat:
             return self.label
         try:
             stamp = datetime.fromisoformat(self.updated).astimezone().strftime('%d/%m/%Y · %H:%M')
-        except ValueError:
+        except (OSError, OverflowError, ValueError):
             return self.label
         return f'{stamp} · {self.label}'
 

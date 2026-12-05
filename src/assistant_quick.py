@@ -9,7 +9,7 @@ from enum import Enum, auto
 from math import ceil
 from pathlib import Path
 import re
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -214,6 +214,9 @@ class QuickAssistant(GlassDialog):
             self.history_error = 'No se pudo leer el historial guardado.'
         self.history_writer = QThreadPool(self)
         self.history_writer.setMaxThreadCount(1)
+        self.history_lock = Lock()
+        self.history_pending = None
+        self.history_writing = False
         self.history_write_result.connect(self.set_history_error)
         self.credential_id = None
         self.voice_request_id = None
@@ -1660,7 +1663,22 @@ class QuickAssistant(GlassDialog):
         previous = tuple(chat for chat in self.recent_chats if chat.id != current.id)
         self.recent_chats = (current, *previous[:RECENT_CHAT_LIMIT - 1])
         if self.history_writable:
-            self.history_writer.start(lambda chats=self.recent_chats: self.persist_recent_chats(chats))
+            with self.history_lock:
+                # Each snapshot includes the latest version of the full history.
+                self.history_pending = self.recent_chats
+                if self.history_writing:
+                    return
+                self.history_writing = True
+            self.history_writer.start(self.flush_recent_chats)
+
+    def flush_recent_chats(self):
+        while True:
+            with self.history_lock:
+                chats, self.history_pending = self.history_pending, None
+                if chats is None:
+                    self.history_writing = False
+                    return
+            self.persist_recent_chats(chats)
 
     def persist_recent_chats(self, chats):
         try:

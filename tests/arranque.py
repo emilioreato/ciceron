@@ -340,6 +340,22 @@ with TemporaryDirectory() as temporary:
     assert controller.dock.isVisible()
     assert controller.dock.panel is None
     assert not controller.window.isVisible()
+    from edge_dock import OpeningGlass
+
+    dock = controller.dock
+    with patch.object(dock, 'capture') as capture:
+        opening = OpeningGlass(dock, module.time.monotonic() - 1, module.time.monotonic(), hover=True)
+        dock.opening_glass = opening
+        dock.watch_opening_deadline(opening)
+        QTest.qWait(30)
+        capture.assert_called_once()
+        assert dock.opening_glass is None and not dock.late_opening_frame
+        assert not dock.capture_timer.isActive()
+        pending = OpeningGlass(dock, module.time.monotonic() + 1, module.time.monotonic(), hover=True)
+        dock.opening_glass = pending
+        dock.expire_opening(opening)
+        assert dock.opening_glass is pending
+        dock.reset_to_handle()
     close_controller(controller)
 
     kernel = module.ctypes.windll.kernel32
