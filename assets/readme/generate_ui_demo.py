@@ -2,6 +2,7 @@
 
 The material renderer receives only synthetic images; this script never reads
 or saves a screenshot of the user's desktop.
+The animated preview requires FFmpeg on PATH.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -18,9 +20,11 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette, QPen, QRadialGradient
-from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPalette, QPen,
+                           QRadialGradient, QTextDocument)
+from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon, QWidget
+from PySide6.QtTest import QTest
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / 'assets' / 'readme' / 'ui'
@@ -107,8 +111,10 @@ def move_hidden(widget, app):
 def add_synthetic_material(widget, app, backdrop):
     from window_glass import GlassBackdrop
 
-    layer = GlassBackdrop(widget, lambda _: None)
-    layer.pure = bool(app.property('pureGlass'))
+    layer = getattr(widget, 'material', None) or GlassBackdrop(widget, lambda _: None)
+    if widget.property('voiceOverlay'):
+        widget.material = layer
+    layer.pure = bool(widget.property('pureGlass') or app.property('pureGlass'))
     layer.dark = bool(getattr(widget, 'dark', False))
     layer.transparency = float(getattr(widget, 'transparency', 0.0))
     layer.setGeometry(widget.rect())
@@ -120,6 +126,108 @@ def add_synthetic_material(widget, app, backdrop):
         layer.close()
         raise RuntimeError(layer.error or 'No se pudo crear el contexto OpenGL para la galería.')
     return layer
+
+
+def study_page(width, height):
+    """An example document as it would appear beneath the assistant."""
+    page = QImage(width, height, QImage.Format.Format_RGBA8888)
+    page.fill(QColor('#faf9f6'))
+    painter = QPainter(page)
+    painter.fillRect(0, 0, width, 42, QColor('#ebe8e2'))
+    document = QTextDocument()
+    document.setTextWidth(width - 72)
+    document.setDefaultStyleSheet("""
+        body { font-family: 'Segoe UI'; color: #33322d; font-size: 15px; }
+        h1 { font-family: Georgia; color: #26241f; font-size: 29px; }
+        h2 { color: #33322d; font-size: 17px; margin-top: 20px; }
+        p { color: #33322d; margin-top: 8px; margin-bottom: 10px; }
+    """)
+    document.setHtml("""
+        <p style="color:#625d53">Apuntes de estudio · Matemáticas</p>
+        <h1>Números primos</h1>
+        <p>Un número primo tiene exactamente dos divisores positivos:
+           el 1 y el propio número.</p>
+        <h2>Ejercicio de repaso</h2>
+        <p>Identifica los números primos entre el 20 y el 40. Para cada
+           número compuesto, escribe un ejemplo de factorización.</p>
+    """)
+    painter.translate(36, 57)
+    document.drawContents(painter)
+    painter.end()
+    return page
+
+
+def capture_assistant(app, isolated):
+    from assistant_connection import Provider
+    from assistant_quick import QuickAssistant
+
+    owner = QWidget()
+    owner.dark, owner.glass = True, True
+    settings = isolated / 'asistente.json'
+    # Keep both the chat and voice rendering local, using a fixed conversation.
+    chat = QuickAssistant(owner, settings)
+    chat.provider = Provider.preset('openai')
+    chat.update_controls()
+    chat.set_voice_view(False)
+    chat.set_live(False)
+    chat.fit_composer(app.primaryScreen())
+    move_hidden(chat, app)
+    chat.show()
+    app.processEvents()
+    chat.session.begin('Tengo 45 minutos para repasar números primos.')
+    chat.answer_received(
+        '## Plan de repaso\n\n'
+        '1. **5 min** — Repasa qué distingue a un número primo.\n'
+        '2. **30 min** — Busca los primos entre 20 y 40 y justifica tus respuestas.\n'
+        '3. **10 min** — Revisa los errores y anota qué te costó más.'
+    )
+    chat.fit_composer(app.primaryScreen())
+    QTest.qWait(120)
+    if not chat.grab(chat.composer_clip.geometry()).save(str(OUTPUT / 'asistente-chat.png'), 'PNG'):
+        raise OSError('No se pudo guardar la captura del chat.')
+    chat.close()
+
+    voice = QuickAssistant(owner, settings)
+    voice.glass = True
+    voice.set_voice_view(True)
+    voice.fit_composer(app.primaryScreen())
+    move_hidden(voice, app)
+    voice.show()
+    app.processEvents()
+    voice.provider = Provider.preset('openai')
+    voice.live_question = 'Avísame en treinta.'
+    voice.update_voice_caption()
+    # Use the same image as the GL input and as the visible background.
+    page = study_page(voice.width(), 284)
+    layer = add_synthetic_material(voice, app, page.copy(voice.rect()))
+    voice.set_live(True)
+    voice.speaking_orb.set_action('listening', 'Voz en directo')
+    voice.speaking_orb.set_active(True)
+    voice.speaking_orb.set_level(.36)
+    QTest.qWait(180)
+    voice.speaking_orb.launch_wave()
+    for index in range(32):
+        rendered = page.copy()
+        painter = QPainter(rendered)
+        painter.drawPixmap(QRect(QPoint(), voice.size()), voice.grab())
+        painter.end()
+        if not rendered.save(str(isolated / f'voz-{index:03d}.png'), 'PNG'):
+            raise OSError('No se pudo guardar un fotograma del asistente.')
+        if index == 16:
+            voice.live_reply = 'Aviso programado.'
+            voice.update_voice_caption()
+            voice.speaking_orb.set_level(.66)
+        if index == 25:
+            voice.speaking_orb.set_level(.12)
+        QTest.qWait(45)
+    voice.hide()
+    layer.close()
+    voice.close()
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-y', '-framerate', '20', '-i', str(isolated / 'voz-%03d.png'),
+        '-filter_complex', 'split[a][b];[a]palettegen=max_colors=192[p];[b][p]paletteuse=dither=bayer:bayer_scale=4',
+        '-loop', '0', str(OUTPUT / 'asistente-voz.gif'),
+    ], check=True)
 
 
 def capture_main(center, app, version, filename, page='general', *, size=(520, 650)):
@@ -236,10 +344,12 @@ def main():
         module = load_module('ciceron_readme_app', ROOT / 'src' / 'ciceron.pyw')
         app = QApplication.instance() or QApplication([])
         app.setQuitOnLastWindowClosed(False)
+        from window_glass import GlassBackdrop
+        GlassBackdrop.start_capture = lambda self, *, opening: None
         module.write(module.CONFIG, dict(
             module.DEFAULT,
             title='Sesión de enfoque',
-            target='2026-12-01T09:00:00',
+            target='2027-01-15T09:00:00',
             show_timer=False,
             theme='light',
             ui_version='v2',
@@ -255,13 +365,18 @@ def main():
         center.window.setFixedSize(520, 650)
         capture_main(center, app, 'v2', 'general-v2.png')
 
-        center.cfg.update(title='Sesión de enfoque', target='2026-12-01T09:00:00',
+        center.cfg.update(title='Sesión de enfoque', target='2027-01-15T09:00:00',
                           guardian=True, ui_version='v2')
         center.apply_appearance()
         timer = center.goal_dialog(attached=True)
         capture_dialog(timer, app, 'timer-v2.png', width=410, light=True)
 
+        with patch('browser_ui.bridge.sessions', return_value=[{'browser': 'Edge', 'enabled': True}]):
+            browser = module.BrowserDialog(center.window, attached=True)
+            capture_dialog(browser, app, 'bloqueo-web.png', width=410, light=True)
+
         capture_calendar(app, OUTPUT / 'annual-calendar.png')
+        capture_assistant(app, isolated)
 
         center.tray.hide()
         center.window.close()
