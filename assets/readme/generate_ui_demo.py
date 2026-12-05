@@ -21,7 +21,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'windows')
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPalette, QPen,
+from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen,
                            QRadialGradient, QTextDocument)
 from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon, QWidget
 from PySide6.QtTest import QTest
@@ -80,18 +80,27 @@ def synthetic_backdrop(size, *, light=False, calendar=False):
     return image
 
 
-def save_widget(widget, path: Path, scale=2):
+def save_widget(widget, path: Path, *, scene=None, offset=QPoint(), scale=2):
     widget.ensurePolished()
     pixmap = widget.grab()
     if pixmap.isNull():
         raise RuntimeError(f'No se pudo renderizar {widget.objectName() or widget.windowTitle()}')
     source = pixmap.toImage()
-    result = QImage(source.width() * scale, source.height() * scale,
-                    QImage.Format.Format_ARGB32_Premultiplied)
-    result.fill(QColor('#15171c'))
+    width = scene.width() if scene is not None else source.width()
+    height = scene.height() if scene is not None else source.height()
+    result = QImage(width * scale, height * scale, QImage.Format.Format_ARGB32_Premultiplied)
     painter = QPainter(result)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    painter.drawImage(result.rect(), source)
+    if scene is None:
+        painter.fillRect(result.rect(), QColor('#15171c'))
+        painter.drawImage(result.rect(), source)
+    else:
+        painter.drawImage(result.rect(), scene)
+        window_rect = QRect(offset * scale, widget.size() * scale)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(window_rect), 16 * scale, 16 * scale)
+        painter.setClipPath(outline)
+        painter.drawImage(window_rect, source)
     painter.end()
     if not result.save(str(path), 'PNG'):
         raise OSError(f'No se pudo guardar {path}')
@@ -174,12 +183,12 @@ def capture_assistant(app, isolated):
     move_hidden(chat, app)
     chat.show()
     app.processEvents()
-    chat.session.begin('Tengo 45 minutos para repasar números primos.')
+    chat.session.begin('Explícame la hipótesis de Riemann.')
     chat.answer_received(
-        '## Plan de repaso\n\n'
-        '1. **5 min** — Repasa qué distingue a un número primo.\n'
-        '2. **30 min** — Busca los primos entre 20 y 40 y justifica tus respuestas.\n'
-        '3. **10 min** — Revisa los errores y anota qué te costó más.'
+        '## La hipótesis de Riemann\n\n'
+        'Todo **cero no trivial** de la función zeta cumple:\n\n'
+        r'\[\operatorname{Re}(s)=\frac{1}{2}\]'
+        '\n\nProbarlo afinaría las estimaciones del recuento de números primos.'
     )
     chat.fit_composer(app.primaryScreen())
     QTest.qWait(120)
@@ -230,6 +239,35 @@ def capture_assistant(app, isolated):
     ], check=True)
 
 
+def desktop_scene(size, *, light):
+    image = QImage(size, QImage.Format.Format_RGBA8888)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    gradient = QLinearGradient(0, 0, size.width(), size.height())
+    gradient.setColorAt(0, QColor('#e0edf3' if light else '#202d37'))
+    gradient.setColorAt(1, QColor('#9fb6bf' if light else '#394f57'))
+    painter.fillRect(image.rect(), gradient)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor('#cddde3' if light else '#2c3c46'))
+    painter.drawRoundedRect(QRectF(18, 30, size.width() - 18, size.height() - 57), 18, 18)
+    painter.setBrush(QColor('#eef4f3' if light else '#3a5058'))
+    painter.drawRoundedRect(QRectF(29, 46, size.width() * .49, size.height() * .68), 12, 12)
+    painter.end()
+    return image
+
+
+def save_framed_window(widget, app, filename):
+    inset = QPoint(44, 36)
+    scene = desktop_scene(widget.size() + QSize(inset.x() * 2, inset.y() * 2), light=True)
+    layer = add_synthetic_material(widget, app, scene.copy(QRect(inset, widget.size())))
+    try:
+        return save_widget(widget, OUTPUT / filename, scene=scene, offset=inset)
+    finally:
+        layer.hide()
+        if layer is not getattr(widget, 'material', None):
+            layer.deleteLater()
+
+
 def capture_main(center, app, version, filename, page='general', *, size=(520, 650)):
     center.cfg.update(ui_version=version, theme='light', glass=True, clarity='balanced')
     center.apply_appearance()
@@ -238,37 +276,74 @@ def capture_main(center, app, version, filename, page='general', *, size=(520, 6
     move_hidden(center.window, app)
     center.window.show()
     app.processEvents()
-    layer = add_synthetic_material(center.window, app,
-                                   synthetic_backdrop(center.window.size(), light=version == 'v2'))
     try:
-        path = OUTPUT / filename
-        dimensions = save_widget(center.window, path)
-        print(f'{path.relative_to(ROOT)} · {dimensions.width()}×{dimensions.height()}')
+        dimensions = save_framed_window(center.window, app, filename)
+        print(f'{filename} · {dimensions.width()}×{dimensions.height()}')
     finally:
-        layer.close()
-        layer.deleteLater()
         center.window.hide()
         app.processEvents()
 
 
-def capture_dialog(dialog, app, filename, width=None, *, light=False):
+def capture_dialog(dialog, app, filename, width=None):
     dialog.ensurePolished()
     if width:
         dialog.resize(width, dialog.sizeHint().height())
     move_hidden(dialog, app)
     dialog.show()
     app.processEvents()
-    layer = add_synthetic_material(dialog, app,
-                                   synthetic_backdrop(dialog.size(), light=light))
     try:
-        path = OUTPUT / filename
-        dimensions = save_widget(dialog, path)
-        print(f'{path.relative_to(ROOT)} · {dimensions.width()}×{dimensions.height()}')
+        dimensions = save_framed_window(dialog, app, filename)
+        print(f'{filename} · {dimensions.width()}×{dimensions.height()}')
     finally:
-        layer.close()
-        layer.deleteLater()
         dialog.close()
         app.processEvents()
+
+
+def capture_sidebar(center, app):
+    from edge_dock import EdgeDock
+    from windows_glass import client_bounds
+
+    center.cfg.update(assistant_enabled=True, dock_group_apps=False)
+    with patch.object(EdgeDock, 'capture', lambda self: None):
+        center.create_edge_dock()
+        dock = center.dock
+        center.refresh_dock()
+        dock.motion_enabled = False
+        move_hidden(dock, app)
+        dock.show()
+        app.processEvents()
+        dock.progress = 1.0
+        dock.using_glass = True
+        dock.layout_icons()
+        app.processEvents()
+        bounds = client_bounds(int(dock.winId()))
+        scenes = []
+        try:
+            for label, light in (('Claro', True), ('Oscuro', False)):
+                scene = desktop_scene(QSize(210, dock.height() + 52), light=light)
+                offset = QPoint(scene.width() - dock.width() - 23, 26)
+                crop = scene.copy(QRect(offset, dock.size())).scaled(bounds[2], bounds[3])
+                dock.layer.set_frame(crop.convertToFormat(QImage.Format.Format_RGB32), bounds)
+                app.processEvents()
+                with QPainter(scene) as painter:
+                    painter.setFont(QFont('Segoe UI', 13))
+                    painter.setPen(QColor('#233842' if light else '#ebf1f3'))
+                    painter.drawText(28, 62, label)
+                    painter.drawPixmap(QRect(offset, dock.size()), dock.grab())
+                scenes.append(scene)
+            if dock.layer.error:
+                raise RuntimeError(dock.layer.error)
+        finally:
+            dock.hide()
+            dock.shutdown()
+            center.dock = None
+        result = QImage(880, scenes[0].height() * 2, QImage.Format.Format_ARGB32_Premultiplied)
+        result.fill(Qt.GlobalColor.transparent)
+        with QPainter(result) as painter:
+            for index, scene in enumerate(scenes):
+                painter.drawImage(QRect(index * 460, 0, 420, result.height()), scene)
+        if not result.save(str(OUTPUT / 'barra-clara-oscura.png'), 'PNG'):
+            raise OSError('No se pudo guardar la comparación de la barra lateral.')
 
 
 def capture_calendar(app, path: Path):
@@ -362,6 +437,7 @@ def main():
         ):
             center = module.App()
 
+        capture_sidebar(center, app)
         center.window.setFixedSize(520, 650)
         capture_main(center, app, 'v2', 'general-v2.png')
 
@@ -369,11 +445,11 @@ def main():
                           guardian=True, ui_version='v2')
         center.apply_appearance()
         timer = center.goal_dialog(attached=True)
-        capture_dialog(timer, app, 'timer-v2.png', width=410, light=True)
+        capture_dialog(timer, app, 'timer-v2.png', width=410)
 
         with patch('browser_ui.bridge.sessions', return_value=[{'browser': 'Edge', 'enabled': True}]):
             browser = module.BrowserDialog(center.window, attached=True)
-            capture_dialog(browser, app, 'bloqueo-web.png', width=410, light=True)
+            capture_dialog(browser, app, 'bloqueo-web.png', width=410)
 
         capture_calendar(app, OUTPUT / 'annual-calendar.png')
         capture_assistant(app, isolated)

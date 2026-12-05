@@ -1,14 +1,15 @@
-# Cicerón
-
-Cicerón es una barra lateral para Windows que reúne tus aplicaciones, recordatorios, herramientas de enfoque y un asistente de texto y voz.
-
-[Instalar en Windows](#instalar)
+<div align="center">
+  <img src="assets/ciceron.png" width="96" alt="Busto de Cicerón">
+  <h1>Cicerón</h1>
+  <p>Una barra lateral para Windows con tus aplicaciones, recordatorios, herramientas de enfoque y un asistente de texto y voz.</p>
+  <p><a href="#instalar">Instalar en Windows</a></p>
+</div>
 
 ## Asistente de voz y chat
 
 | Voz en directo | Chat escrito |
 | --- | --- |
-| ![Burbuja del asistente sobre unos apuntes mientras se pide un recordatorio por voz](assets/readme/ui/asistente-voz.gif) | ![Chat de Cicerón con un plan de repaso y el campo de mensaje](assets/readme/ui/asistente-chat.png) |
+| ![Burbuja del asistente sobre unos apuntes mientras se pide un recordatorio por voz](assets/readme/ui/asistente-voz.gif) | ![Chat de Cicerón con una explicación y una fórmula de la hipótesis de Riemann](assets/readme/ui/asistente-chat.png) |
 | La burbuja refracta el fondo y reacciona al audio. La franja superior muestra lo que dices y la respuesta. | Escribe o dicta, adjunta archivos y pídele al asistente que gestione tus recordatorios. |
 
 ## Barra y ventanas
@@ -19,7 +20,9 @@ Desde el borde derecho puedes abrir tus herramientas. **Mis aplicaciones** reún
 | --- | --- |
 | ![Ventana Mis aplicaciones con Timer, Asistente, Navegador, Gadgets y Agenda](assets/readme/ui/general-v2.png) | ![Timer con objetivo, fecha, avisos de distracción y controles de inicio](assets/readme/ui/timer-v2.png)<br>![Pausa Feed activada en el panel Bloqueo web](assets/readme/ui/bloqueo-web.png) |
 
-![Barra lateral desplegada en tema claro y oscuro](docs/proyecto/barra-despliegue-actual.png)
+<p align="center">
+  <img src="assets/readme/ui/barra-clara-oscura.png" width="360" alt="Barra lateral completa en claro y oscuro, con Asistente, Timer, Navegador, Notas, Gadgets, Agenda y Ajustes">
+</p>
 
 ## Instalar
 

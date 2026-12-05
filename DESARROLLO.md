@@ -52,11 +52,10 @@ Las rutas internas se forman respecto de `Aplicacion\`. El menú Inicio, Run y N
 
 Las capturas usan datos de prueba y pueden conservar nombres de controles de la revisión en que se generaron. [General](assets/readme/ui/general-v2.png) · [Timer](assets/readme/ui/timer-v2.png) · [Almanaque](assets/readme/ui/annual-calendar.png)
 
-Regenera las imágenes desde la raíz del repositorio en Windows. La burbuja requiere una GPU con OpenGL. Ambos generadores usan fondos sintéticos.
+Regenera las imágenes desde la raíz del repositorio en Windows. La galería usa fondos de prueba, OpenGL y FFmpeg para el GIF de voz.
 
 ```powershell
 $env:QT_QPA_PLATFORM = 'windows'
-.venv\Scripts\python.exe assets\readme\generate_bubble_demo.py
 .venv\Scripts\python.exe assets\readme\generate_ui_demo.py
 ```
 
