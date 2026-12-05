@@ -1186,6 +1186,7 @@ class EdgeDock(QWidget):
     CORNER_RADIUS = 16
     STEP = 38
     DIAMETER = 34
+    LOWER_ROW_LIFT = 6
     ASSISTANT_WIDTH_REDUCTION = 3
     ASSISTANT_PAINT_MARGIN = 3
     ASSISTANT_GAP = 6
@@ -1560,19 +1561,23 @@ class EdgeDock(QWidget):
             return [self.footer]
         if self.gesture_preview and not expanded:
             entries = self.entries[:self.primary_count] if self.group_apps else self.entries
-            return entries[:slots - 2] + [self.footer, self.apps_toggle]
+            return entries[:slots - 1] + [self.apps_toggle]
         if self.group_apps and self.primary_count < len(self.entries):
             primary = self.entries[:self.primary_count]
             gesture = self.apps_expand_mode == 'hover' or self.gesture_preview
-            fixed_count = len(primary) + (1 if gesture else 2)
+            if not expanded:
+                if len(primary) + 1 >= slots:
+                    return primary[:slots - 1] + [self.apps_library]
+                return primary + [self.apps_toggle]
+            fixed_count = len(primary) + (0 if gesture else 1) + 1
             if fixed_count >= slots:
                 return primary[:slots - 2] + [self.apps_library, self.footer]
-            secondary = self.entries[self.primary_count:] if expanded else ([self.apps_toggle] if gesture else [])
+            secondary = self.entries[self.primary_count:]
             remaining = slots - fixed_count
             if len(secondary) > remaining:
                 secondary = secondary[:remaining - 1] + [self.apps_library]
             if gesture:
-                return primary + secondary + [self.footer] if expanded else primary + [self.footer] + secondary
+                return primary + secondary + [self.footer]
             return primary + [self.apps_toggle] + secondary + [self.footer]
         if len(self.entries) >= slots:
             return self.entries[:slots - 2] + [self.apps_library, self.footer]
@@ -2364,14 +2369,19 @@ class EdgeDock(QWidget):
             if button is not self.footer:
                 button.setEnabled(not retiring)
             y = round(self.assistant_space + 8 + index * self.STEP + (self.STEP - size) / 2)
+            row_lift = (self.LOWER_ROW_LIFT
+                        if not button.gesture_mark and y + size / 2 > self.handle_center_y else 0)
+            y -= row_lift
             if footer_moving and button is self.footer:
-                y = max(0, footer_y)
+                y = max(0, footer_y - row_lift)
             elif len(rows) == 1:
                 y = min(y, capsule_bottom - size)
             height = size
             if button.gesture_mark:
                 # Use the existing bottom padding as part of the gesture target.
-                y = self.footer.geometry().bottom() + 2
+                anchor = next((candidate for candidate in reversed(rows[:index])
+                               if not candidate.gesture_mark), self.footer)
+                y = anchor.geometry().bottom() + 2
                 height = max(1, self.assistant_space + self.compact_height - y - 3)
             button.setGeometry(x, y, size, height)
             button.row_opacity = 1.0

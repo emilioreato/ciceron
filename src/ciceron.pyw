@@ -1275,9 +1275,10 @@ class App:
                      if not item.get('package') or item['package']['dock']['visible']]
         pins = set(self.cfg['dock_pins'])
         notes_item = self.installed_notes()
-        has_notes_package = notes_item is not None
+        notes_signature = ((notes_item['name'], notes_item['path'], notes_item.get('icon'),
+                            notes_item['package'].get('dock')) if notes_item else None)
         signature = (self.cfg['dock_group_apps'], self.cfg['dock_expand_mode'], tuple(self.cfg['dock_pins']),
-                     has_notes_package, self.cfg['assistant_enabled'], self.cfg['assistant_dock_layout'],
+                     notes_signature, self.cfg['assistant_enabled'], self.cfg['assistant_dock_layout'],
                      tuple((entry['name'], entry['path'], entry.get('icon'),
                             (entry.get('package') or {}).get('dock')) for entry in dock_apps))
         if signature == self.dock_signature:
@@ -1293,19 +1294,14 @@ class App:
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
         ]
-        visible_notes = next((entry for entry in dock_apps
-                              if (entry.get('package') or {}).get('id') == NOTES_ID), None)
-        if visible_notes is not None:
-            notes_spec = visible_notes['package']
-            notes_button = (visible_notes['name'], self.app_icon(visible_notes),
-                            lambda checked=False, item=visible_notes: self.launch(item),
+        if notes_item is not None:
+            notes_spec = notes_item['package']
+            notes_button = (notes_item['name'], self.app_icon(notes_item),
+                            lambda checked=False, item=notes_item: self.toggle_notes(item),
                             notes_spec['dock']['wheel'], None)
-        elif not has_notes_package:
-            notes_button = ('Notas', 'notes', lambda: self.open_tool('notes'))
         else:
-            notes_button = None
-        if notes_button is not None:
-            entries.append(notes_button)
+            notes_button = ('Notas', 'notes', lambda checked=False: self.toggle_notes())
+        entries.append(notes_button)
         featured = {BIRTHDAY_PACKAGE: []}
         pinned_entries = []
         secondary = []
@@ -2040,6 +2036,12 @@ class App:
         self.notes_dialog.raise_()
         self.notes_dialog.activateWindow()
         self.notes_dialog.editor.setFocus()
+
+    def toggle_notes(self, item=None):
+        if self.notes_dialog is not None and self.notes_dialog.isVisible():
+            self.notes_dialog.close()
+            return
+        self.open_notes(item)
 
     def close_notes(self):
         return self.notes_dialog is None or self.notes_dialog.close()

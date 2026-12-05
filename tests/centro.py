@@ -730,20 +730,20 @@ with TemporaryDirectory() as temporary:
     assert expansion.isEnabled()
     expansion.setCurrentIndex(expansion.findData('hover'))
     assert module.read(module.CONFIG, {})[0]['dock_expand_mode'] == 'hover'
-    assert dock.rows[-2:] == [dock.footer, dock.apps_toggle]
-    footer_position = dock.footer.mapToGlobal(module.QPoint())
+    assert dock.rows[-1] is dock.apps_toggle and dock.footer not in dock.rows
     trigger = dock.apps_toggle
+    last_primary = dock.entries[dock.primary_count - 1]
     first_app = next(entry for entry in dock.entries if entry.panel_key == 'calendar')
     trigger_point = trigger.mapToGlobal(trigger.rect().center())
     gesture_viewport = dock.geometry()
     assert trigger.gesture_mark and trigger.height() < dock.footer.height()
-    assert trigger.y() - dock.footer.geometry().bottom() == 2
+    assert trigger.y() - last_primary.geometry().bottom() == 2
     assert dock.childAt(dock.mapFromGlobal(trigger_point)) is trigger
     beyond = QPoint(trigger.geometry().center().x(), trigger.geometry().bottom() + 3)
-    dock.probe_apps_crossing(dock.footer.geometry().center())
+    dock.probe_apps_crossing(last_primary.geometry().center())
     dock.probe_apps_crossing(beyond + QPoint(trigger.width(), 0))
     assert not dock.apps_hover_timer.isActive()
-    dock.probe_apps_crossing(dock.footer.geometry().center())
+    dock.probe_apps_crossing(last_primary.geometry().center())
     dock.probe_apps_crossing(beyond)
     assert dock.apps_hover_timer.isActive()
     dock.apps_hover_timer.stop()
@@ -764,7 +764,7 @@ with TemporaryDirectory() as temporary:
         assert dock.apps_expanded and first_app.isVisible()
         assert trigger.isHidden() and trigger not in dock.rows
         assert first_app.rect().contains(first_app.mapFromGlobal(trigger_point))
-        assert dock.footer.mapToGlobal(module.QPoint()) == footer_position
+        assert dock.rows[-1] is dock.footer and dock.footer.isVisible()
         assert dock.geometry() == gesture_viewport and arrow_screen_y() == screen_middle
         primary_point = dock.entries[0].mapToGlobal(dock.entries[0].rect().center())
         cursor.pos.return_value = primary_point
@@ -809,7 +809,7 @@ with TemporaryDirectory() as temporary:
             patch.object(center, 'app_icon', return_value=module.QIcon()):
         center.refresh_dock()
         assert [button.accessibleName() for button in dock.entries[dock.primary_count:]][:3] == [
-            'Notas de ejemplo', 'Gadgets', 'Happy Birthday']
+            'Gadgets', 'Happy Birthday', 'Agenda']
     center.refresh_dock()
     limited = dock.visible_rows(5, expanded=True)
     assert len(limited) == 5 and dock.apps_library in limited and dock.footer in limited
