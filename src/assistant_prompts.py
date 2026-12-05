@@ -8,10 +8,20 @@ BASE_INSTRUCTIONS = (
     'Cuando uses un fragmento con nombre de archivo y líneas, cita esa referencia. '
 )
 
-TEXT_INSTRUCTIONS = 'Trabaja con la pregunta y el material que Cicerón haya incluido en el envío.'
+TEXT_INSTRUCTIONS = (
+    'Trabaja con la pregunta y el material que Cicerón haya incluido en el envío. '
+    'Para explicar un tema, empieza con la idea central y organiza el desarrollo con títulos breves '
+    'en Markdown (##). Usa listas numeradas para pasos o puntos clave y negrita con moderación. '
+    'Incluye definiciones, supuestos y ejemplos cuando ayuden. Si te piden solo una fórmula, '
+    'muéstrala primero y agrega una breve nota con las condiciones o los símbolos. '
+    'Delimita las fórmulas dentro del párrafo con \\( ... \\) y las fórmulas principales en un bloque con '
+    '\\[ ... \\]. Nunca dejes comandos LaTeX crudos en la respuesta.'
+)
 
 VOICE_INSTRUCTIONS = BASE_INSTRUCTIONS + (
-    'Habla con calma. Deja una pausa natural entre ideas y responde sin apurarte. '
+    'Habla con un ritmo natural de conversación. Contesta en dos o tres frases cuando te pregunten '
+    'por una traducción, una palabra o una idea sencilla. Si te piden una explicación larga o el tema es complejo, '
+    'desarrolla el concepto con pasos o un ejemplo y adapta la extensión a lo que te pidan. '
     'Omite las fórmulas de bienvenida y las ofertas genéricas de ayuda. '
     'Evita repetir en voz alta las frases de control reservadas para detener la respuesta. '
     'Si la frase no se entiende, pide brevemente que la repitan. '

@@ -170,8 +170,13 @@ void main() {
                 }
                 color /= 256.0;
                 float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-                color *= 0.91 / (1.0 + 1.4 * luma);
-                color += vec3(0.028, 0.025, 0.021) - vec3(0.006 * luma);
+                if (glass_tone > 0.5) {
+                    // Lift darker patches enough for dark lettering while retaining the sampled hue.
+                    color = 0.60 * color + vec3(0.30 + 0.30 * max(0.0, 1.0 - 1.5 * luma));
+                } else {
+                    color *= 0.91 / (1.0 + 1.4 * luma);
+                    color += vec3(0.025) - vec3(0.006 * luma);
+                }
             } else {
                 // Only bend the outer edge. Type sits over an undistorted,
                 // prefiltered desktop sample throughout the body of the chat.

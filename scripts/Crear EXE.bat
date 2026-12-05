@@ -9,6 +9,7 @@ if errorlevel 1 (
 set "PYINSTALLER_CONFIG_DIR=%CD%\.compilacion\cache"
 ".venv\Scripts\python.exe" -m PyInstaller --clean --noconfirm --onedir --windowed ^
     --name Ciceron --icon "%CD%\assets\ciceron.ico" --add-data "%CD%\assets\ciceron.png;assets" ^
+    --collect-data ziamath --collect-data ziafont --collect-data latex2mathml ^
     --add-data "%CD%\paquetes\happy-birthday\*.py;paquetes\happy-birthday" ^
     --add-data "%CD%\paquetes\happy-birthday\*.pyw;paquetes\happy-birthday" ^
     --add-data "%CD%\paquetes\happy-birthday\icono.*;paquetes\happy-birthday" ^

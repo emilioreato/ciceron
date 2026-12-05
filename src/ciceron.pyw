@@ -12,7 +12,7 @@ from center_ui import (UI_VERSIONS, AppCardIdentity, ClearCheckBox, clear_styles
                        LibraryBanner, LibrarySearch, PreferenceBox, dark_mode, panel, scrolled_page, static_panel_title, stylesheet)
 from visual_playground import VisualDialog
 from pathlib import Path
-from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, Qt,
+from PySide6.QtCore import (QAbstractNativeEventFilter, QFileSystemWatcher, QPoint, QRect, QSignalBlocker, Qt,
                              QTimer, QDate, QTime, Signal)
 from PySide6.QtGui import QIcon, QKeySequence, QPainter, QColor, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QBoxLayout, QVBoxLayout, QHBoxLayout,
@@ -36,14 +36,18 @@ DEFAULT = dict(title='Mi objetivo', target='', show_timer=True, guardian=True,
                time_enabled=False,
                theme='system', glass=True, clarity='balanced',
                ui_version='v2', dock_motion=True, include_in_captures=True,
-               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False, assistant_current_design=True,
+               dock_group_apps=True, dock_expand_mode='click', dock_pins=(), assistant_enabled=False,
+               assistant_click_mode='voice', assistant_dock_layout='integrated',
                assistant_back='ctrl', assistant_forward='ctrl',
-               assistant_hotkey='ctrl-shift-space', assistant_top_edge='off')
+               assistant_hotkey='ctrl-alt-space', assistant_chat_hotkey=None, assistant_top_edge='off')
 ASSISTANT_MOUSE = {'ctrl': 'Control', 'shift': 'Shift', 'off': 'Desactivado'}
 ASSISTANT_TOP_EDGE = {'off': 'Desactivado', 'chat': 'Abrir chat', 'voice': 'Abrir voz'}
 ASSISTANT_HOTKEYS = {
-    'ctrl-shift-space': ('Ctrl+Shift+Espacio', 0x06, 0x20),
     'ctrl-alt-space': ('Ctrl+Alt+Espacio', 0x03, 0x20),
+    'ctrl-shift-space': ('Ctrl+Shift+Espacio', 0x06, 0x20),
+    'ctrl-alt-f9': ('Ctrl+Alt+F9', 0x03, 0x78),
+    'ctrl-shift-f10': ('Ctrl+Shift+F10', 0x06, 0x79),
+    'off': ('Desactivado', 0, 0),
     'ctrl-shift-f9': ('Ctrl+Shift+F9', 0x06, 0x78),
 }
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -406,9 +410,17 @@ class App:
                 self.cfg[key] = DEFAULT[key]
         if self.cfg['assistant_top_edge'] not in ASSISTANT_TOP_EDGE:
             self.cfg['assistant_top_edge'] = DEFAULT['assistant_top_edge']
+        if self.cfg['assistant_click_mode'] not in ('voice', 'chat'):
+            self.cfg['assistant_click_mode'] = DEFAULT['assistant_click_mode']
+        if self.cfg['assistant_dock_layout'] not in ('integrated', 'separate'):
+            self.cfg['assistant_dock_layout'] = DEFAULT['assistant_dock_layout']
         hotkey = self.cfg['assistant_hotkey']
         if not isinstance(hotkey, str) or hotkey not in ASSISTANT_HOTKEYS:
             self.cfg['assistant_hotkey'] = DEFAULT['assistant_hotkey']
+        voice = self.cfg['assistant_hotkey']
+        chat = self.cfg['assistant_chat_hotkey']
+        if not isinstance(chat, str) or chat not in ASSISTANT_HOTKEYS or (voice == chat and chat != 'off'):
+            self.cfg['assistant_chat_hotkey'] = 'ctrl-alt-space' if voice == 'ctrl-shift-space' else 'ctrl-shift-space'
         pins = self.cfg['dock_pins']
         self.cfg['dock_pins'] = list(dict.fromkeys(pin for pin in pins[:256]
                                                   if isinstance(pin, str) and 0 < len(pin) <= 4096)
@@ -840,6 +852,15 @@ class App:
         expansion.currentIndexChanged.connect(lambda index: self.change_preference(
             'dock_expand_mode', expansion.itemData(index), expansion))
         row('Cómo desplegar las aplicaciones', control=expansion)
+        from edge_dock import EdgeDock, gesture_preview_available
+        self.dock_gesture_designs = None
+        if gesture_preview_available():
+            designs = self.dock_gesture_designs = PreferenceBox()
+            designs.setAccessibleName('Diseño de la muesca')
+            designs.addItems(EdgeDock.GESTURE_STYLE_NAMES)
+            designs.currentIndexChanged.connect(self.preview_dock_gesture)
+            row('Diseño de la muesca', 'Vista previa inmediata en la barra lateral.',
+                actions=[('Siguiente diseño', self.advance_dock_gesture)], control=designs)
         section = configuration_section(content, 'Inicio y enfoque')
         row('Inicio con Windows y avisos del Timer',
             'Configura el arranque, las palabras de aviso y la posición del contador.',
@@ -868,6 +889,26 @@ class App:
         assistant.toggled.connect(lambda checked: self.change_preference('assistant_enabled', checked, assistant))
         self.assistant_shortcut_detail = row('Asistente de Cicerón', 'Activa el acceso al asistente desde la barra.',
                                              control=assistant)
+        click_mode = self.assistant_click_mode_control = PreferenceBox()
+        click_mode.setAccessibleName('Modo que abre el icono del asistente')
+        click_mode.addItem('Voz en directo', 'voice')
+        click_mode.addItem('Chat escrito', 'chat')
+        click_mode.setCurrentIndex(click_mode.findData(self.cfg['assistant_click_mode']))
+        click_mode.setEnabled(self.cfg['assistant_enabled'])
+        click_mode.currentIndexChanged.connect(lambda index: self.change_preference(
+            'assistant_click_mode', click_mode.itemData(index), click_mode))
+        row('Modo al pulsar el icono', 'El clic derecho ofrece los dos modos.',
+            control=click_mode)
+        dock_layout = self.assistant_dock_layout_control = PreferenceBox()
+        dock_layout.setAccessibleName('Posición del icono del asistente')
+        dock_layout.addItem('Primero en la lista', 'integrated')
+        dock_layout.addItem('Separado arriba', 'separate')
+        dock_layout.setCurrentIndex(dock_layout.findData(self.cfg['assistant_dock_layout']))
+        dock_layout.setEnabled(self.cfg['assistant_enabled'])
+        dock_layout.currentIndexChanged.connect(lambda index: self.change_preference(
+            'assistant_dock_layout', dock_layout.itemData(index), dock_layout))
+        row('Posición del icono', 'Clic con la rueda sobre el icono para alternar.',
+            control=dock_layout)
         self.assistant_tools = QWidget()
         tools_layout = QHBoxLayout(self.assistant_tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
@@ -877,17 +918,18 @@ class App:
             tools_layout.addWidget(button)
         self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
         row('Herramientas del asistente', control=self.assistant_tools)
-        keyboard = PreferenceBox()
-        keyboard.setAccessibleName('Atajo de teclado del asistente')
-        for value, (label, _, _) in ASSISTANT_HOTKEYS.items():
-            keyboard.addItem(label, value)
-        keyboard.setCurrentIndex(keyboard.findData(self.cfg['assistant_hotkey']))
-        keyboard.currentIndexChanged.connect(lambda index: self.change_preference(
-            'assistant_hotkey', keyboard.itemData(index), keyboard))
-        keyboard_detail = row('Atajo de teclado', 'Abre el asistente por voz desde cualquier aplicación.',
-                              control=keyboard)
-        self.assistant_keyboard_row = keyboard
-        self.assistant_keyboard_detail = keyboard_detail
+        self.assistant_keyboards = {}
+        for key, title in (('assistant_hotkey', 'Atajo de teclado para voz'),
+                           ('assistant_chat_hotkey', 'Atajo de teclado para chat')):
+            keyboard = PreferenceBox()
+            keyboard.setAccessibleName(title)
+            for value, (label, _, _) in ASSISTANT_HOTKEYS.items():
+                keyboard.addItem(label, value)
+            keyboard.setCurrentIndex(keyboard.findData(self.cfg[key]))
+            keyboard.currentIndexChanged.connect(
+                lambda index, setting=key, control=keyboard:
+                self.change_preference(setting, control.itemData(index), control))
+            self.assistant_keyboards[key] = (keyboard, row(title, control=keyboard))
         edge = self.assistant_edge_control = PreferenceBox()
         edge.setAccessibleName('Gesto en el borde superior')
         for value, label in ASSISTANT_TOP_EDGE.items():
@@ -1039,9 +1081,18 @@ class App:
         return detail
 
     def change_preference(self, key, value, control):
+        other_key = None
+        if key in self.assistant_keyboards and value != 'off':
+            other_key = next(setting for setting in self.assistant_keyboards if setting != key)
+            if self.cfg[other_key] != value:
+                other_key = None
         previous = self.cfg[key]
         self.cfg[key] = value
+        if other_key:
+            self.cfg[other_key] = previous
         if not self.save():
+            if other_key:
+                self.cfg[other_key] = value
             self.cfg[key] = previous
             blocked = control.blockSignals(True)
             if isinstance(control, QComboBox):
@@ -1050,14 +1101,24 @@ class App:
                 control.setChecked(bool(previous))
             control.blockSignals(blocked)
             return
+        if other_key:
+            other = self.assistant_keyboards[other_key][0]
+            blocked = other.blockSignals(True)
+            other.setCurrentIndex(other.findData(previous))
+            other.blockSignals(blocked)
         if key == 'include_in_captures':
             self.update_capture_preference()
+            return
+        if key == 'assistant_click_mode':
+            return
+        if key == 'assistant_dock_layout':
+            self.refresh_dock()
             return
         if key in ('dock_group_apps', 'dock_expand_mode'):
             self.dock_expand_control.setEnabled(self.cfg['dock_group_apps'])
             self.refresh_dock()
             return
-        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward', 'assistant_hotkey', 'assistant_top_edge'):
+        if key in ('assistant_enabled', 'assistant_back', 'assistant_forward', 'assistant_hotkey', 'assistant_chat_hotkey', 'assistant_top_edge'):
             self.update_assistant_access()
             if key == 'assistant_enabled':
                 self.refresh_dock()
@@ -1156,6 +1217,10 @@ class App:
     def create_edge_dock(self):
         from edge_dock import EdgeDock
         self.dock = EdgeDock(icon(), self.toggle_settings_panel, tray_geometry=self.tray.geometry)
+        self.dock.assistant_layout_toggle_requested.connect(self.toggle_assistant_dock_layout)
+        if self.dock_gesture_designs is not None:
+            self.dock.gesture_style_changed.connect(self.sync_dock_gesture)
+            self.sync_dock_gesture(self.dock.gesture_style_index)
         QApplication.instance().aboutToQuit.connect(self.dock.shutdown)
 
     def show(self):
@@ -1193,20 +1258,22 @@ class App:
         pins = set(self.cfg['dock_pins'])
         has_notes_package = self.installed_notes() is not None
         signature = (self.cfg['dock_group_apps'], self.cfg['dock_expand_mode'], tuple(self.cfg['dock_pins']),
-                     has_notes_package, self.cfg['assistant_enabled'],
+                     has_notes_package, self.cfg['assistant_enabled'], self.cfg['assistant_dock_layout'],
                      tuple((entry['name'], entry['path'], entry.get('icon'),
                             (entry.get('package') or {}).get('dock')) for entry in dock_apps))
         if signature == self.dock_signature:
             return
-        entries = [
+        assistant = (('Asistente', 'assistant', self.open_assistant_from_icon,
+                      'passthrough', 'assistant',
+                      (('Voz en directo', self.activate_assistant_voice),
+                       ('Chat escrito', self.open_assistant_chat)))
+                     if self.cfg['assistant_enabled'] else None)
+        integrated_assistant = assistant is not None and self.cfg['assistant_dock_layout'] == 'integrated'
+        entries = ([assistant] if integrated_assistant else []) + [
             ('Timer', 'clock', lambda: self.open_tool('clock')),
             ('Navegador', 'browser', lambda: self.open_tool('browser')),
             ('Gadgets', 'lens', lambda: self.open_tool('effects')),
         ]
-        assistant = (('Asistente', 'assistant', self.open_assistant_voice,
-                      'passthrough', 'assistant', (('Hablar', self.activate_assistant_voice),
-                                                   ('Escribir', self.open_quick_assistant)))
-                     if self.cfg['assistant_enabled'] else None)
         featured = {NOTES_ID: [], BIRTHDAY_PACKAGE: []}
         secondary = []
         for entry in dock_apps:
@@ -1230,7 +1297,7 @@ class App:
         entries.extend(secondary)
         self.dock.set_entries(entries, primary_count=primary_count, group_apps=self.cfg['dock_group_apps'],
                               expand_mode=self.cfg['dock_expand_mode'], open_library=lambda: self.open_page('general'),
-                              assistant=assistant)
+                              assistant=assistant if assistant is not None and not integrated_assistant else None)
         self.dock_signature = signature
 
     @staticmethod
@@ -1323,6 +1390,8 @@ class App:
 
     def update_assistant_access(self):
         self.assistant_tools.setEnabled(self.cfg['assistant_enabled'])
+        self.assistant_click_mode_control.setEnabled(self.cfg['assistant_enabled'])
+        self.assistant_dock_layout_control.setEnabled(self.cfg['assistant_enabled'])
         self.assistant_edge_control.setEnabled(self.cfg['assistant_enabled'])
         for control in self.assistant_mouse_controls:
             control.setEnabled(self.cfg['assistant_enabled'])
@@ -1332,12 +1401,11 @@ class App:
             return
         if self.assistant_access is None:
             from assistant_access import AssistantAccess
-            self.assistant_access = AssistantAccess(self.open_quick_assistant,
+            self.assistant_access = AssistantAccess(self.open_assistant_hotkey,
                                                    open_from_edge=self.open_assistant_from_edge,
                                                    status_changed=self.update_assistant_shortcut_detail)
         access = self.assistant_access
-        _, modifiers, key = ASSISTANT_HOTKEYS[self.cfg['assistant_hotkey']]
-        access.configure_keyboard(modifiers, key)
+        access.configure_keyboard(*(ASSISTANT_HOTKEYS[self.cfg[key]][1:] for key in self.assistant_keyboards))
         access.configure_mouse(self.cfg['assistant_back'], self.cfg['assistant_forward'])
         access.configure_edge(self.cfg['assistant_top_edge'])
         if not access.active:
@@ -1348,23 +1416,23 @@ class App:
     def update_assistant_shortcut_detail(self):
         access = self.assistant_access
         detail = 'Activa el acceso al asistente desde la barra.'
-        show_keyboard = show_mouse = False
-        if access is not None and QApplication.platformName() == 'windows':
+        show_keyboard = self.cfg['assistant_enabled'] and QApplication.platformName() == 'windows'
+        show_mouse = False
+        if access is not None and show_keyboard:
             from assistant_access import has_auxiliary_buttons
             show_mouse = has_auxiliary_buttons()
-            show_keyboard = not show_mouse or access.mouse.bindings == ('off', 'off') or not access.registered
-            label = ASSISTANT_HOTKEYS[self.cfg['assistant_hotkey']][0]
             detail = 'Disponible desde la barra.'
-            if not show_mouse:
-                self.assistant_keyboard_detail.setText('Windows no detectó botones laterales. Usa este atajo para abrir la voz.')
-            else:
-                self.assistant_keyboard_detail.setText('Abre el asistente por voz desde cualquier aplicación.')
-            if not access.registered:
-                detail = f'Windows no pudo registrar {label}. Elige otro atajo o usa el icono de la barra.'
-            elif show_mouse and access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
-                detail = f'Los botones laterales no están disponibles. Usa {label} para abrir la voz.'
-                show_keyboard = True
-        self.assistant_keyboard_row.parentWidget().setVisible(show_keyboard)
+            if show_mouse and access.mouse_available is False and access.mouse.bindings != ('off', 'off'):
+                detail = 'Los botones laterales no están disponibles. Puedes usar el teclado o el icono de la barra.'
+            for key, registered in (('assistant_hotkey', access.registered),
+                                    ('assistant_chat_hotkey', access.chat_registered)):
+                value = self.cfg[key]
+                hint = 'Si elegís la combinación del otro atajo, se intercambian.'
+                if value != 'off' and not registered:
+                    hint = 'Windows no pudo registrar este atajo. Elige otra combinación.'
+                self.assistant_keyboards[key][1].setText(hint)
+        for control, _ in self.assistant_keyboards.values():
+            control.parentWidget().setVisible(show_keyboard)
         for control in self.assistant_mouse_controls:
             control.parentWidget().setVisible(show_mouse)
         self.assistant_shortcut_detail.setText(detail)
@@ -1386,6 +1454,18 @@ class App:
         page = self.pages.widget(self.page_ids['settings'])
         QTimer.singleShot(0, page, lambda: page.ensureWidgetVisible(self.assistant_option))
 
+    def preview_dock_gesture(self, index):
+        if self.dock is not None and self.dock.gesture_preview_enabled:
+            self.dock.preview_gesture_style(index)
+
+    def advance_dock_gesture(self):
+        if self.dock is not None and self.dock.gesture_preview_enabled:
+            self.dock.cycle_gesture_style()
+
+    def sync_dock_gesture(self, index):
+        with QSignalBlocker(self.dock_gesture_designs):
+            self.dock_gesture_designs.setCurrentIndex(index)
+
     def open_assistant_voice(self):
         assistant = self.quick_assistant
         if (assistant is not None and assistant.isVisible()
@@ -1395,42 +1475,59 @@ class App:
             return
         self.activate_assistant_voice()
 
+    def open_assistant_chat(self):
+        self.open_quick_assistant(toggle_chat=True)
+
+    def open_assistant_from_icon(self):
+        if self.cfg['assistant_click_mode'] == 'chat':
+            self.open_assistant_chat()
+        else:
+            self.open_assistant_voice()
+
+    def toggle_assistant_dock_layout(self):
+        if not self.cfg['assistant_enabled']:
+            return
+        control = self.assistant_dock_layout_control
+        layout = 'separate' if self.cfg['assistant_dock_layout'] == 'integrated' else 'integrated'
+        control.setCurrentIndex(control.findData(layout))
+
     def activate_assistant_voice(self):
         self.open_quick_assistant(shortcut=True)
 
     def open_assistant_from_edge(self, *, shortcut):
         if QApplication.activeModalWidget() is not None:
             return
-        if self.quick_assistant is None or not self.quick_assistant.isVisible():
+        if (self.quick_assistant is None or not self.quick_assistant.isVisible()
+                or self.quick_assistant.compact_voice != shortcut):
             self.open_quick_assistant(shortcut=shortcut)
 
-    def open_quick_assistant(self, *, dictate=False, shortcut=False):
+    def open_quick_assistant(self, *, dictate=False, shortcut=False, toggle_chat=False):
         if not self.cfg['assistant_enabled']:
             return
-        self.assistant_window().open_at_cursor(dictate=dictate, shortcut=shortcut)
+        assistant = self.assistant_window()
+        if shortcut:
+            assistant.open_voice_conversation()
+        else:
+            assistant.open_at_cursor(dictate=dictate, toggle_chat=toggle_chat)
+
+    def open_assistant_hotkey(self, *, shortcut):
+        if shortcut:
+            self.activate_assistant_voice()
+        elif self.cfg['assistant_enabled']:
+            self.assistant_window().open_at_cursor(toggle_chat=True)
 
     def assistant_window(self):
         if self.quick_assistant is None:
             from assistant_data import APP_ID
             from assistant_quick import QuickAssistant
             path = DATA / 'datos-apps' / APP_ID / 'proveedor.json'
-            self.quick_assistant = QuickAssistant(
-                self.window, path, current_design=self.cfg['assistant_current_design'],
-                save_design=lambda value: self.save_assistant_preference('assistant_current_design', value))
+            self.quick_assistant = QuickAssistant(self.window, path)
             self.quick_assistant.visibility_changed.connect(self.track_assistant_window)
         return self.quick_assistant
 
     def track_assistant_window(self, shown):
         if self.dock is not None:
             self.dock.track_assistant(self.quick_assistant if shown else None)
-
-    def save_assistant_preference(self, key, value):
-        previous = self.cfg[key]
-        self.cfg[key] = value
-        if self.save():
-            return True
-        self.cfg[key] = previous
-        return False
 
     def prepare_assistant(self):
         if self.cfg['assistant_enabled'] and self.assistant_access is not None:

@@ -163,8 +163,6 @@ def check_provider(quick):
                 quick.question.setPlainText('Conservar al fallar')
             clipboard = Mock()
             with patch.object(QApplication, 'clipboard', return_value=clipboard):
-                quick.copy_reply_action.trigger()
-                clipboard.setText.assert_called_once_with('En directo')
                 quick.copy_action.trigger()
             assert 'Respuesta del puente' in clipboard.setText.call_args.args[0]
 
@@ -333,6 +331,10 @@ def check_connection_setup(quick, directory):
     dialog = ConnectionSetup(quick, settings_path, legacy)
     dialog.economical_button.click()
     assert dialog.text_setup.route() == Provider.preset('openai')
+    reasoning = dialog.text_setup.reasoning
+    reasoning.setCurrentIndex(reasoning.findData('low'))
+    assert dialog.text_setup.route() == Provider.preset('openai', reasoning='low')
+    assert dialog.text_setup.route().payload('Hola', '', [])['reasoning_effort'] == 'low'
     assert dialog.dictate_setup.route() == AudioRoute('openai') and dialog.read_setup.route() == AudioRoute()
     assert dialog.tabs.currentIndex() == 3 and AssistantSettings.load(settings_path) == legacy
     for tab, service in ((dialog.text_setup, 'anthropic'), (dialog.dictate_setup, 'openai'), (dialog.read_setup, 'xai')):
@@ -355,7 +357,7 @@ def check_connection_setup(quick, directory):
     with patch('assistant_voice.Microphone') as microphone:
         quick.connections = settings
         quick.dictate()
-        assert quick.speaking_orb.accessibleName() == 'Escuchando · Enviar audio' and quick.stop_turn_action.isVisible()
+        assert quick.speaking_orb.accessibleName() == 'Enviar mensaje' and quick.stop_turn_action.isVisible()
         quick.stop_turn_action.trigger()
         microphone.return_value.finish.assert_called_once_with(discard=True)
         assert not quick.speaking_orb.isEnabled() and quick.voice.connection.reply is None
@@ -612,23 +614,33 @@ def check_desktop_context():
         read_clipboard.assert_not_called()
 
 
-def check_realtime(quick):
+def check_realtime(quick, center):
     from base64 import b64encode
     from queue import SimpleQueue
     from threading import Event, get_ident
+    from time import monotonic
     from assistant_connection import Provider
     from assistant_context import ContextFile
-    from assistant_realtime import FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
+    from assistant_realtime import ConversationProtocol, FRAME_BYTES, RealtimeVoice, VoiceExchange, VoiceProtocol, VoiceWorker
+    from assistant_realtime import CONVERSATION_IDLE_SECONDS, ConversationNoiseGate
     from assistant_settings import AssistantSettings
     from assistant_tools import AssistantTools
+
+    silence = bytes(FRAME_BYTES)
+    loud = b'\x00\x20' * (FRAME_BYTES // 2)
+    gate = ConversationNoiseGate()
+    assert gate.feed(loud + silence * 2, playing=True) == (silence * 3, False)
+    assert gate.feed(loud * 8, playing=True) == (b'', False)
+    assert gate.feed(loud, playing=True) == (loud * 9, True)
 
     read_clipboard = Mock(return_value='El código es Lima.')
     tools = AssistantTools(read_clipboard)
     phone = Mock()
     events = []
     protocol = VoiceProtocol(phone, (), lambda name, data: events.append((name, data)))
-    assert json.loads(phone.send.call_args.args[0])['session']['audio']['output']['speed'] == .9
-    assert 'Evita los emojis' in json.loads(phone.send.call_args.args[0])['session']['instructions']
+    config = json.loads(phone.send.call_args.args[0])['session']
+    assert config['audio']['output']['speed'] == 1.0 and config['max_output_tokens'] == 768
+    assert config['reasoning']['effort'] == 'none' and 'dos o tres frases' in config['instructions']
     protocol.append(b'\x11\x00' * 4800)
     receive_delta = {'type': 'conversation.item.input_audio_transcription.delta', 'item_id': 'input',
                      'delta': 'Lee el portapapeles'}
@@ -668,6 +680,37 @@ def check_realtime(quick):
     protocol.commit()
     protocol.cancel()
     assert json.loads(phone.send.call_args.args[0]) == {'type': 'response.cancel'}
+
+    protocol = VoiceProtocol(Mock(), (), lambda *_: None)
+    protocol.commit()
+    receive('input_audio_buffer.committed', item_id='input')
+    receive('conversation.item.input_audio_transcription.completed', item_id='input', transcript='Explícalo con detalle')
+    second_of_audio = b64encode(bytes(48_000)).decode('ascii')
+    for _ in range(31):
+        receive('response.output_audio.delta', delta=second_of_audio)
+    answer = 'Una explicación con varios pasos. ' * 100
+    receive('response.output_audio_transcript.delta', delta=answer)
+    result = receive('response.done', response={'status': 'completed', 'output': []})
+    assert result.answer == answer.strip() and not result.limited
+
+    phone = Mock()
+    events.clear()
+    protocol = ConversationProtocol(phone, (), lambda name, data: events.append((name, data)), 'cedar')
+    vad = json.loads(phone.send.call_args.args[0])['session']['audio']['input']['turn_detection']
+    assert vad['create_response'] and vad['interrupt_response']
+    receive('input_audio_buffer.speech_started', item_id='primero')
+    receive('input_audio_buffer.committed', item_id='primero')
+    receive('response.created', response={'id': 'respuesta-vieja'})
+    chunk = b64encode(audio).decode('ascii')
+    receive('response.output_audio.delta', response_id='respuesta-vieja', item_id='audio-viejo', delta=chunk)
+    receive('input_audio_buffer.speech_started', item_id='segundo')
+    assert events[-1] == ('speech_started', ('segundo', ('audio-viejo', 0)))
+    count = len(events)
+    receive('response.output_audio.delta', response_id='respuesta-vieja', item_id='audio-viejo', delta=chunk)
+    receive('response.done', response={'id': 'respuesta-vieja', 'status': 'cancelled'})
+    assert len(events) == count
+    protocol.truncate(('audio-viejo', 0), 4800)
+    assert json.loads(phone.send.call_args.args[0])['audio_end_ms'] == 100
 
     runner = VoiceWorker.__new__(VoiceWorker)
     runner.commands = SimpleQueue()
@@ -775,7 +818,7 @@ def check_realtime(quick):
         mic.read_pcm.return_value = bytes(60 * FRAME_BYTES)
         voice.tick()
         assert voice.microphone is None and quick.status.isHidden()
-        assert quick.speaking_orb.glyph == 'wait'
+        assert quick.speaking_orb.accessibleName() == 'Interrumpir respuesta y hablar'
         commands = []
         while not worker.commands.empty():
             commands.append(worker.commands.get_nowait()[0])
@@ -784,14 +827,14 @@ def check_realtime(quick):
         voice.handle(generation, 'question', 'Hola')
         assert quick.status.isHidden()
         voice.handle(generation, 'audio', audio)
-        assert quick.status.isHidden() and quick.speaking_orb.glyph == 'pause'
+        assert quick.status.isHidden() and quick.speaking_orb.glyph == 'mic'
         voice.handle(generation, 'caption', 'Buenas.')
         assert quick.live_reply == 'Buenas.'
-        quick.speaking_orb.click()
-        assert quick.isVisible() and quick.speaking_orb.glyph == 'play' and voice.busy
+        quick.toggle_playback_pause()
+        assert quick.isVisible() and quick.playback_paused and voice.busy
         voice.handle(generation, 'caption_final', 'Buenas. ¿Qué tal?')
         assert quick.live_reply == 'Buenas.'
-        quick.speaking_orb.click()
+        quick.toggle_playback_pause()
         assert quick.live_reply == 'Buenas. ¿Qué tal?' and voice.busy
         assert [call.args for call in speaker.return_value.set_paused.call_args_list] == [(True,), (False,)]
         speaker.return_value.advance.return_value = .25
@@ -846,7 +889,7 @@ def check_realtime(quick):
         assert not voice.busy and len(quick.session.turns) == len(previous_turns) + 2
         quick.open_at_cursor()
         quick.realtime_action.trigger()
-        assert voice.busy and voice.microphone is mic and not quick.compact_voice
+        assert voice.busy and voice.microphone is mic and quick.compact_voice and voice.conversation
         voice.handle(voice.generation, 'question_preview', 'Revisar el plano')
         quick.stop_turn_action.trigger()
         assert quick.question.toPlainText() == 'Revisar el plano' and not voice.busy
@@ -865,7 +908,7 @@ def check_realtime(quick):
             quick.open_at_cursor()
             assert quick.speaking_orb.glyph == 'send' and not quick.speaking_orb.isEnabled()
             quick.question.setPlainText('¿Cuánto mide el plano?')
-            quick.realtime_action.trigger()
+            quick.start_voice_turn(realtime_requested=True)
             assert voice.busy and quick.recording and not quick.compact_voice
             assert quick.speaking_orb.glyph == 'send'
             assert quick.attach_button.isEnabled()
@@ -886,7 +929,7 @@ def check_realtime(quick):
                 assert not voice.busy
             quick.stop()
             assert quick.realtime_action.isEnabled()
-            quick.realtime_action.trigger()
+            quick.start_voice_turn(realtime_requested=True)
             assert voice.busy and voice.attached_files[0].path == path and not quick.session.pending.context
             voice.tick()
             quick.send_voice_input()
@@ -896,6 +939,73 @@ def check_realtime(quick):
             quick.session.remove_file(path)
             quick.question.clear()
             quick.close()
+
+        for open_voice in (center.open_assistant_entry, center.open_assistant_voice,
+                           lambda: center.open_assistant_from_edge(shortcut=True), center.activate_assistant_voice):
+            open_voice()
+            assert quick.isVisible() and quick.compact_voice and voice.conversation and quick.recording
+            quick.close()
+
+        center.open_assistant_hotkey(shortcut=True)
+        assert quick.continuous_voice and quick.recording and voice.conversation
+        generation = voice.generation
+        voice.handle(generation, 'speech_started', ('uno', None))
+        voice.handle(generation, 'speech_ended', None)
+        voice.handle(generation, 'question', 'Te voy a interrumpir')
+        voice.handle(generation, 'audio', audio)
+        voice.handle(generation, 'caption', 'Hasta acá.')
+        mic.read_pcm.return_value = voiced
+        voice.tick()
+        assert voice.microphone is mic and voice.speaker is not None
+        voice.handle(generation, 'speech_started', ('dos', ('respuesta', 0)))
+        assert voice.microphone is mic and voice.speaker is None and quick.recording
+        assert quick.session.turns[-1].partial
+        voice.handle(generation, 'speech_ended', None)
+        voice.handle(generation, 'question', 'Ahora quiero otra cosa')
+        voice.handle(generation, 'audio', audio)
+        voice.handle(generation, 'result', VoiceExchange('Ahora quiero otra cosa', 'Claro.', '', 100))
+        voice.tick()
+        assert quick.session.turns[-1].answer == 'Claro.' and quick.recording
+        assert quick.continuous_voice and voice.generation == generation
+        quick.speaking_orb.click()
+        assert quick.playback_paused and voice.capture_paused_at is not None
+        quick.speaking_orb.click()
+        assert not quick.playback_paused and voice.capture_paused_at is None
+        quick.open_at_cursor(shortcut=True, continuous=True)
+        assert not voice.busy and not quick.continuous_voice and not quick.next_voice_turn.isActive()
+        if quick.closing_fade.running:
+            settle(quick.closing_fade.finished)
+        assert not quick.isVisible()
+
+        center.open_assistant_hotkey(shortcut=True)
+        mic.read_pcm.return_value = b''
+        voice.tick()
+        voice.idle_since = monotonic() - CONVERSATION_IDLE_SECONDS - 1
+        voice.tick()
+        assert not voice.busy and not quick.continuous_voice
+        if quick.closing_fade.running:
+            settle(quick.closing_fade.finished)
+
+        quick.open_at_cursor()
+        quick.sol_action.trigger()
+        quick.question.setPlainText('Consulta de prueba con Sol')
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'prueba-local'}), patch.object(quick.connection, 'send') as send:
+            quick.send()
+            provider = send.call_args.args[0]
+            assert provider.model == 'gpt-6.2-sol'
+            assert provider.payload('Prueba', '', [])['reasoning_effort'] == 'medium'
+            assert quick.sol_action.isChecked()
+            quick.answer_received('Respuesta de prueba')
+            quick.sol_action.trigger()
+            assert not quick.sol_action.isChecked()
+            quick.question.setPlainText('Consulta habitual')
+            quick.send()
+            provider = send.call_args.args[0]
+            assert provider.model == 'gpt-6-luna'
+            assert provider.payload('Prueba', '', [])['reasoning_effort'] == 'xhigh'
+            quick.stop()
+        quick.question.clear()
+        quick.close()
 
 
 def check_daily_flow(quick, access, dock_button, directory):
@@ -912,7 +1022,8 @@ def check_daily_flow(quick, access, dock_button, directory):
     clipboard = Mock()
     clipboard.text.return_value = 'Verificar con administración.'
     with patch.object(QApplication, 'clipboard', return_value=clipboard):
-        assert [action.text() for action in dock_button.context_menu.actions()] == ['Hablar', 'Escribir']
+        assert [action.text() for action in dock_button.context_menu.actions()] == [
+            'Voz en directo', 'Chat escrito']
         with patch.object(quick, 'start_voice_turn') as talk:
             dock_button.context_menu.actions()[0].trigger()
             talk.assert_called_once()
@@ -1051,11 +1162,14 @@ def check_daily_flow(quick, access, dock_button, directory):
     layer.parentWidget.return_value = quick
     layer.width.return_value = quick.width()
     layer.height.return_value = quick.height()
+    layer.caption_light = True
     with patch('window_glass.paint_optic') as optic:
         draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
                             (quick.width(), quick.height()), 18, controls=False)
         assert sorted(x.kwargs['clear_mode'] for x in optic.call_args_list) == [
             CLEAR_MODE_ASSISTANT_DROP, CLEAR_MODE_ASSISTANT_STRIP]
+        assert next(x.kwargs['glass_tone'] for x in optic.call_args_list
+                    if x.kwargs['clear_mode'] == CLEAR_MODE_ASSISTANT_STRIP) == 1
         optic.reset_mock()
         quick.set_voice_transcript('Una consulta de prueba')
         draw_clear_material(layer, None, None, type(sphere)(quick.rect()), (0, 0, 1, 1),
@@ -1257,7 +1371,7 @@ def check_recovery(center, quick, directory):
         assert not caption.listening and caption.listening_intro.state() == caption.listening_intro.State.Stopped
         caption_y = caption.mapTo(quick, QPoint()).y()
         orb_y = quick.speaking_orb.y()
-        center.dock.assistant_button.click()
+        next(button for button in center.dock.entries if button.panel_key == 'assistant').click()
         assert quick.voice.microphone is None and quick.closing_fade.running
         quick.closing_fade.curve.setCurrentTime(quick.closing_fade.duration // 2)
         assert caption.text() == 'Una frase de prueba'
@@ -1294,9 +1408,9 @@ def check_recovery(center, quick, directory):
         recognize.assert_not_called()
         capture.return_value.finish.return_value = wav
         quick.pause_dictation_action.trigger()
-        assert not recognize.called and quick.speaking_orb.accessibleName() == 'Enviar dictado'
+        assert not recognize.called and quick.speaking_orb.accessibleName() == 'Enviar mensaje'
         assert quick.speaking_orb.isEnabled()
-        quick.speaking_orb.click()
+        quick.dictate_button.click()
         recognize.assert_called_once()
         assert quick.voice.microphone is None and quick.voice.input == wav and quick.speaking_orb.glyph == 'stop'
         input_blocks = [b'TE', b'XT Hola', b' mundo\r\n']
@@ -1312,6 +1426,23 @@ def check_recovery(center, quick, directory):
         quick.voice.finish(0, QProcess.ExitStatus.NormalExit)
         assert not quick.voice.busy and quick.attach_button.isEnabled()
 
+    from assistant_connection import Provider
+    with (patch.object(quick, 'provider', Provider('http://localhost/chat', model='prueba')),
+          patch('assistant_voice.Microphone') as capture,
+          patch.object(quick.voice.process, 'start'),
+          patch.object(quick.connection, 'send') as send):
+        quick.question.setPlainText('Borrador')
+        quick.dictate()
+        capture.return_value.finish.return_value = wav
+        assert quick.speaking_orb.glyph == 'send'
+        quick.speaking_orb.click()
+        assert quick.speaking_orb.glyph == 'send' and not quick.speaking_orb.isEnabled()
+        send.assert_not_called()
+        quick.voice.dictation_text = 'texto dictado'
+        quick.voice.finish(0, QProcess.ExitStatus.NormalExit)
+        assert send.call_args.args[1] == 'Borrador texto dictado'
+        quick.stop()
+
 
 def check_stream_packets(parent):
     from assistant_connection import AssistantConnection, ANTHROPIC, Provider
@@ -1321,6 +1452,41 @@ def check_stream_packets(parent):
     received, failed = [], []
     conn.answered.connect(received.append)
     conn.failed.connect(failed.append)
+
+    from assistant_tools import asks_for_web
+    from assistant_markup import reply_html
+    assert asks_for_web('Buscá en internet la información.')
+    assert not asks_for_web('No busques en internet.')
+    html = reply_html(r'**Energía**: \(E=mc^2\) ![imagen](file:///privado.png)')
+    assert 'font-weight:700' in html and '<sup>2</sup>' in html and '<img' not in html
+    reply = Mock()
+    reply.rawHeader.return_value = b'text/event-stream'
+    reply.attribute.return_value = 200
+    reply.error.return_value = QNetworkReply.NetworkError.NoError
+    with patch.object(conn.network, 'post', return_value=reply) as post:
+        conn.send(Provider.preset('openai', reasoning='low'), '¿Qué pasó hoy?', '', [], 'test')
+        outgoing, body = post.call_args.args
+        payload = json.loads(body)
+        assert outgoing.url().path() == '/v1/responses' and payload['tool_choice'] == 'auto'
+        assert payload['reasoning']['effort'] == 'low'
+        conn.send(Provider.preset('openai'), 'Resume lo adjunto', 'Documento privado', [], 'test')
+        private_payload = json.loads(post.call_args.args[1])
+        assert 'tools' not in private_payload
+        conn.send(Provider.preset('openai'), 'Buscá en internet', 'secreto', [
+            {'role': 'user', 'content': 'historial privado'}], 'test', web=True)
+    outgoing, body = post.call_args.args
+    payload = json.loads(body)
+    assert outgoing.url().path() == '/v1/responses' and payload['tools'] == [{'type': 'web_search'}]
+    assert payload['store'] is False and payload['reasoning']['effort'] == 'xhigh'
+    assert b'secreto' not in body and b'historial privado' not in body
+    completed = {'type': 'response.completed', 'response': {'output': [{'type': 'message', 'content': [
+        {'type': 'output_text', 'text': 'Resultado.', 'annotations': [
+            {'type': 'url_citation', 'end_index': 10, 'url': 'https://example.com/fuente'}]}]}]}}
+    reply.readAll.return_value = b'data: ' + json.dumps(completed).encode() + b'\n\n'
+    conn.finish(reply)
+    answer = received.pop()
+    assert answer == 'Resultado. [Fuente 1](<https://example.com/fuente>)' and not failed
+    assert 'href="https://example.com/fuente"' in reply_html(answer)
 
     def start(mode='chat', status=200, mime=b'text/event-stream'):
         reply = Mock()
@@ -1496,7 +1662,8 @@ def check_audio_workers(parent):
             assert parent.speaking_orb.accessibleName() == 'Pausar escucha'
             parent.speaking_orb.click()
             assert parent.speaking_orb.glyph == 'play' and not recognize.called
-            parent.voice_info.detail.click()
+            assert parent.voice_info.detail.isHidden()
+            parent.send_dictation_action.trigger()
             assert parent.voice_caption.text() == 'Transcribiendo…'
             until(lambda: recognize.called)
             assert parent.voice.microphone is None and not CaptureWorker.owner.locked()
@@ -1591,7 +1758,7 @@ def check_recent_conversations(quick, directory):
 
     def copy_archive(dialog):
         next(button for button in dialog.findChildren(QPushButton)
-             if button.text() == 'Copiar conversación completa').click()
+             if button.text() == 'Copiar conversación').click()
 
     with patch.object(QDialog, 'exec', copy_archive), patch.object(QApplication, 'clipboard') as clipboard:
         chat.show_recent_chat(stored[0])
@@ -1605,14 +1772,11 @@ def check_private_recovery(quick, directory):
     from assistant_settings import AssistantSettings
     from assistant_connection import Provider
     from assistant_context import ContextFile
-    from assistant_widgets import formatted_reply
     link = 'https://ejemplo.invalid/' + 'a' * 1500
     quick.answer.show_messages([('Enlace', link, link)])
     wrapped = quick.answer.bubbles[-1]
     assert wrapped.toPlainText() == link and wrapped.height() > 5 * wrapped.fontMetrics().height()
     quick.render_conversation()
-    rich = formatted_reply('# Título\n- **texto**\n<img src="https://invalid.test">')
-    assert '<b>texto</b>' in rich and '<img' not in rich and '&lt;img' in rich
     provider = Provider.preset('openai')
     for replacement, keys in [(provider, {'openai'}), (Provider.preset('anthropic'), set())]:
         quick.apply_connections(AssistantSettings(text=provider), {'openai'})
@@ -1678,22 +1842,33 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
             patch('assistant_access.has_auxiliary_buttons', return_value=False), \
             patch.object(center.assistant_access, 'registered', True):
         center.update_assistant_shortcut_detail()
-        keyboard = center.assistant_keyboard_row
+        keyboard = center.assistant_keyboards['assistant_hotkey'][0]
         assert not keyboard.parentWidget().isHidden()
+        assert center.assistant_access.keyboard_binding == (0x03, 0x20)
+        assert center.assistant_access.chat_binding == (0x06, 0x20)
         assert all(control.parentWidget().isHidden() for control in center.assistant_mouse_controls)
         keyboard.setCurrentIndex(keyboard.findData('ctrl-shift-f9'))
         assert center.assistant_access.keyboard_binding == (0x06, 0x78)
         assert module.read(module.CONFIG, {})[0]['assistant_hotkey'] == 'ctrl-shift-f9'
         with patch('assistant_access.has_auxiliary_buttons', return_value=True):
             center.update_assistant_shortcut_detail()
-            assert keyboard.parentWidget().isHidden()
+            assert not keyboard.parentWidget().isHidden()
             assert all(not control.parentWidget().isHidden() for control in center.assistant_mouse_controls)
+        chat_keyboard = center.assistant_keyboards['assistant_chat_hotkey'][0]
+        chat_keyboard.setCurrentIndex(chat_keyboard.findData('ctrl-shift-f9'))
+        assert keyboard.currentData() == 'ctrl-shift-space'
+        assert center.assistant_access.chat_binding == (0x06, 0x78)
+        chat_keyboard.setCurrentIndex(chat_keyboard.findData('off'))
+        assert center.assistant_access.chat_binding == (0, 0)
+        assert module.read(module.CONFIG, {})[0]['assistant_chat_hotkey'] == 'off'
+        keyboard.setCurrentIndex(keyboard.findData('ctrl-alt-space'))
+        chat_keyboard.setCurrentIndex(chat_keyboard.findData('ctrl-shift-space'))
     check_mouse_hook_pump()
     check_mouse_shortcuts(center)
     check_top_edge_shortcut(center, module.CONFIG)
-    dock_button = center.dock.assistant_button
-    assert dock_button is not None and dock_button.accessibleName() == 'Asistente'
-    assert dock_button not in center.dock.entries
+    dock_button = next(button for button in center.dock.entries if button.panel_key == 'assistant')
+    assert dock_button.accessibleName() == 'Asistente'
+    assert center.dock.entries[0] is dock_button
     assert 'assistant_ui' not in sys.modules
     with patch.object(center, 'open_quick_assistant', wraps=center.open_quick_assistant) as open_quick:
         center.open_assistant_entry()
@@ -1737,7 +1912,11 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         dictate.assert_called_once_with()
         quick.realtime_action.trigger()
         talk.assert_called_once_with(realtime_requested=True)
+        assert quick.compact_voice
         assert quick.question.toPlainText() == 'Mi borrador'
+        quick.reveal_composer()
+        if quick.view_transition.running:
+            settle(quick.view_transition.finished)
         quick.question.clear()
         quick.update_controls()
     with patch.object(quick.voice, 'mode', 'read'), patch.object(quick.voice, 'playback', Mock()) as playback:
@@ -1752,19 +1931,29 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     from assistant_audio import NO_PHRASE
     quick.set_voice_view(True)
     quick.realtime.failed.emit(NO_PHRASE)
-    assert quick.voice_caption.text() == 'Abrir conversación'
+    assert not quick.voice_caption.text()
     assert not quick.status.isVisible() and not quick.status.text()
     quick.close()
     quick.question.setPlainText('Borrador para el chat escrito')
+    from windows_glass import focus_hotkey_window
+    with (patch('windows_glass.foreground_window', side_effect=(11, 11, 11, 11, 22)),
+          patch('windows_glass.set_foreground_window') as foreground_request,
+          patch('windows_glass.current_thread', return_value=33),
+          patch('windows_glass.window_thread', return_value=44),
+          patch('windows_glass.send_message_timeout', return_value=True),
+          patch('windows_glass.attach_thread_input', return_value=True) as input_queue,
+          patch('windows_glass.set_native_focus') as native_focus):
+        focus_hotkey_window(22)
+        assert foreground_request.call_count == 2
+        native_focus.assert_called_once_with(22)
+        assert [call.args for call in input_queue.call_args_list] == [(33, 44, True), (33, 44, False)]
     access = center.assistant_access
     message = wintypes.MSG()
-    message.hWnd = 123
-    message.message = access.mouse.MESSAGE
-    message.wParam = 1
-    message.lParam = access.mouse.state[0]
+    message.message = 0x0312
+    message.wParam = access.CHAT_SHORTCUT_ID
     access.last_shortcut.invalidate()
     with (patch.object(quick, 'start_voice_turn') as start_voice, patch.object(quick, 'dictate') as dictate,
-          patch.object(access, 'receiver', Mock(winId=Mock(return_value=123))),
+          patch.object(access, 'chat_registered', True),
           patch.object(quick, 'animate_views', return_value=True)):
         assert access.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)) == (True, 0)
         QApplication.processEvents()
@@ -1784,6 +1973,16 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     assert not quick.status.isVisible() and not quick.status.text()
     quick.voice.failed.emit(NO_PHRASE)
     assert not quick.status.isVisible() and not quick.status.text()
+    with patch.object(quick, 'animate_views', return_value=True):
+        center.open_assistant_hotkey(shortcut=False)
+        assert quick.closing_fade.running
+        center.open_assistant_hotkey(shortcut=False)
+        assert quick.closing_fade.running and not quick.fade.running
+        settle(quick.closing_fade.finished)
+    assert not quick.isVisible()
+    assert quick.question.toPlainText() == 'Borrador para el chat escrito desde el atajo'
+    center.open_assistant_hotkey(shortcut=False)
+    QApplication.processEvents()
     quick.question.clear()
     with patch.object(quick, 'configure') as configure:
         center.configure_assistant()
@@ -1882,6 +2081,13 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     QTest.keyClick(quick.question, Qt.Key.Key_Return)
     assert 'Elige un proveedor' in quick.status.text()
     reply = 'Respuesta extensa para leer. ' * 14
+    quick.answer.show_messages([('', 'La verdad vive en **Calle Sinceridad**.', '')])
+    QApplication.processEvents()
+    quick.fit_composer()
+    assert quick.answer.height() < quick.MIN_HISTORY_HEIGHT
+    latest = quick.answer.bubbles[-1]
+    latest_bottom = latest.mapTo(quick.answer.viewport(), latest.rect().bottomLeft()).y()
+    assert 0 <= quick.answer.viewport().height() - latest_bottom <= 16
     history = [('Pregunta ' + str(i), reply, reply) for i in range(12)]
     quick.answer.show()
     quick.answer.show_messages(history)
@@ -2009,36 +2215,24 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
         assert len(panel.notebook.entries()[0]) == 2
 
     quick.open_at_cursor()
-    exported_conversation = Path(temporary) / 'conversacion.md'
-    with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(exported_conversation), '')):
-        quick.export_action.trigger()
-    document = exported_conversation.read_text(encoding='utf-8')
+    clipboard = Mock()
+    with patch.object(QApplication, 'clipboard', return_value=clipboard):
+        quick.copy_action.trigger()
+    document = clipboard.setText.call_args.args[0]
     assert document.startswith('# Conversación en Cicerón\n') and 'En directo' in document
     assert 'Fragmento explícito' not in document and 'Conservar al fallar' not in document
-    quick.save_action.trigger()
-    quick.save_action.trigger()
-    entries, _ = panel.notebook.entries()
-    assert len(entries) == 3 and not quick.save_action.isEnabled()
-    assert entries[0].text == 'Pregunta\n¿Y esto?\n\nRespuesta\nEn directo'
+    assert not quick.copy_action.icon().isNull()
 
-    design = quick.design_action
     quick.question.setPlainText('Borrador de comparación')
     turns = quick.session.turns
-    for current in (False, True):
-        design.trigger()
-        assert design.isChecked() is current
-        assert center.cfg['assistant_current_design'] is current
-        assert module.read(module.CONFIG, {})[0]['assistant_current_design'] is current
-        assert quick.answer.rich_replies is current and quick.session.turns == turns
-        assert quick.question.toPlainText() == 'Borrador de comparación'
-        assert quick.close_button.isVisible() and quick.attach_button.isVisible() and quick.speaking_orb.isVisible()
-        first_reply = next(label for label in quick.answer.bubbles if label.objectName() == 'assistantReply')
-        menu, action = read_action(first_reply)
-        assert action.isEnabled()
-        with patch.object(quick.voice, 'start', return_value=False) as read:
-            action.trigger()
-            read.assert_called_once_with('read', turns[0].answer, settings=quick.connections)
-        menu.close()
+    assert quick.close_button.isVisible() and quick.attach_button.isVisible() and quick.speaking_orb.isVisible()
+    first_reply = next(label for label in quick.answer.bubbles if label.objectName() == 'assistantReply')
+    menu, action = read_action(first_reply)
+    assert action.isEnabled()
+    with patch.object(quick.voice, 'start', return_value=False) as read:
+        action.trigger()
+        read.assert_called_once_with('read', turns[0].answer, settings=quick.connections)
+    menu.close()
     quick.close_button.click()
     if quick.closing_fade.running:
         settle(quick.closing_fade.finished)
@@ -2076,7 +2270,7 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     check_daily_flow(quick, center.assistant_access, dock_button, Path(temporary))
     check_recovery(center, quick, Path(temporary))
     check_desktop_context()
-    check_realtime(quick)
+    check_realtime(quick, center)
     check_stream_packets(quick)
     check_audio_workers(quick)
     check_recent_conversations(quick, Path(temporary))
@@ -2084,7 +2278,7 @@ with TemporaryDirectory(dir=Path.cwd()) as temporary:
     option.setChecked(False)
     assert center.assistant_access is None and not panel.isVisible() and not quick.isVisible()
     assert center.dock.assistant_button is None and not center.dock.assistant_space
-    assert len(panel.notebook.entries()[0]) == 3
+    assert len(panel.notebook.entries()[0]) == 2
     center.dock.shutdown()
     center.window.close()
     center.count.close()

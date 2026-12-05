@@ -131,6 +131,9 @@ class AssistantMouse:
 
 class AssistantAccess(QAbstractNativeEventFilter):
     SHORTCUT_ID = 0x5042
+    CHAT_SHORTCUT_ID = 0x5043
+    CHAT_BINDING = (0x06, 0x20)
+    VOICE_BINDING = (0x03, 0x20)
     EDGE_HOLD_MS = 3500
 
     def __init__(self, open_assistant, *, open_from_edge, status_changed=None):
@@ -140,7 +143,9 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.status_changed = status_changed
         self.active = False
         self.registered = False
-        self.keyboard_binding = (0x06, 0x20)
+        self.chat_registered = False
+        self.chat_binding = self.CHAT_BINDING
+        self.keyboard_binding = self.VOICE_BINDING
         self.mouse_available = None
         self.receiver = None
         self.mouse = AssistantMouse()
@@ -166,7 +171,7 @@ class AssistantAccess(QAbstractNativeEventFilter):
         self.active = True
         if app.platformName() == 'windows':
             self.receiver = QWindow()
-            self.configure_keyboard(*self.keyboard_binding)
+            self.configure_keyboard(self.keyboard_binding, self.chat_binding)
             self.configure_mouse(*self.mouse.bindings)
             self.configure_edge(self.edge_mode)
 
@@ -199,15 +204,23 @@ class AssistantAccess(QAbstractNativeEventFilter):
             self.edge_latched = True
             self.open_from_edge(shortcut=self.edge_mode == 'voice')
 
-    def configure_keyboard(self, modifiers, key):
-        binding = (modifiers, key)
-        if self.receiver is not None and (not self.registered or binding != self.keyboard_binding):
-            hwnd = int(self.receiver.winId())
-            if self.registered:
-                unregister_hotkey(hwnd, self.SHORTCUT_ID)
-            self.hotkey_timer.stop()
-            self.registered = bool(register_hotkey(hwnd, self.SHORTCUT_ID, modifiers | 0x4000, key))
-        self.keyboard_binding = binding
+    def configure_keyboard(self, voice, chat):
+        controls = ((self.SHORTCUT_ID, 'keyboard_binding', 'registered', voice),
+                    (self.CHAT_SHORTCUT_ID, 'chat_binding', 'chat_registered', chat))
+        if self.receiver is None:
+            self.keyboard_binding, self.chat_binding = voice, chat
+            return
+        hwnd = int(self.receiver.winId())
+        for identifier, setting, registered, binding in controls:
+            if binding != getattr(self, setting):
+                self.hotkey_timer.stop()
+                if getattr(self, registered):
+                    unregister_hotkey(hwnd, identifier)
+                    setattr(self, registered, False)
+                setattr(self, setting, binding)
+        for identifier, _, registered, (modifiers, key) in controls:
+            if key and not getattr(self, registered):
+                setattr(self, registered, bool(register_hotkey(hwnd, identifier, modifiers | 0x4000, key)))
 
     def configure_mouse(self, back, forward):
         self.mouse.configure(back, forward)
@@ -240,6 +253,9 @@ class AssistantAccess(QAbstractNativeEventFilter):
         if self.registered:
             unregister_hotkey(int(self.receiver.winId()) if self.receiver is not None else None, self.SHORTCUT_ID)
             self.registered = False
+        if self.chat_registered:
+            unregister_hotkey(int(self.receiver.winId()), self.CHAT_SHORTCUT_ID)
+            self.chat_registered = False
         if self.receiver is not None:
             self.receiver.destroy()
             self.receiver = None
@@ -262,8 +278,10 @@ class AssistantAccess(QAbstractNativeEventFilter):
             message = wintypes.MSG.from_address(int(address))
             if self.active and self.receiver is not None and message.message == 0x0219:  # WM_DEVICECHANGE
                 self.mouse_device_timer.start()
-            if self.active and self.registered and message.message == 0x0312 and message.wParam == self.SHORTCUT_ID:
-                self.pending_voice = True
+            if self.active and message.message == 0x0312 and (
+                    (message.wParam == self.SHORTCUT_ID and self.registered)
+                    or (message.wParam == self.CHAT_SHORTCUT_ID and self.chat_registered)):
+                self.pending_voice = message.wParam == self.SHORTCUT_ID
                 if not self.hotkey_timer.isActive():
                     self.hotkey_timer.start()
                 return True, 0

@@ -105,11 +105,22 @@ class Notebook:
 class RecentChat:
     id: str
     messages: tuple[tuple[str, str], ...]
+    updated: str = ''
 
     @property
     def label(self):
         text = ' '.join(self.messages[0][0].split())
         return text if len(text) <= 56 else text[:55] + '…'
+
+    @property
+    def dated_label(self):
+        if not self.updated:
+            return self.label
+        try:
+            stamp = datetime.fromisoformat(self.updated).astimezone().strftime('%d/%m/%Y · %H:%M')
+        except ValueError:
+            return self.label
+        return f'{stamp} · {self.label}'
 
 
 class RecentChats:
@@ -139,7 +150,9 @@ class RecentChats:
                     not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(text, str) for text in pair)
                     for pair in messages):
                 raise ValueError('Conversación incompleta en el historial.')
-            chats.append(RecentChat(entry['id'], tuple(tuple(pair) for pair in messages)))
+            updated = entry.get('updated', '')
+            chats.append(RecentChat(entry['id'], tuple(tuple(pair) for pair in messages),
+                                    updated if isinstance(updated, str) else ''))
         return tuple(chats)
 
     def write(self, chats):

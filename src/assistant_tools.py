@@ -1,9 +1,16 @@
-"""Local capabilities available to the assistant for the current turn."""
+"""Capabilities available to the assistant for the current turn."""
 import json
+import re
 
-from assistant_context import CONTEXT_LIMIT, context_for, voice_source_requested
+from assistant_context import CONTEXT_LIMIT, context_for, direct_request, voice_source_requested
 
 VOICE_CONTEXT_LIMIT = 3000
+
+
+def asks_for_web(question):
+    return bool(re.match(r'(?:(?:por favor|che) )?(?:(?:podes|puedes|podrias) )?'
+                         r'(?:busca(?:r|me)?|investiga|verifica|consulta) en (?:internet|la web|linea|google)\b|'
+                         r'(?:please )?(?:search|look it up) (?:the web|online)\b', direct_request(question)))
 
 
 def bounded_copied_text(read_clipboard, limit=CONTEXT_LIMIT):

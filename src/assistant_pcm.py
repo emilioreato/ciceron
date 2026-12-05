@@ -1,7 +1,7 @@
 """Playback of streamed mono PCM using the default Windows output device."""
 from collections import deque
 from queue import Empty, SimpleQueue
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 import ctypes
 from ctypes import wintypes
@@ -70,9 +70,16 @@ class PcmSpeaker:
 
 class PlaybackWorker:
     """Keep waveOut calls off the UI thread, including driver teardown."""
-    def __init__(self, rate, channels=1, sample_width=2):
-        if not CaptureWorker.owner.acquire(blocking=False):
+    output_owner = Lock()
+
+    def __init__(self, rate, channels=1, sample_width=2, *, duplex=False):
+        self.capture_owner = not duplex
+        if self.capture_owner and not CaptureWorker.owner.acquire(blocking=False):
             raise ValueError('El dispositivo de audio sigue ocupado. Vuelve a probar.')
+        if not self.output_owner.acquire(blocking=False):
+            if self.capture_owner:
+                CaptureWorker.owner.release()
+            raise ValueError('La salida de audio sigue ocupada. Vuelve a probar.')
         self.queue = SimpleQueue()
         self.stopped = Event()
         self.closed = Event()
@@ -84,8 +91,13 @@ class PlaybackWorker:
         try:
             Thread(target=self.run, args=(rate, channels, sample_width), name='Salida-Ciceron', daemon=True).start()
         except RuntimeError:
-            CaptureWorker.owner.release()
+            self.release_output()
             raise
+
+    def release_output(self):
+        self.output_owner.release()
+        if self.capture_owner:
+            CaptureWorker.owner.release()
 
     def run(self, rate, channels, sample_width):
         try:
@@ -114,7 +126,7 @@ class PlaybackWorker:
         except (OSError, ValueError, RuntimeError) as error:
             self.error = error
         finally:
-            CaptureWorker.owner.release()
+            self.release_output()
             self.closed.set()
 
     @property

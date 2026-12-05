@@ -1206,7 +1206,7 @@ try:
         assert chat.isEmpty()
         assert sphere.width() == sphere.height() == voice.speaking_orb.SIZE
         assert caption.bottom() < sphere.center().y() and voice.rect().contains(caption.toRect())
-        assert caption.top() == 0 and caption.height() == 54 and caption.width() == 388
+        assert caption.top() == 0 and caption.height() == 46 and caption.width() == 350
         assert sphere.center().y() == 126 and abs(sphere.center().x() - caption.center().x()) <= 1
         caption_label = voice.voice_caption.geometry()
         assert abs(caption_label.center().x() - voice.voice_info.rect().center().x()) <= 1
@@ -1241,7 +1241,7 @@ try:
         assert frame.pixelColor(4, 4).alpha() == 0
         blurred = [frame.pixelColor(round(caption.center().x() * scale),
                                     round((caption.center().y() + offset) * scale)) for offset in range(-4, 5)]
-        assert all(pixel.alpha() > 190 and 45 < pixel.red() < 106 for pixel in blurred), [p.getRgb() for p in blurred]
+        assert all(pixel.alpha() > 190 for pixel in blurred), [p.getRgb() for p in blurred]
         assert max(pixel.red() for pixel in blurred) - min(pixel.red() for pixel in blurred) < 20
         shades = []
         for background in ('black', '#143dff', '#f4e3d3', 'white'):
@@ -1249,7 +1249,9 @@ try:
             tint_sample.fill(QColor(background))
             layer.set_frame(tint_sample)
             voice.voice_caption.ensurePolished()
-            caption_ink = QColor(voice.voice_caption.INK)
+            light_caption = background in ('#f4e3d3', 'white')
+            assert voice.voice_caption.light_backdrop == light_caption
+            caption_ink = QColor(voice.voice_caption.LIGHT_INK if light_caption else voice.voice_caption.INK)
             assert voice.voice_caption.font().variableAxisValue(QFont.Tag.fromString('wght')) == 525
             glass = layer.grabFramebuffer()
             pixel = glass.pixelColor(round(caption.center().x() * scale), round(caption.center().y() * scale))
@@ -1261,6 +1263,13 @@ try:
                                   for channel, wall in zip(rgb, QColor(background).getRgb()[:3])))
             assert contrast(caption_ink, composited) >= 4.5, (background, composited.name())
         assert shades[-1] > shades[0] + 60
+        top_light = QImage(source.size(), source.format())
+        top_light.fill(QColor('black'))
+        painter = QPainter(top_light)
+        painter.fillRect(0, 0, top_light.width(), round(caption.height() * scale), QColor('white'))
+        painter.end()
+        layer.set_frame(top_light)
+        assert not layer.light and voice.voice_caption.light_backdrop
         layer.set_frame(source)
         orb = voice.speaking_orb
         assert layer.capture_interval() == 40
@@ -1353,33 +1362,29 @@ try:
         docked_orb, strip, end_panel = voice.voice_material_regions()
         assert strip.isEmpty() and end_panel.contains(docked_orb)
         assert end_panel.top() == voice.CHAT_TOP
-        for current, control_size in ((False, 30), (True, 34)):
-            voice.set_chat_design(current)
-            app.processEvents()
-            end_panel = voice.voice_material_regions()[2]
-            for button, size in ((voice.attach_button, 36), (voice.dictate_button, control_size)):
-                assert button.width() == button.height() == size, (current, button.symbol, button.size())
-                origin = button.mapTo(voice, QPoint())
-                assert end_panel.contains(QRectF(origin.x(), origin.y(), button.width(), button.height()))
-            controls = [button.mapTo(voice, QPoint()) for button in
-                        (voice.history_button, voice.expand_button, voice.fold_button, voice.close_button)]
-            assert len({point.y() for point in controls}) == 1
-            assert controls[0].x() < controls[1].x() < controls[2].x() < controls[3].x()
-            assert controls[0].y() < voice.question.mapTo(voice, QPoint()).y()
-            center = end_panel.center().toPoint()
-            split_background = QImage(voice.size(), QImage.Format.Format_RGBA8888)
-            split_background.fill(QColor('black'))
-            painter = QPainter(split_background)
-            painter.fillRect(center.x(), 0, split_background.width() - center.x(),
-                             split_background.height(), QColor('white'))
-            painter.end()
-            layer.set_frame(split_background)
-            glass = layer.grabFramebuffer()
-            assert sample_rgba(glass, center, scale)[3] >= 254, current
-            # A wide black-to-white edge must soften in both chat designs.
-            dark, left, right, light = [sample_rgba(glass, center + QPoint(dx, 0), scale)[0]
-                                        for dx in (-54, -14, 14, 54)]
-            assert 0 < right - left < .65 * (light - dark), (current, dark, left, right, light)
+        for button, size in ((voice.attach_button, 36), (voice.dictate_button, 30)):
+            assert button.width() == button.height() == size, (button.symbol, button.size())
+            origin = button.mapTo(voice, QPoint())
+            assert end_panel.contains(QRectF(origin.x(), origin.y(), button.width(), button.height()))
+        controls = [button.mapTo(voice, QPoint()) for button in
+                    (voice.history_button, voice.fold_button, voice.expand_button, voice.close_button)]
+        assert len({point.y() for point in controls}) == 1
+        assert controls[0].x() < controls[1].x() < controls[2].x() < controls[3].x()
+        assert controls[0].y() < voice.question.mapTo(voice, QPoint()).y()
+        center = end_panel.center().toPoint()
+        split_background = QImage(voice.size(), QImage.Format.Format_RGBA8888)
+        split_background.fill(QColor('black'))
+        painter = QPainter(split_background)
+        painter.fillRect(center.x(), 0, split_background.width() - center.x(),
+                         split_background.height(), QColor('white'))
+        painter.end()
+        layer.set_frame(split_background)
+        glass = layer.grabFramebuffer()
+        assert sample_rgba(glass, center, scale)[3] >= 254
+        # A wide black-to-white edge must soften behind the chat.
+        dark, left, right, light = [sample_rgba(glass, center + QPoint(dx, 0), scale)[0]
+                                    for dx in (-54, -14, 14, 54)]
+        assert 0 < right - left < .65 * (light - dark), (dark, left, right, light)
         orb.wave = -1.0
         uniform = QImage(voice.size(), QImage.Format.Format_RGBA8888)
         sample = end_panel.center().toPoint()

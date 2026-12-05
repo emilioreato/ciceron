@@ -107,7 +107,7 @@ class Microphone:
     # open retries the close on the audio thread before touching a new device.
     retiring = None
 
-    def __init__(self, rate=SAMPLE_RATE, *, frame_ms=80, max_seconds=RECORD_SECONDS):
+    def __init__(self, rate=SAMPLE_RATE, *, frame_ms=80, max_seconds=RECORD_SECONDS, streaming=False):
         if Microphone.retiring is not None:
             Microphone.retiring.finish(discard=True)
         if os.name != 'nt':
@@ -123,6 +123,7 @@ class Microphone:
         self.device = ctypes.c_void_p()
         self.rate = rate
         self.max_bytes = rate * 2 * max_seconds
+        self.streaming = streaming
         self.block_bytes = rate * 2 * frame_ms // 1000
         self.read_offset = 0
         self.samples = bytearray()
@@ -152,7 +153,8 @@ class Microphone:
 
     def collect(self, *, recording):
         latest = b''
-        remaining = self.max_bytes - len(self.samples)
+        streamed = bytearray() if self.streaming else None
+        remaining = self.max_bytes if self.streaming else self.max_bytes - len(self.samples)
         # The driver owns queued blocks until WHDR_DONE. Keep their order
         # when collecting both full blocks and the final partial one.
         while self.queued and self.queued[0][0].flags & WAVE_HEADER_DONE:
@@ -160,11 +162,14 @@ class Microphone:
             size = min(header.recorded, len(block), remaining) & ~1
             if size:
                 latest = block[:size]
-                self.samples.extend(latest)
+                if streamed is not None:
+                    streamed.extend(latest)
+                else:
+                    self.samples.extend(latest)
                 remaining -= size
             if recording and remaining > 0:
                 self.enqueue(header, block)
-        return latest
+        return bytes(streamed) if streamed is not None else latest
 
     def level(self):
         samples = self.collect(recording=True)
@@ -175,7 +180,9 @@ class Microphone:
         return min(1.0, (peak / 32768) ** .5 * 1.25)
 
     def read_pcm(self):
-        self.collect(recording=True)
+        latest = self.collect(recording=True)
+        if self.streaming:
+            return latest
         data = bytes(self.samples[self.read_offset:])
         self.read_offset = len(self.samples)
         return data

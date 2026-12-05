@@ -137,7 +137,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                      round(clip.width()*viewport[2]/width), round(clip.height()*viewport[3]/height))
 
     def draw(area, corner, mode, motion=QPointF(), elapsed=0.0, appearance=1.0, *,
-             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0), surface_alpha=1.0, blur=0.0):
+             interaction=(0.0, 0.0), lens_shape=(1.0, 1.0, 0.0), surface_alpha=1.0, blur=0.0, tone=light):
         l, t = area.x(), area.y()
         w, h = area.width(), area.height()
         x, y = 2*l/width-1, 1-2*t/height
@@ -149,7 +149,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                     ((x,bottom),(right,bottom),(right,y),(x,y)), body_height=h*sy, appearance=appearance,
                     interaction=interaction, lens_shape=lens_shape,
                     panel_radius=min(corner*sx, w*sx/2, h*sy/2),
-                    clear_mode=mode, glass_tone=float(light), glass_opacity=opacity * surface_alpha, glass_mix=glass_mix,
+                    clear_mode=mode, glass_tone=float(tone), glass_opacity=opacity * surface_alpha, glass_mix=glass_mix,
                     provisional=provisional, glass_blur=blur)
     if voice_overlay:
         sphere, strip, chat = owner.voice_material_regions()
@@ -164,7 +164,7 @@ def draw_clear_material(layer, program, uniforms, rect, sample, physical, radius
                      surface_alpha=owner.composer_progress, blur=owner.expansion_progress * 0.25)
             if not strip.isEmpty():
                 draw(strip, owner.COMPOSER_RADIUS, CLEAR_MODE_ASSISTANT_STRIP,
-                     surface_alpha=1.0 - owner.composer_progress)
+                     surface_alpha=1.0 - owner.composer_progress, tone=layer.caption_light)
             if not sphere.isEmpty():
                 draw(sphere, sphere.width() / 2, CLEAR_MODE_ASSISTANT_DROP, *orb.optical_motion(),
                      interaction=(orb.wave, 0.0), lens_shape=(orb.width() / sphere.width(), 1.0, 0.0))
@@ -257,6 +257,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.capture_following = False
         self.dark = False
         self.light = None
+        self.caption_light = False
         self.pending_tone_since = None
         self.floating_panel = False
         self.transparency = 0.0
@@ -318,7 +319,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.capture_hwnd = hwnd
         if opening:
             self.window().setWindowOpacity(0.0)
-            if self.window().property('voiceOverlay') and self.window().compact_voice:
+            if self.window().property('voiceOverlay'):
                 # Let Qt settle the native window geometry before requesting the first crop.
                 self.deferred_start.start()
                 return
@@ -338,7 +339,7 @@ class GlassBackdrop(QOpenGLWidget):
         if opening:
             self.opening_deadline = monotonic() + self.opening_timer.interval() / 1000
             self.opening_timer.start()
-            if self.window().property('voiceOverlay') and self.window().compact_voice:
+            if self.window().property('voiceOverlay'):
                 # The worker can confirm the desktop while Qt prepares the shader.
                 self.opening_frame(self.capture_source, client_bounds(self.capture_hwnd))
         self.show()
@@ -390,6 +391,7 @@ class GlassBackdrop(QOpenGLWidget):
         self.hide()
         self.frame = None
         self.light = None
+        self.caption_light = False
         self.pending_tone_since = None
         source, self.capture_source = self.capture_source, None
         self.capture_following = False
@@ -469,6 +471,13 @@ class GlassBackdrop(QOpenGLWidget):
         self.frame = frame
         self.texture_dirty = True
         self.light = light
+        owner = self.parentWidget()
+        if owner is not None and owner.property('voiceOverlay'):
+            caption = owner.voice_info
+            self.caption_light = backdrop_is_light(
+                frame, self.caption_light, sample_height=caption.height() / (2 * max(1, self.height())),
+                sample_width=owner.voice_caption.STREAM_WIDTH / max(1, self.width()))
+            owner.voice_caption.set_backdrop_light(owner.live and self.caption_light)
         return changed
 
     def surfaces(self):

@@ -13,6 +13,10 @@ PROTOCOL = 'ciceron.assistant.v1'
 ANTHROPIC = 'anthropic'
 MAX_REPLY = 512_000
 MAX_ANSWER = 24_000
+OPENAI_SOL = 'gpt-6.2-sol'
+OPENAI_LUNA = 'gpt-6-luna'
+OPENAI_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+RESPONSES = 'responses'
 TEXT_PRESETS = {
     'openai': ('OpenAI', 'https://api.openai.com/v1/chat/completions', 'chat', 'gpt-6-luna'),
     'anthropic': ('Claude', 'https://api.anthropic.com/v1/messages', ANTHROPIC, 'claude-haiku-5-5'),
@@ -72,6 +76,13 @@ class Provider:
     model: str = ''
     token_env: str = ''
     profile: str = ''
+    reasoning: str = ''
+
+    @property
+    def reasoning_levels(self):
+        if self.profile == 'openai' and self.model in (OPENAI_LUNA, OPENAI_SOL):
+            return (('none',) if self.model == OPENAI_LUNA else ()) + OPENAI_EFFORTS
+        return ()
 
     def validate(self):
         url = endpoint(self.url)
@@ -83,12 +94,14 @@ class Provider:
             raise ValueError('Indica un modelo para el proveedor de texto.')
         if self.token_env and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.token_env):
             raise ValueError('Indica el nombre de la variable de entorno que contiene la clave.')
+        if self.reasoning and self.reasoning not in self.reasoning_levels:
+            raise ValueError('El nivel de razonamiento no está disponible para este modelo.')
         return url
 
     @classmethod
-    def preset(cls, profile, model=''):
+    def preset(cls, profile, model='', *, reasoning=''):
         _, url, mode, default_model = TEXT_PRESETS[profile]
-        return cls(url, mode, model or default_model, profile=profile)
+        return cls(url, mode, model or default_model, profile=profile, reasoning=reasoning)
 
     def payload(self, question, context, history, *, detailed=False, spoken=False):
         if self.mode == PROTOCOL:
@@ -107,9 +120,37 @@ class Provider:
             return {'model': self.model, 'stream': True, 'max_tokens': 8192 if detailed else 4096,
                     'system': system, 'messages': messages}
         body = {'model': self.model, 'stream': True, 'messages': [{'role': 'system', 'content': system}, *messages]}
-        if spoken and self.profile == 'openai' and self.model == 'gpt-6-luna':
-            body.update(reasoning_effort='none', max_completion_tokens=192)
+        if self.reasoning_levels:
+            if spoken and self.model == OPENAI_LUNA:
+                body.update(reasoning_effort='none', max_completion_tokens=192)
+            else:
+                default = 'xhigh' if self.model == OPENAI_LUNA else 'medium'
+                body['reasoning_effort'] = self.reasoning or default
         return body
+
+
+def cited_output(response):
+    parts = []
+    for item in response['output']:
+        if item['type'] != 'message':
+            continue
+        for content in item['content']:
+            if content['type'] != 'output_text':
+                continue
+            text = content['text']
+            links = {}
+            for citation in content.get('annotations', ()):
+                if citation.get('type') != 'url_citation':
+                    continue
+                url = citation.get('url', '')
+                index = citation.get('end_index')
+                if (isinstance(index, int) and 0 <= index <= len(text)
+                        and re.fullmatch(r'https?://[^\s<>]+', url) and url not in links):
+                    links[url] = index
+            for number, (url, index) in reversed(list(enumerate(sorted(links.items(), key=lambda pair: pair[1]), 1))):
+                text = text[:index] + f' [Fuente {number}](<{url}>)' + text[index:]
+            parts.append(text)
+    return '\n\n'.join(parts)
 
 
 class AssistantConnection(QObject):
@@ -126,8 +167,15 @@ class AssistantConnection(QObject):
         self.maximum = QTimer(self, interval=240_000, singleShot=True)
         self.maximum.timeout.connect(self.timeout)
 
-    def send(self, provider, question, context, history, token='', *, detailed=False, spoken=False):
+    def send(self, provider, question, context, history, token='', *, detailed=False, spoken=False, web=False):
         url = provider.validate()
+        responses = bool(provider.reasoning_levels) and not spoken
+        if web:
+            if provider.profile != 'openai' or spoken:
+                raise ValueError('La búsqueda web está disponible con OpenAI en el chat escrito.')
+            responses = True
+        if responses:
+            url = QUrl('https://api.openai.com/v1/responses')
         token = os.environ.get(provider.token_env, '') if provider.token_env else token
         if provider.token_env and not token:
             raise ValueError('La variable de entorno de la clave no está disponible en Cicerón.')
@@ -142,9 +190,21 @@ class AssistantConnection(QObject):
         self.limited = False
         self.event_data = []
         self.trailing_cr = False
-        self.mode = provider.mode
-        self.long_response = detailed and provider.mode != PROTOCOL
-        payload = provider.payload(question, context, history, detailed=detailed, spoken=spoken)
+        self.mode = RESPONSES if responses else provider.mode
+        payload = provider.payload(question, '' if web else context, [] if web else history,
+                                   detailed=detailed, spoken=spoken)
+        effort = payload.get('reasoning_effort')
+        self.long_response = (detailed and provider.mode != PROTOCOL) or effort in ('high', 'xhigh', 'max') or web
+        if responses:
+            payload = {'model': provider.model, 'input': payload['messages'], 'stream': True, 'store': False}
+            if web or not context:
+                payload['tools'] = [{'type': 'web_search'}]
+                payload['tool_choice'] = 'required' if web else 'auto'
+                payload['instructions'] = (
+                    'Usa la búsqueda para datos actuales o verificaciones cuando ayude. '
+                    'Respeta si el usuario pide evitarla y no incluyas datos privados en consultas web.')
+            if effort:
+                payload['reasoning'] = {'effort': effort}
         reply = self.network.post(request, json.dumps(payload).encode())
         self.reply = reply
         reply.readyRead.connect(lambda: self.read(reply))
@@ -224,7 +284,21 @@ class AssistantConnection(QObject):
         event = json.loads(payload)
         if event.get('type') == 'error' or event.get('error'):
             raise ValueError('Stream error')
-        if self.mode == ANTHROPIC:
+        if self.mode == RESPONSES:
+            kind = event.get('type')
+            if kind == 'response.output_text.delta':
+                self.add_text(event['delta'])
+            elif kind in ('response.completed', 'response.incomplete'):
+                self.complete = True
+                self.limited = kind == 'response.incomplete'
+                complete = cited_output(event['response'])
+                if complete:
+                    if len(complete) > MAX_ANSWER:
+                        raise ValueError('Invalid answer')
+                    self.answer = complete
+            elif kind == 'response.failed':
+                raise ValueError('Responses error')
+        elif self.mode == ANTHROPIC:
             delta = event.get('delta', {})
             self.limited |= delta.get('stop_reason') == 'max_tokens'
             self.complete |= event.get('type') == 'message_stop'
@@ -279,6 +353,9 @@ class AssistantConnection(QObject):
                     if data['protocol'] != PROTOCOL:
                         raise ValueError('Protocol mismatch')
                     self.add_text(data['answer'])
+                elif self.mode == RESPONSES:
+                    self.limited = data.get('status') == 'incomplete'
+                    self.add_text(cited_output(data))
                 elif self.mode == ANTHROPIC:
                     self.limited = data.get('stop_reason') == 'max_tokens'
                     self.add_text(''.join(block['text'] for block in data['content'] if block['type'] == 'text'))

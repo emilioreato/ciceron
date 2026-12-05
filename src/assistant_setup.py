@@ -44,12 +44,17 @@ class TextSetup(QWidget):
         self.url.setPlaceholderText('http://127.0.0.1:11434/v1/chat/completions')
         self.token = QLineEdit(provider.token_env)
         self.token.setPlaceholderText('Opcional')
-        fields(self, ('Proveedor de texto', self.service), ('Modelo', self.model), ('Protocolo', self.protocol),
+        self.reasoning = QComboBox()
+        self.reasoning.addItem('Predeterminado del modelo', '')
+        fields(self, ('Proveedor de texto', self.service), ('Modelo', self.model), ('Razonamiento', self.reasoning),
+               ('Protocolo', self.protocol),
                ('URL', self.url), ('Variable de la clave', self.token))
         self.service.setCurrentIndex(self.service.findData(provider.profile or ('custom' if provider.url else '')))
         self.service.currentIndexChanged.connect(self.refresh)
         self.protocol.currentIndexChanged.connect(self.refresh)
+        self.model.textChanged.connect(self.refresh_reasoning)
         self.refresh()
+        self.reasoning.setCurrentIndex(max(0, self.reasoning.findData(provider.reasoning)))
 
     def refresh(self):
         service = self.service.currentData()
@@ -63,11 +68,25 @@ class TextSetup(QWidget):
         for widget in (self.protocol, self.url, self.token):
             self.layout().setRowVisible(widget, custom)
         self.layout().setRowVisible(self.model, bool(service) and (not custom or self.protocol.currentData() != PROTOCOL))
+        self.refresh_reasoning()
+
+    def refresh_reasoning(self):
+        labels = {'none': 'Sin razonamiento', 'low': 'Bajo', 'medium': 'Medio', 'high': 'Alto',
+                  'xhigh': 'Muy alto', 'max': 'Máximo'}
+        selected = self.reasoning.currentData()
+        service = self.service.currentData()
+        levels = Provider.preset(service, self.model.text().strip()).reasoning_levels if service in TEXT_PRESETS else ()
+        self.reasoning.clear()
+        self.reasoning.addItem('Predeterminado del modelo' if levels else 'Lo gestiona el proveedor', '')
+        for level in levels:
+            self.reasoning.addItem(labels[level], level)
+        self.reasoning.setEnabled(bool(levels))
+        self.reasoning.setCurrentIndex(max(0, self.reasoning.findData(selected)))
 
     def route(self):
         service = self.service.currentData()
         if service in TEXT_PRESETS:
-            return Provider.preset(service, self.model.text().strip())
+            return Provider.preset(service, self.model.text().strip(), reasoning=self.reasoning.currentData())
         if service == 'custom':
             route = Provider(self.url.text().strip(), self.protocol.currentData(), self.model.text().strip(),
                              self.token.text().strip())

@@ -139,11 +139,14 @@ class SpeakingOrb(QAbstractButton):
             painter.scale(2.15, 2.15)
         elif self.glyph == 'send':
             painter.scale(1.7, 1.7)
+        chat_send = self.compact_controls and self.glyph == 'send'
         if not self.isEnabled():
-            painter.setOpacity(.52)
+            painter.setOpacity(.73 if chat_send else .52)
         foreground = QColor('#b9e2ff') if self.glyph == 'listening' else QColor(255, 255, 255, 247)
+        if chat_send:
+            foreground.setAlpha(255)
         for ink, width in ((QColor(12, 12, 13, 210), 4.1), (foreground, 2.3)):
-            if self.compact_controls and self.glyph == 'send':
+            if chat_send:
                 width += .55
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(ink, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,

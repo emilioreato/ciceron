@@ -44,10 +44,11 @@ dwm_flush = bind(C.WinDLL('dwmapi'), 'DwmFlush', W.LONG)
 GLASS_OPENING_SECONDS = .35
 
 
-def backdrop_is_light(frame, previous, *, sample_height=1.0):
+def backdrop_is_light(frame, previous, *, sample_height=1.0, sample_width=1.0):
     if frame is None or frame.isNull():
         return bool(previous)
-    width = frame.width()
+    width = max(1, min(frame.width(), round(frame.width() * sample_width)))
+    left = (frame.width() - width) // 2
     height = max(1, min(frame.height(), round(frame.height() * sample_height)))
     total = 0.0
     # Sample the region instead of trusting a single center pixel.
@@ -55,7 +56,7 @@ def backdrop_is_light(frame, previous, *, sample_height=1.0):
         y = min(height - 1, ((row * 2 + 1) * height) // 10)
         for column in range(5):
             x = min(width - 1, ((column * 2 + 1) * width) // 10)
-            sample = frame.pixelColor(x, y)
+            sample = frame.pixelColor(left + x, y)
             total += .2126 * sample.redF() + .7152 * sample.greenF() + .0722 * sample.blueF()
     return total / 25 > (.47 if previous else .56)
 
@@ -218,8 +219,14 @@ to_client = bind(user, 'ScreenToClient', W.BOOL, W.HWND, C.POINTER(W.POINT))
 child_at = bind(user, 'ChildWindowFromPointEx', W.HWND, W.HWND, W.POINT, W.UINT)
 post_message = bind(user, 'PostMessageW', W.BOOL, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 foreground_window = bind(user, 'GetForegroundWindow', W.HWND)
+set_foreground_window = bind(user, 'SetForegroundWindow', W.BOOL, W.HWND)
 root_window = bind(user, 'GetAncestor', W.HWND, W.HWND, W.UINT)
 window_thread = bind(user, 'GetWindowThreadProcessId', W.DWORD, W.HWND, C.POINTER(W.DWORD))
+current_thread = bind(kernel, 'GetCurrentThreadId', W.DWORD)
+attach_thread_input = bind(user, 'AttachThreadInput', W.BOOL, W.DWORD, W.DWORD, W.BOOL)
+set_native_focus = bind(user, 'SetFocus', W.HWND, W.HWND)
+send_message_timeout = bind(user, 'SendMessageTimeoutW', C.c_ssize_t,
+                            W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, C.POINTER(C.c_size_t))
 window_at = bind(user, 'WindowFromPoint', W.HWND, W.POINT)
 get_cursor_pos = bind(user, 'GetCursorPos', W.BOOL, C.POINTER(W.POINT))
 monitor_at = bind(user, 'MonitorFromPoint', W.HMONITOR, W.POINT, W.DWORD)
@@ -236,6 +243,32 @@ wait_for_mouse_message = bind(user, 'MsgWaitForMultipleObjects', W.DWORD, W.DWOR
 module_handle = bind(kernel, 'GetModuleHandleW', W.HMODULE, W.LPCWSTR)
 dwm = C.WinDLL('dwmapi')
 get_dwm_attribute = bind(dwm, 'DwmGetWindowAttribute', W.LONG, W.HWND, W.DWORD, C.c_void_p, W.DWORD)
+
+
+def focus_hotkey_window(hwnd):
+    previous = foreground_window()
+    if previous != hwnd:
+        set_foreground_window(hwnd)
+    if foreground_window() == hwnd:
+        set_native_focus(hwnd)
+        return
+    if not previous or foreground_window() != previous:
+        return
+    caller = current_thread()
+    active = window_thread(previous, None)
+    if not active or caller == active:
+        return
+    # Do not join the input queue of an application that is already stalled.
+    if not send_message_timeout(previous, 0, 0, 0, 0x0003, 35, None):
+        return
+    if foreground_window() != previous or not attach_thread_input(caller, active, True):
+        return
+    try:
+        set_foreground_window(hwnd)
+        if foreground_window() == hwnd:
+            set_native_focus(hwnd)
+    finally:
+        attach_thread_input(caller, active, False)
 
 
 class MonitorWorkArea(C.Structure):
